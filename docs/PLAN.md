@@ -210,6 +210,14 @@ hacars/
   - Next: **M0.5**, the SocketCAN bridge.
 - **2026-12-09: M0.5 built.** `can_bridge` crate (non-blocking CAN FD socket, two-layer echo suppression), `hacars-cli --vcan`, `--driver parked`, and the `--events` watcher, which reports lamps, locks, lying-cluster and rejected-frame events on stderr. Also `scripts/setup-vcan.sh` (MTU 72 for CAN FD).
   - Bridge mode runs the sim in 1 ms real-time steps, so frames reach vcan with realistic spacing instead of in 10 ms bursts.
+- **2026-12-10: M1 done.** `crates/hacars`: Bevy 0.20.1 + bevy_egui 0.43.1 (the newest pair that works together).
+  - The world: a 1.36 km road loop (expressway along a harbour, three city streets, four corners), a traffic light, a procedural low-poly city, and a car whose wheels roll and steer and whose lamps follow the ECUs' outputs.
+  - An autopilot drives through ordinary driver inputs: speed planning with braking feedforward, stopping at the light, indicators before corners and lane changes.
+  - The simulation runs on its own thread in 1 ms steps, paced to real time and scaled by the time controls. The bridge lives there too, so vcan timing doesn't depend on the frame rate.
+  - Tap panel: an ID view with byte-change colouring, and a raw log with freeze and filter that colours frames from real tools and from the in-game tap.
+  - Controls: pause, step 10 ms, speeds from 0.1× to 4×, lock to real time, and cameras for chase, orbit and overview (with a map pin).
+  - Checked on the target low-end hardware (Ryzen 2400GE, integrated Vega 11): 60 fps. A real `cansend` stalk flood lit the car's indicator in the game, and `candump` saw the game's traffic at the correct rates.
+  - Dev tool: `HACARS_SHOTS` takes scripted screenshots for visual checks.
 
 ## 7. Risks & Mitigations
 

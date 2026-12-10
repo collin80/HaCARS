@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/can_core", "crates/vehicle_sim", "crates/can_bridge", "crates/hacars_cli"]
+members = ["crates/can_core", "crates/vehicle_sim", "crates/can_bridge", "crates/hacars_cli", "crates/hacars"]
 
 [workspace.package]
 version = "0.1.0"

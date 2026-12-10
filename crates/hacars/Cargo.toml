@@ -1,0 +1,17 @@
+[package]
+name = "hacars"
+description = "HaCARs: an educational 3D game about reverse engineering automotive CAN bus traffic"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.97.1"
+default-run = "hacars"
+
+[dependencies]
+can_core.workspace = true
+vehicle_sim.workspace = true
+can_bridge.workspace = true
+bevy = { version = "0.20.1", default-features = false, features = ["3d"] }
+bevy_egui = "0.43.1"
+
+[lints]
+workspace = true

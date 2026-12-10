@@ -3,7 +3,7 @@
 An educational 3D game (Rust + Bevy) about reverse engineering and manipulating automotive CAN bus traffic.
 See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 
-## Status: M0 (foundations) and M0.5 (real-tool bridge) done
+## Status: M1 (first playable) done
 
 | Crate | What it is |
 |---|---|
@@ -11,8 +11,28 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 | `crates/vehicle_sim` | Simulated cars: driving model, ECUs that send *and react to* frames, the reference make (Kestrel Motors Sparrow), scripted demo driver. |
 | `crates/can_bridge` | Connects a simulated bus to a SocketCAN interface (Linux) in both directions, with echo suppression. |
 | `crates/hacars_cli` | `hacars-cli`: headless simulator. Prints traffic like `candump`, or bridges it to `vcan`. |
+| `crates/hacars` | **The game** (Bevy 0.20 + egui): a car drives a city loop while you watch its bus in the tap panel. |
 
-## Try it
+## Play
+
+```sh
+scripts/setup-vcan.sh        # once, optional: lets real tools join in on vcan0
+cargo run -p hacars          # or: cargo run -p hacars -- --no-bridge
+```
+
+| Key | Action |
+|---|---|
+| Space | Pause / resume |
+| `.` | Step 10 ms |
+| `[` / `]` | Slower / faster (0.1× to 4×) |
+| C | Camera: chase, orbit (drag and scroll), overview |
+
+The **tap panel** has an *ID view* (bytes coloured by how recently they changed, like `cansniffer`) and a *Raw log* (like `candump`; freeze, filter, and frames from real tools shown in cyan).
+With vcan0 up, `candump vcan0` shows exactly what the game shows, and `cansend vcan0 25F#0000090000000000` (sent repeatedly) makes the car indicate left.
+
+Developer screenshots: `HACARS_SHOTS="8,chase,ids,/tmp/a.png;20,overview,log,/tmp/b.png" cargo run -p hacars`.
+
+## Headless tools
 
 ```sh
 cargo run --release -p hacars_cli                         # 10 s of traffic, like `candump vcan0`
