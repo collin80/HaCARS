@@ -1,0 +1,318 @@
+# HaCARs — Design & Implementation Plan
+
+An educational 3D game, written in Rust with Bevy, about reverse engineering and manipulating automotive CAN bus traffic.
+
+> Working title is taken from the project folder. Every vehicle make, model, CAN ID and encoding in the game is made up.
+
+---
+
+## 1. Vision
+
+You're a hacker with a tap into one or more cars' CAN networks. Cars drive around a 3D world of city streets and expressways. In a hacker console next to the world you see raw CAN traffic. You have to:
+
+1. **Observe**: work out which frames and bits carry which signals by connecting what you see the car doing in the world with what changes on the bus.
+2. **Decode**: write signal definitions (ID, start bit, length, byte order, scale, offset), the way real-world DBC files do it.
+3. **Manipulate**: send frames that make the car do something you can see (blinkers, hazards, gauge readouts, door locks, and so on).
+4. **Hunt**: when there are many cars, find the right one from its bus data and do the mission objective on it.
+
+The teaching goal is real, transferable skill. The workflow mirrors real tools and techniques (candump, cansniffer, SavvyCAN, DBC files, UDS diagnostics) inside a safe, fictional sandbox.
+
+### The "aha" moment we design around
+> The red hatchback brakes at a light → in the sniffer, ID `0x1A4` byte 2 jumps from `00` to `C8` → you graph it, see it follow the brake pedal, define the signal, and the game confirms: **"Signal identified: BrakePedalPosition."**
+
+---
+
+## 2. Core Gameplay Loop
+
+```
+ Mission briefing ─► Observe world + bus ─► Hypothesize ─► Test (capture/diff/plot)
+        ▲                                                         │
+        │                                                         ▼
+   Next mission ◄── Validate (game checks vs ground truth) ◄── Define signal / inject frame
+```
+
+- **Time control** matters for learning: pause, 0.25×/0.5×/1×/2× speed, and "step 10 ms". All CAN timestamps run on simulation time.
+- **Camera**: chase cam on the tapped car, a free "drone" camera, and click-to-select cars.
+- **Validation**: the game has the real signal database (the ground truth) for every car. The player's definition gets checked by decoding recent traffic with both and comparing the results, so slightly different but equivalent answers still pass.
+
+---
+
+## 3. Hacker Toolset (unlocked as you progress)
+
+| Tier | Tool | Real-world analogue | Teaches |
+|---|---|---|---|
+| 0 | **Raw log**: scrolling frames with timestamp, ID, DLC, data | `candump` | Frame anatomy |
+| 0 | **ID view**: one row per ID, rate (Hz), bytes highlighted as they change | `cansniffer` | Periodic messages, finding "busy" bytes |
+| 1 | **Filters**: include or exclude IDs, mask/filter | SocketCAN filters | Cutting down noise |
+| 1 | **Bit view**: per-bit flip heatmap for one ID | SavvyCAN bit view | Bitfields and flags |
+| 1 | **Plotter**: graph any byte, word, or bit range over time, next to a world-state readout | SavvyCAN graphing | Correlation, scaling |
+| 2 | **Capture & diff**: record a baseline, do an action, show only what changed | SavvyCAN sniffer/notch | Isolating a signal from one action |
+| 2 | **Signal editor**: create DBC-like definitions; decoded values appear live | DBC editors | Endianness, scale and offset, signedness |
+| 3 | **Transmit**: send one frame, send periodically, replay a capture | `cansend`, `canplayer` | Injection and bus arbitration |
+| 3 | **Frame builder**: fill in a signal value and the tool encodes the bits | cantools | Encoding |
+| 4 | **Checksum/counter helper**: try candidate algorithms against observed frames | Manual RE / scripts | Rolling counters, XOR/CRC8 checksums |
+| 5 | **ISO-TP / UDS console**: send diagnostic requests and see reassembled responses | `isotpsend`, UDS tools | Diagnostics, sessions, security access |
+| 5 | **Fuzzer**: sweep IDs or bytes within limits | caringcaribou | Discovery and its risks (IDS, bus-off) |
+| Fleet | **Tap manager**: several taps, rename and annotate each, compare buses | — | Correlating across cars |
+
+**Priority feature (Linux):** a two-way **SocketCAN bridge** that mirrors the game bus onto `vcan` interfaces and injects frames sent by real tools, so players can use `can-utils`, SavvyCAN or python-can against the game. It also imports and exports `candump -l` logs. See §12.
+
+---
+
+## 4. Curriculum / Mission Progression
+
+The difficulty comes from **encoding complexity**, **bus noise**, **defenses**, and **number of cars**.
+
+### Act 1: "Listen"
+1. **First tap**: a parked car with ~8 IDs on the bus. Press the brake (scripted driver). Which ID changed?
+2. **Lights on**: find the headlight flag (a single bit).
+3. **Speedometer**: the car drives. Find vehicle speed (16-bit big-endian, scale 0.01 km/h).
+4. **Revs**: engine RPM (16-bit **little-endian**, scale 0.25). Teaches byte order.
+5. **Which way?**: steering angle (**signed** 16-bit, offset). Teaches two's complement.
+6. **Gear selector**: an enumerated value in a 3-bit field that isn't byte-aligned.
+7. **Odometer**: a slow-changing 24-bit counter in a 1 Hz message. Teaches low-rate signals and patience. Answer: type in the reading.
+
+### Act 2: "Speak"
+8. **Blink**: turn on the left turn signal by sending a body-control frame. The blinkers light up in the 3D world.
+9. **Gauge lies**: make the instrument cluster show the wrong speed. You have to send faster than the real ECU, which teaches message collision and priority.
+10. **Counted**: the target message has a 4-bit rolling counter. Frames with stale counters are ignored.
+11. **Signed & sealed**: the message has a checksum (XOR, then sum, then a CRC8 variant with an unknown polynomial). Work it out from observed frames.
+12. **Hazard lights at speed**: combine everything you've learned.
+
+### Act 3: "Through the Gateway"
+13. **Segmented**: your tap is on the infotainment bus, and a gateway forwards only some IDs. Map what gets through.
+14. **Diagnostics**: use UDS over ISO-TP (`0x7DF`/`0x7E0`) to read the VIN with ReadDataByIdentifier `0x22`.
+15. **Security access**: get a seed, work out a simple seed→key algorithm from captured exchanges, and unlock an extended session.
+16. **Quiet please**: an intrusion detection system flags abnormal message rates. Get your result without setting it off.
+
+### Act 4: "The Fleet"
+17. **Who's who**: you have taps on 5 cars and can see 20 in the world. Which tap is the blue sedan? (Correlate speed and braking with what you see.)
+18. **Odometer hunt**: find the car with more than 150,000 km and report its location.
+19. **The getaway**: one specific car (described by behavior, e.g. "the one that just ran the red light on 5th") has to have its hazards turned on before it reaches the expressway.
+20. **Mixed fleet**: different makes with different CAN layouts. Your saved signal databases work for one make but not another.
+
+### Sandbox / Replayability
+- **Procedural vehicle generation**: every make is generated from a seed with randomized IDs, bit positions, byte order, scale, counters, and checksums. Missions can't be memorized, and there's endless practice material.
+- Challenge modes: speedrun decoding, a "no plotter" hard mode, and daily seeds.
+
+---
+
+## 5. Technical Architecture
+
+### 5.1 Cargo workspace
+
+```
+hacars/
+├── Cargo.toml                 # workspace
+├── crates/
+│   ├── can_core/              # Pure Rust, no Bevy. Heavily unit-tested.
+│   │   ├── frame.rs           # CanFrame { id: Id(Std11|Ext29), kind: Classic|Fd{brs}, len, data: [u8; 64], ts }
+│   │   ├── bus.rs             # Bus: arbitration by ID priority, timing, bus load, error counters
+│   │   ├── signal.rs          # SignalDef { start_bit, len, endian, signed, scale, offset, … }
+│   │   ├── database.rs        # MessageDef/SignalDb; DBC-subset import/export
+│   │   ├── integrity.rs       # rolling counters, checksum algorithms (XOR, sum, CRC8 variants)
+│   │   ├── isotp.rs           # ISO-TP segmentation/reassembly
+│   │   ├── uds.rs             # UDS service subset (0x10, 0x22, 0x27, 0x2E, 0x3E)
+│   │   └── log.rs             # candump log format read/write
+│   ├── vehicle_sim/           # Pure Rust, no Bevy.
+│   │   ├── state.rs           # VehicleState: speed, rpm, gear, steering, pedals, odometer, lights, doors…
+│   │   ├── ecu.rs             # Ecu trait: tick(dt, &state) -> frames; on_frame(&frame) -> actuations
+│   │   ├── ecus/              # Engine, ABS, BCM (body), Cluster, Gateway, Telematics…
+│   │   ├── network.rs         # Multiple buses per car + gateway routing rules
+│   │   ├── ids.rs             # Intrusion-detection model (rate/timing anomaly scoring)
+│   │   └── procgen.rs         # Seeded generation of "makes": IDs, layouts, algorithms → ground-truth SignalDb
+│   ├── hacars/                # The Bevy game (binary)
+│   │   ├── world/             # road graph, city/highway generation, traffic lights
+│   │   ├── traffic/           # lane-following AI, car spawning, kinematic driving model
+│   │   ├── vehicle/           # Bevy components bridging to vehicle_sim; visual lights/blinkers
+│   │   ├── hack/              # taps, tool state, transmit queue → vehicle_sim
+│   │   ├── ui/                # egui hacker console: sniffer, plotter, signal editor, UDS console
+│   │   ├── mission/           # data-driven missions (RON), objectives, hints, validation
+│   │   └── camera/            # chase / drone / selection
+│   ├── can_bridge/            # SocketCAN bridge (feature `socketcan`, Linux-only); shared by game + CLI
+│   └── hacars_cli/            # headless sim → candump output and/or vcan bridge
+└── assets/
+    ├── models/                # low-poly glTF cars and city pieces
+    └── missions/              # *.mission.ron
+```
+
+**Main design rule:** `can_core` and `vehicle_sim` have **no dependency on Bevy**. That means:
+- All CAN/encoding logic can be tested fast in headless unit tests (encoding is where the subtle bugs will be).
+- Bevy's frequent API changes only affect the game crate.
+- A headless CLI and a SocketCAN bridge come almost for free.
+
+### 5.2 Simulation & timing
+- The driving model runs in Bevy `FixedUpdate` (e.g. 60 Hz) and uses a **kinematic bicycle model**, not full rigid-body physics. That's simpler and deterministic, which is all an AI-driven traffic game needs.
+- The CAN sim runs on **its own clock in 1 ms sub-steps** inside each fixed tick. ECUs emit frames when they're due (10/20/50/100/1000 ms periods, with a little jitter for realism). Frames carry simulation timestamps.
+- **Bus arbitration**: frames that are due at the same moment get serialized by ID priority at the simulated bitrate (500 kbit/s), so flooding and priority behave like a real bus.
+- **CAN level of detail**: only cars with a tap get the full frame-by-frame sim. Other cars just update `VehicleState`, and their frames are generated on demand when the player taps them. With 50+ cars, the sim would otherwise produce more than 250k frames/s.
+- **Determinism**: seeded RNG everywhere, so missions can be reproduced and bug reports replayed.
+
+### 5.3 Injection model (what makes "Speak" missions interesting)
+- Receiving ECUs act on the *latest valid* frame they see for each ID.
+- The real ECU keeps sending its own frames, so a single injected frame only flickers the effect. The player has to send faster or time frames right after the real ones, which is a real-world technique.
+- Optional realism switches per make: counter checks, checksum checks, a "plausibility" timeout, and the IDS.
+- Visible feedback: blinker meshes and emissive materials, a cluster gauge overlay when you zoom into the car, door animations, and the horn sound.
+
+### 5.4 Rendering & world
+- **Art style**: stylized low-poly. Start with CC0 kits (e.g. Kenney's car and city kits in glTF) and swap later if wanted.
+- **World generation**: a procedural grid city (blocks, intersections, traffic lights) connected to a highway loop with on/off ramps. Roads are built from a **lane graph** (nodes plus spline edges), and the same graph drives AI pathing.
+- **Traffic AI**: lane following, car-following gaps (a simplified IDM model), obeying lights, random routes, and occasional "personality" behaviors such as speeders or red-light runners, which Fleet missions need.
+- **Day/night** later on: night makes the headlight and blinker missions look great.
+
+### 5.5 UI
+- **bevy_egui** for the hacker console (dockable panels via `egui_dock`, graphs via `egui_plot`). egui suits dense, tool-like UIs and saves a lot of custom UI work.
+- Layout: 3D world on the left (~60%), console on the right, a mission panel across the top, and a toggle for a fullscreen console.
+- Terminal aesthetic: monospace text, hex values color-coded by how recently they changed.
+
+### 5.6 Data formats
+- Missions: **RON** files (Bevy-native) describing the world seed, cars, taps, unlocked tools, objectives, hints, and validation rules.
+- Player signal databases: saved per make, exportable as a **DBC subset**, so the knowledge carries over to real tools.
+- Save games: RON/serde.
+
+### 5.7 Key crates (check versions at scaffold time)
+| Purpose | Crate |
+|---|---|
+| Engine | `bevy` (pin one version; Bevy has breaking changes every release) |
+| Console UI | `bevy_egui`, `egui_plot`, `egui_dock` |
+| Serialization | `serde`, `ron` |
+| RNG | `rand`, `rand_chacha` (seeded, deterministic) |
+| CRC | `crc` (for checksum variants) |
+| SocketCAN bridge (optional, Linux) | `socketcan` |
+| Testing | `proptest` (round-trip encode/decode properties) |
+
+> ⚠ **Version check**: pick the newest Bevy version that `bevy_egui` already supports, not just the newest Bevy.
+
+---
+
+## 6. Milestones
+
+| # | Milestone | Deliverable | "Done" means |
+|---|---|---|---|
+| **M0** | Foundations | Workspace; `can_core` (classic + FD frames, signals, encode/decode, counters/checksums, candump log format) + tests; `vehicle_sim` with 3–4 ECUs; `hacars_cli` printing candump-style output | `cargo test` is green; the CLI output looks like a real car log |
+| **M0.5** | Bridge | `can_bridge` (both directions, echo suppression); `hacars_cli --vcan vcan0`; `scripts/setup-vcan.sh` | `candump vcan0` shows the simulated car; `cansend` from a terminal changes the sim's state |
+| **M1** | First playable | Bevy window, one car driving a looped road, chase cam, raw log + ID view panels fed by the live sim, time controls, bridge running inside the game | You watch speed bytes change in the game **and** in `candump` at the same time |
+| **M2** | Listen | Act 0 primer, Codex, hints and debriefs; bit view, plotter, capture/diff, signal editor with validation; mission system; Act 1 missions | A beginner can get from nothing to finishing Act 1 |
+| **M3** | Speak | Transmit/replay/frame builder, BCM reacting visually, counters/checksums, Act 2 | Blinkers light up in 3D from an injected frame |
+| **M4** | The World | Procedural city + highway, lane graph, traffic AI, traffic lights, multiple cars, selection, tap manager, CAN LOD | 30+ cars drive believably; you can tap and switch between cars |
+| **M5** | Fleet & Gateway | Act 3 (gateway, ISO-TP/UDS, security access, IDS) + Act 4 fleet missions; procedural makes; story writing begins | Acts 0–4 playable as training missions |
+| **M6** | Modern Architecture | Act 5: CAN FD gameplay, E2E profiles, authenticated messages, deeper UDS; FD over the bridge | The professional-level content is playable |
+| **M7** | Story & Polish | Campaign story layered onto missions, audio, day/night, save/load, settings, DBC export | Ready to show other people |
+| **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging | Release builds on all three platforms |
+
+**M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
+
+---
+
+### Progress log
+- **2026-12-09: M0 done.** `can_core` (frames incl. FD, signals, DBC I/O, checksums/counters, bus timing/arbitration, candump formats), `vehicle_sim` (dynamics, ECUs, reference make *Kestrel Motors Sparrow*, injection and receiver checks), and `hacars-cli`. 65 tests, clippy clean. Logs checked with the real `log2asc`.
+  - Design choice made during M0: ECUs act on the frames they **receive**, so the instrument cluster integrates the odometer from the speed it's told. Spoofing speed therefore also corrupts the odometer, as on real cars.
+  - Next: **M0.5**, the SocketCAN bridge.
+
+## 7. Risks & Mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Bridge and time controls conflict (paused or slowed sim vs real tools) | The bridge works on sim time and the game says so; a real-time lock option for timing-sensitive missions |
+| Beginners bounce off hex and bits | Act 0 primer, Codex, three hint levels, debriefs that show the answer |
+| Bevy API churn | Pin the version; keep the sim in non-Bevy crates; upgrade on purpose, between milestones |
+| 3D scope creep (art, physics, AI) | Kinematic driving, CC0 low-poly assets, procedural grid city. Gameplay lives in the console, and the world exists to give context |
+| Too hard / too dry for beginners | Short missions, time controls, layered hints, instant visual feedback, a ground-truth "reveal" after each mission |
+| Too easy for experts | Procedural makes, hard modes, IDS, checksum RE, gateway and UDS acts |
+| Low-end hardware | Target integrated GPUs at 1080p/60 fps; simple materials, instanced cars, few dynamic lights |
+| Performance with many cars | CAN LOD (full sim only on tapped cars), ring-buffered logs, UI shows aggregates rather than every frame |
+| Encoding bugs breaking validation | Property tests: `decode(encode(v)) ≈ v` for every combination of endianness, signedness, and length |
+
+---
+
+## 8. Ethics & Framing
+- All makes, IDs, and algorithms are fictional and procedurally generated. Nothing maps to a real vehicle.
+- The game teaches *concepts and methodology* (what's in public courses and talks such as the Car Hacking Village), not exploits for real cars.
+- In-game framing: you're a security researcher on a test track or in a "simulation range", with a short note on responsible disclosure and legal limits.
+
+---
+
+## 9. Decisions (agreed 2026-12-09)
+
+| # | Topic | Decision | Effect on the plan |
+|---|---|---|---|
+| 1 | Audience | Accessible to beginners and hobbyists, reaching **professional level** by the end | Add an Act 0 primer and the Codex (§10); add Act 5 for professional-level topics (§11) |
+| 2 | Real-tool bridge | **Priority** | Bridge moves into M1 and is a core feature (§12) |
+| 3 | Platforms | **Linux first**; cross-platform is the end goal | SocketCAN behind a Linux-only cargo feature; the core crates stay platform-neutral |
+| 4 | Narrative | **Story campaign**, written after the fundamentals work | Story work starts after M3; missions are built so a story can be layered on (§13) |
+| 5 | Art | **Reasonably low-poly**; must run on modest hardware | Performance budget: integrated GPUs, 1080p at 60 fps |
+| 6 | CAN FD | **Yes, eventually** | Frame type supports FD **from day one**; FD gameplay arrives in Act 5 (§11) |
+
+---
+
+## 10. Beginner On-Ramp → Professional Exit
+
+### Act 0: "Primer" (before Act 1)
+Short, interactive lessons inside the game world, each under 5 minutes and skippable:
+- **What is a CAN bus?** Animated cars, ECUs as nodes, frames as packets on a shared wire.
+- **Hex and binary**: a widget where you flip bits and watch the hex and decimal values update.
+- **Anatomy of a frame**: ID, DLC, data; standard vs extended IDs.
+- **Bytes, bits and byte order**: the same two bytes read big-endian and little-endian.
+- **Scale and offset**: raw value → physical value (e.g. `raw × 0.25 = rpm`).
+
+### The Codex
+An in-game reference that fills in as you learn: every concept the game introduces gets an entry with a diagram, an example taken from your own captures, and the **equivalent real-world command** (e.g. "the ID view is like `cansniffer -c can0`").
+
+### Layered hints
+Three hint levels per objective (a nudge, a method, nearly the answer), plus a post-mission **debrief** that shows the ground truth and explains it.
+
+### Gradual hand-off to real tools
+- Acts 0–1: in-game tools only, heavily guided.
+- Act 2: optional "try it with the real tool" side objectives through the bridge (e.g. "send this frame with `cansend vcan0 …`").
+- Acts 3–5: some objectives are **easiest with real tools or your own scripts** (python-can, cantools), which is how professionals actually work.
+
+---
+
+## 11. Act 5: "Modern Architecture" (professional level)
+Comes after the Fleet act and introduces current automotive practice (all fictional implementations):
+- **CAN FD**: 64-byte payloads, bit-rate switching, DLC→length mapping, many signals packed into large frames.
+- **End-to-end protection profiles**: CRC plus counter plus data ID, modeled on AUTOSAR E2E concepts.
+- **Authenticated messages**: a truncated MAC with a freshness counter, modeled on SecOC concepts. The player learns why simple injection fails, and has to find a weakness in the game's fictional key handling (e.g. a key readable through a badly protected diagnostic service).
+- **Diagnostic depth**: more UDS services, routine control, memory reads, and flashing as a concept.
+- **Final campaign missions** combine everything across a mixed fleet.
+
+**Design consequence now:** `can_core::CanFrame` supports classic CAN and CAN FD from the start (`data` up to 64 bytes, `fd` and `brs` flags, valid FD lengths only), and the bus timing model accounts for the faster data phase. That avoids a painful refactor later.
+
+---
+
+## 12. Real-Tool Bridge (priority feature)
+
+**Goal:** everything the player can do in the in-game console, they can also do with real Linux tools against the running game.
+
+### How it works
+- A `bridge` module, behind a cargo feature `socketcan` that only builds on Linux. Other platforms build without it.
+- Each tapped car can be mapped to a SocketCAN interface: `hacars-car1` → `vcan0`, and so on. Multi-bus cars (Act 3) can expose one interface per bus.
+- **Game → vcan**: every frame on the tapped bus is written to the interface.
+- **vcan → game**: frames written by external tools (`cansend`, `canplayer`, python-can scripts, SavvyCAN) are read and **injected into the game bus as attacker frames**, exactly like the in-game transmit tool.
+- **Echo suppression**: the bridge ignores the frames it wrote itself, so they don't come back in as injections.
+- Runs on its own thread, connected to the sim through lock-free channels. The game never blocks on I/O.
+- CAN FD: interfaces get opened in FD mode (`CANFD_MTU`) once FD content exists.
+
+### Time control and the bridge
+- The bridge works on simulation time. When the game is paused, the bridge stops; in slow motion, external tools see slowed-down traffic. The game tells the player this, because the timestamps from real tools will look stretched.
+- A "real-time lock" option disables time controls while the bridge is active, for missions where exact timing matters.
+
+### Setup help
+- `scripts/setup-vcan.sh` creates and brings up the vcan interfaces (needs root once: `modprobe vcan`, `ip link add … type vcan`).
+- The game checks for the interfaces at startup and shows the exact commands if they're missing.
+- The headless `hacars_cli` gets the same bridge, so the sim can be used without the 3D game, for tests and for practicing.
+
+### Logs
+- Import and export the `candump -l` log format, so captures move freely between the game and real tools.
+- DBC export of the player's signal databases, usable directly in SavvyCAN or cantools.
+
+---
+
+## 13. Story (to be written after M3)
+Story development starts once the Listen and Speak acts work as plain training missions. Until then:
+- Missions stay **data-driven** (RON), so dialogue, briefings and characters can be added without code changes.
+- The mission format reserves fields for `briefing`, `debrief`, `speaker` and `story_flags`.
+- Seed ideas to explore later:
+  - **The Range**: you're a new hire at a vehicle security lab. Training on test cars turns into investigating a real (fictional) incident.
+  - **Fleet Recall**: someone is tampering with a city's ride-share fleet, and you have to work out how from bus captures.
+  - **Red team / blue team**: the late acts switch sides, and you design the defenses (IDS rules, authentication) that you broke earlier.

@@ -1,0 +1,247 @@
+//! Electronic control units.
+//!
+//! Each ECU has three jobs:
+//! 1. **Report** values for the signals it transmits (`signal_value`). The
+//!    vehicle handles framing, timing, counters and checksums.
+//! 2. **React** to frames it receives from the bus (`on_message`).
+//! 3. **Update** its internal state over time (`update`), such as blink timers
+//!    and the odometer.
+//!
+//! Receivers act on the latest *valid* frame they've seen, so spoofed frames
+//! have real, visible effects.
+
+use std::time::Duration;
+
+use can_core::{CanFrame, SimTime};
+
+use crate::layout::{EcuKind, MessageSpec, Semantic};
+use crate::state::{Gear, TurnStalk, VehicleState};
+
+/// Everything visible from outside: what the game world renders and what
+/// mission objectives check.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VehicleOutputs {
+    pub left_indicator: bool,
+    pub right_indicator: bool,
+    pub headlights: bool,
+    pub doors_locked: bool,
+    /// What the instrument cluster displays. These can differ from reality.
+    pub cluster_speed_kph: f64,
+    pub cluster_rpm: f64,
+    pub cluster_gear: Option<Gear>,
+    pub cluster_odometer_km: f64,
+}
+
+pub trait Ecu: Send {
+    fn kind(&self) -> EcuKind;
+
+    /// The value to transmit for `semantic`.
+    fn signal_value(&self, semantic: Semantic, state: &VehicleState) -> f64 {
+        semantic.sensor_value(state)
+    }
+
+    /// A valid frame of a known message arrived (never one of this ECU's own).
+    fn on_message(&mut self, _now: SimTime, _spec: &MessageSpec, _frame: &CanFrame) {}
+
+    /// Called once per simulation substep.
+    fn update(&mut self, _now: SimTime, _dt: Duration, _state: &VehicleState) {}
+
+    /// Writes this ECU's contribution to the visible outputs.
+    fn report(&self, _out: &mut VehicleOutputs) {}
+}
+
+/// An ECU that only reports sensor readings (engine, ABS, steering column,
+/// infotainment).
+#[derive(Clone, Debug)]
+pub struct SensorEcu {
+    kind: EcuKind,
+}
+
+impl SensorEcu {
+    pub fn new(kind: EcuKind) -> Self {
+        Self { kind }
+    }
+}
+
+impl Ecu for SensorEcu {
+    fn kind(&self) -> EcuKind {
+        self.kind
+    }
+}
+
+/// How long receivers trust their last message before falling back to a safe default.
+pub const RX_TIMEOUT: Duration = Duration::from_millis(500);
+/// Indicator on (and off) time, about 1.5 Hz.
+pub const BLINK_HALF_PERIOD: Duration = Duration::from_millis(333);
+/// The body controller locks the doors above this speed.
+pub const AUTO_LOCK_KPH: f64 = 15.0;
+
+/// Body control module: lights, indicators and door locks, all driven by
+/// what it *receives* on the bus.
+#[derive(Clone, Debug, Default)]
+pub struct BodyControlModule {
+    stalk: TurnStalk,
+    hazard: bool,
+    headlight_switch: bool,
+    last_switches: Option<SimTime>,
+    /// True while a blink cycle is running.
+    blink_active: bool,
+    blink_on: bool,
+    blink_timer: Duration,
+    doors_locked: bool,
+}
+
+impl BodyControlModule {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn blinking(&self) -> bool {
+        self.hazard || self.stalk != TurnStalk::Off
+    }
+
+    pub fn left_lamp(&self) -> bool {
+        self.blink_on && (self.hazard || self.stalk == TurnStalk::Left)
+    }
+
+    pub fn right_lamp(&self) -> bool {
+        self.blink_on && (self.hazard || self.stalk == TurnStalk::Right)
+    }
+}
+
+impl Ecu for BodyControlModule {
+    fn kind(&self) -> EcuKind {
+        EcuKind::Body
+    }
+
+    fn signal_value(&self, semantic: Semantic, state: &VehicleState) -> f64 {
+        let flag = |b: bool| if b { 1.0 } else { 0.0 };
+        match semantic {
+            Semantic::LeftIndicatorLamp => flag(self.left_lamp()),
+            Semantic::RightIndicatorLamp => flag(self.right_lamp()),
+            Semantic::HeadlightsOn => flag(self.headlight_switch),
+            Semantic::DoorsLocked => flag(self.doors_locked),
+            other => other.sensor_value(state),
+        }
+    }
+
+    fn on_message(&mut self, now: SimTime, spec: &MessageSpec, frame: &CanFrame) {
+        if let Some(stalk) = spec.read(frame, Semantic::TurnStalk) {
+            self.stalk = TurnStalk::from_code(stalk as u8);
+            self.last_switches = Some(now);
+        }
+        if let Some(h) = spec.read(frame, Semantic::HazardSwitch) {
+            self.hazard = h != 0.0;
+        }
+        if let Some(h) = spec.read(frame, Semantic::HeadlightSwitch) {
+            self.headlight_switch = h != 0.0;
+        }
+        if let Some(speed) = spec.read(frame, Semantic::VehicleSpeed) {
+            if speed > AUTO_LOCK_KPH {
+                self.doors_locked = true;
+            }
+        }
+        if let Some(gear) = spec.read(frame, Semantic::GearPosition) {
+            if Gear::from_code(gear as u8) == Some(Gear::Park) {
+                self.doors_locked = false;
+            }
+        }
+    }
+
+    fn update(&mut self, now: SimTime, dt: Duration, _state: &VehicleState) {
+        let stale = self.last_switches.is_none_or(|t| now - t > RX_TIMEOUT);
+        if stale {
+            self.stalk = TurnStalk::Off;
+            self.hazard = false;
+        }
+        if self.blinking() {
+            if !self.blink_active {
+                // Starting to blink: the lamp lights at once.
+                self.blink_active = true;
+                self.blink_on = true;
+                self.blink_timer = Duration::ZERO;
+            }
+            self.blink_timer += dt;
+            if self.blink_timer >= BLINK_HALF_PERIOD {
+                self.blink_timer -= BLINK_HALF_PERIOD;
+                self.blink_on = !self.blink_on;
+            }
+        } else {
+            self.blink_active = false;
+            self.blink_on = false;
+        }
+    }
+
+    fn report(&self, out: &mut VehicleOutputs) {
+        out.left_indicator = self.left_lamp();
+        out.right_indicator = self.right_lamp();
+        out.headlights = self.headlight_switch;
+        out.doors_locked = self.doors_locked;
+    }
+}
+
+/// Instrument cluster: shows what it receives, and keeps the odometer by
+/// integrating the speed it is told.
+#[derive(Clone, Debug)]
+pub struct InstrumentCluster {
+    speed_kph: f64,
+    rpm: f64,
+    gear: Option<Gear>,
+    last_speed: Option<SimTime>,
+    odometer_km: f64,
+}
+
+impl InstrumentCluster {
+    pub fn new(odometer_km: f64) -> Self {
+        Self { speed_kph: 0.0, rpm: 0.0, gear: None, last_speed: None, odometer_km }
+    }
+}
+
+impl Ecu for InstrumentCluster {
+    fn kind(&self) -> EcuKind {
+        EcuKind::Cluster
+    }
+
+    fn signal_value(&self, semantic: Semantic, state: &VehicleState) -> f64 {
+        match semantic {
+            Semantic::Odometer => self.odometer_km,
+            other => other.sensor_value(state),
+        }
+    }
+
+    fn on_message(&mut self, now: SimTime, spec: &MessageSpec, frame: &CanFrame) {
+        if let Some(speed) = spec.read(frame, Semantic::VehicleSpeed) {
+            self.speed_kph = speed;
+            self.last_speed = Some(now);
+        }
+        if let Some(rpm) = spec.read(frame, Semantic::EngineRpm) {
+            self.rpm = rpm;
+        }
+        if let Some(gear) = spec.read(frame, Semantic::GearPosition) {
+            self.gear = Gear::from_code(gear as u8);
+        }
+    }
+
+    fn update(&mut self, now: SimTime, dt: Duration, _state: &VehicleState) {
+        if self.last_speed.is_none_or(|t| now - t > RX_TIMEOUT) {
+            self.speed_kph = 0.0;
+        }
+        self.odometer_km += self.speed_kph * dt.as_secs_f64() / 3600.0;
+    }
+
+    fn report(&self, out: &mut VehicleOutputs) {
+        out.cluster_speed_kph = self.speed_kph;
+        out.cluster_rpm = self.rpm;
+        out.cluster_gear = self.gear;
+        out.cluster_odometer_km = self.odometer_km;
+    }
+}
+
+/// The standard ECU for each kind.
+pub fn standard_ecu(kind: EcuKind, odometer_km: f64) -> Box<dyn Ecu> {
+    match kind {
+        EcuKind::Body => Box::new(BodyControlModule::new()),
+        EcuKind::Cluster => Box::new(InstrumentCluster::new(odometer_km)),
+        other => Box::new(SensorEcu::new(other)),
+    }
+}

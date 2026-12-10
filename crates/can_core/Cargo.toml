@@ -1,0 +1,9 @@
+[package]
+name = "can_core"
+description = "CAN / CAN FD frames, signals, checksums, bus model and log formats for HaCARs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

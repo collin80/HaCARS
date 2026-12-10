@@ -1,0 +1,17 @@
+[package]
+name = "hacars_cli"
+description = "Headless HaCARs simulator that prints candump-style CAN traffic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "hacars-cli"
+path = "src/main.rs"
+
+[dependencies]
+can_core.workspace = true
+vehicle_sim.workspace = true
+
+[lints]
+workspace = true

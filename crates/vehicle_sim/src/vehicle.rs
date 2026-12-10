@@ -1,0 +1,262 @@
+//! A complete simulated car: physical state, ECUs and one CAN bus.
+
+use std::time::Duration;
+
+use can_core::{Bus, BusConfig, BusEvent, CanFrame, CanId, NodeId, RollingCounter, SimTime};
+
+use crate::dynamics::{self, VehicleParams};
+use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
+use crate::layout::{EcuKind, LayoutError, MessageSpec, SignalRole, VehicleLayout};
+use crate::rng::SimRng;
+use crate::state::{DriverInput, VehicleState};
+
+/// Simulation resolution. Physics, ECU timers and the bus all advance in
+/// steps of this size.
+pub const SUBSTEP: Duration = Duration::from_millis(1);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VehicleConfig {
+    /// Seeds message phase offsets and timing jitter.
+    pub seed: u64,
+    pub odometer_km: f64,
+    pub params: VehicleParams,
+    pub bus: BusConfig,
+}
+
+impl Default for VehicleConfig {
+    fn default() -> Self {
+        Self { seed: 0, odometer_km: 48_213.7, params: VehicleParams::default(), bus: BusConfig::default() }
+    }
+}
+
+/// Why a receiver dropped a frame. Shown to the player as feedback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RejectReason {
+    BadChecksum,
+    StaleCounter,
+    WrongLength,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rejection {
+    pub timestamp: SimTime,
+    pub id: CanId,
+    pub origin: NodeId,
+    pub reason: RejectReason,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VehicleStats {
+    pub frames_sent_by_ecus: u64,
+    pub frames_injected: u64,
+    pub frames_rejected: u64,
+    pub last_rejection: Option<Rejection>,
+}
+
+#[derive(Clone, Debug)]
+struct TxSchedule {
+    /// The ideal next send time, kept free of jitter so jitter doesn't drift.
+    nominal: SimTime,
+    /// `nominal` plus this transmission's jitter.
+    due: SimTime,
+    counter: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct RxCheck {
+    last_counter: Option<u64>,
+}
+
+pub struct Vehicle {
+    layout: VehicleLayout,
+    params: VehicleParams,
+    state: VehicleState,
+    /// Indexed by [`EcuKind::index`].
+    ecus: Vec<Box<dyn Ecu>>,
+    bus: Bus,
+    tx: Vec<TxSchedule>,
+    rx: Vec<RxCheck>,
+    rng: SimRng,
+    now: SimTime,
+    outputs: VehicleOutputs,
+    stats: VehicleStats,
+}
+
+impl Vehicle {
+    pub fn new(layout: VehicleLayout, config: VehicleConfig) -> Result<Self, LayoutError> {
+        layout.validate()?;
+        let mut rng = SimRng::new(config.seed);
+        let ecus = EcuKind::ALL.iter().map(|&k| standard_ecu(k, config.odometer_km)).collect();
+        // Random phase offsets, so messages aren't all sent on the same millisecond.
+        let tx = layout
+            .messages
+            .iter()
+            .map(|m| {
+                let phase = SimTime::from_nanos(rng.below(m.period.as_nanos() as u64));
+                TxSchedule { nominal: phase, due: phase, counter: rng.below(16) }
+            })
+            .collect();
+        let rx = vec![RxCheck::default(); layout.messages.len()];
+        Ok(Self {
+            params: config.params,
+            state: VehicleState::parked(config.odometer_km),
+            ecus,
+            bus: Bus::new(config.bus),
+            tx,
+            rx,
+            rng,
+            now: SimTime::ZERO,
+            outputs: VehicleOutputs::default(),
+            stats: VehicleStats::default(),
+            layout,
+        })
+    }
+
+    pub fn now(&self) -> SimTime {
+        self.now
+    }
+
+    pub fn layout(&self) -> &VehicleLayout {
+        &self.layout
+    }
+
+    pub fn state(&self) -> &VehicleState {
+        &self.state
+    }
+
+    /// What the car visibly does: lamps, locks, the cluster display.
+    pub fn outputs(&self) -> &VehicleOutputs {
+        &self.outputs
+    }
+
+    pub fn stats(&self) -> &VehicleStats {
+        &self.stats
+    }
+
+    pub fn bus(&self) -> &Bus {
+        &self.bus
+    }
+
+    /// Queues a frame from the player's tap. It goes on the bus at the
+    /// current time and has to win arbitration like any other frame.
+    pub fn inject(&mut self, frame: CanFrame) {
+        self.inject_from(frame, NodeId::ATTACKER);
+    }
+
+    /// Like [`inject`](Self::inject), with an explicit origin (e.g.
+    /// [`NodeId::EXTERNAL`] for frames from real tools).
+    pub fn inject_from(&mut self, frame: CanFrame, origin: NodeId) {
+        self.bus.submit(frame, self.now, origin);
+        self.stats.frames_injected += 1;
+    }
+
+    /// Advances the simulation by `dt` with constant driver input, and appends
+    /// every frame seen on the bus to `out`.
+    pub fn advance(&mut self, dt: Duration, input: &DriverInput, out: &mut Vec<BusEvent>) {
+        let end = self.now + dt;
+        while self.now < end {
+            let step = SUBSTEP.min(end - self.now);
+            self.substep(step, input, out);
+        }
+    }
+
+    fn substep(&mut self, step: Duration, input: &DriverInput, out: &mut Vec<BusEvent>) {
+        self.now += step;
+        dynamics::step(&mut self.state, input, &self.params, step.as_secs_f64());
+        for ecu in &mut self.ecus {
+            ecu.update(self.now, step, &self.state);
+        }
+        self.transmit_due_messages();
+
+        let first_new = out.len();
+        self.bus.advance_to(self.now, out);
+        for event in &out[first_new..] {
+            self.deliver(event);
+        }
+
+        let mut outputs = VehicleOutputs::default();
+        for ecu in &self.ecus {
+            ecu.report(&mut outputs);
+        }
+        self.outputs = outputs;
+    }
+
+    fn transmit_due_messages(&mut self) {
+        for (spec, tx) in self.layout.messages.iter().zip(&mut self.tx) {
+            while tx.due <= self.now {
+                let ecu = &self.ecus[spec.sender.index()];
+                let frame = build_frame(spec, ecu.as_ref(), &self.state, tx.counter);
+                self.bus.submit(frame, tx.due, spec.sender.node_id());
+                self.stats.frames_sent_by_ecus += 1;
+                tx.counter = tx.counter.wrapping_add(1);
+                tx.nominal += spec.period;
+                let jitter = self.rng.below(spec.jitter.as_nanos() as u64 + 1);
+                tx.due = tx.nominal + Duration::from_nanos(jitter);
+            }
+        }
+    }
+
+    /// Validates a frame from the receivers' point of view and hands it to
+    /// every ECU except the sender.
+    fn deliver(&mut self, event: &BusEvent) {
+        let Some(index) = self.layout.message_index(event.frame.id()) else {
+            return; // Nobody listens to this ID.
+        };
+        let spec = &self.layout.messages[index];
+        if spec.receiver_checks {
+            if let Err(reason) = check_frame(spec, &event.frame, &mut self.rx[index]) {
+                self.stats.frames_rejected += 1;
+                self.stats.last_rejection =
+                    Some(Rejection { timestamp: event.timestamp, id: event.frame.id(), origin: event.origin, reason });
+                return;
+            }
+        }
+        for ecu in &mut self.ecus {
+            if ecu.kind() != spec.sender {
+                ecu.on_message(event.timestamp, spec, &event.frame);
+            }
+        }
+    }
+}
+
+/// Fills a frame for `spec`: values first, then counter and constants, and
+/// the checksum last.
+pub fn build_frame(spec: &MessageSpec, ecu: &dyn Ecu, state: &VehicleState, counter: u64) -> CanFrame {
+    let mut frame = spec.def.empty_frame().expect("layout was validated");
+    let data = frame.data_mut();
+    for (signal, role) in spec.def.signals.iter().zip(&spec.roles) {
+        // Signals were validated to fit, so these can't fail.
+        let _ = match *role {
+            SignalRole::Value(semantic) => signal.encode(data, ecu.signal_value(semantic, state)),
+            SignalRole::Counter => signal.insert_raw(data, counter),
+            SignalRole::Constant(raw) => signal.insert_raw(data, raw),
+            SignalRole::Checksum => Ok(()),
+        };
+    }
+    if let Some(checksum) = &spec.checksum {
+        checksum.apply(data);
+    }
+    frame
+}
+
+fn check_frame(spec: &MessageSpec, frame: &CanFrame, rx: &mut RxCheck) -> Result<(), RejectReason> {
+    if frame.len() != spec.def.len {
+        return Err(RejectReason::WrongLength);
+    }
+    if let Some(checksum) = &spec.checksum {
+        if !checksum.verify(frame.data()) {
+            return Err(RejectReason::BadChecksum);
+        }
+    }
+    if let Some(counter_sig) = spec.counter_signal() {
+        let value = counter_sig.extract_raw(frame.data()).expect("length checked");
+        let counter = RollingCounter::new(counter_sig.length);
+        if let Some(prev) = rx.last_counter {
+            if !counter.is_fresh(prev, value, spec.max_counter_delta) {
+                return Err(RejectReason::StaleCounter);
+            }
+        }
+        rx.last_counter = Some(value);
+    }
+    Ok(())
+}

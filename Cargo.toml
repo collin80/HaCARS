@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/can_core", "crates/vehicle_sim", "crates/hacars_cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[workspace.dependencies]
+can_core = { path = "crates/can_core" }
+vehicle_sim = { path = "crates/vehicle_sim" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev.package."*"]
+opt-level = 2
