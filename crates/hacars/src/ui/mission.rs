@@ -1,0 +1,337 @@
+//! The mission card, and the mission list, debrief and Codex windows.
+
+use bevy_egui::egui::{self, RichText, Ui};
+
+use super::{BAD, DIM, GOOD, Tab, UiState, WARN, lessons};
+use crate::game::{Game, Start};
+use crate::mission::data::{Check, semantic};
+use crate::mission::grade::{Verdict, describe};
+use crate::sync::{Capture, Latest};
+
+/// Things the card asks for, applied once drawing is done.
+enum Action {
+    Check(usize),
+    Hint(usize),
+    Correct(usize),
+    OpenTab(Tab),
+    Debrief,
+    Start(Start),
+}
+
+pub(super) fn mission_card(
+    ui: &mut Ui,
+    height: f32,
+    game: &mut Game,
+    state: &mut UiState,
+    capture: &Capture,
+    latest: &Latest,
+) {
+    let Some(mission) = game.mission().cloned() else {
+        ui.horizontal(|ui| {
+            ui.heading("Free play");
+            if ui.button("Missions").clicked() {
+                game.show_missions = true;
+            }
+        });
+        ui.label(
+            "The car drives itself around the city and every tool is unlocked. Open Missions to learn step by step.",
+        );
+        return;
+    };
+    let Some(active) = game.active.as_mut() else { return };
+    let mut answers = std::mem::take(&mut active.answers);
+    let active = active.clone();
+    let mut actions = Vec::new();
+
+    let title = ui.heading(&mission.title).rect.height();
+    egui::ScrollArea::vertical().max_height(height - title - 8.0).auto_shrink(false).show(ui, |ui| {
+        egui::CollapsingHeader::new("Briefing").id_salt(("briefing", &mission.id)).default_open(true).show(ui, |ui| {
+            ui.label(&mission.briefing);
+        });
+        if let Some(lesson) = mission.lesson {
+            ui.add_space(4.0);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                lessons::show(ui, lesson, &mut state.lesson, capture, latest);
+            });
+        }
+        ui.add_space(6.0);
+        for (i, objective) in mission.objectives.iter().enumerate() {
+            let done = active.done[i];
+            ui.horizontal_wrapped(|ui| {
+                if done {
+                    ui.colored_label(GOOD, RichText::new("Done").strong());
+                } else {
+                    ui.colored_label(WARN, RichText::new(format!("{}.", i + 1)).strong());
+                }
+                ui.label(RichText::new(&objective.prompt).strong());
+            });
+            if !done {
+                match &objective.check {
+                    Check::FindId(_) | Check::Number { .. } | Check::ReadValue { .. } => {
+                        ui.horizontal(|ui| {
+                            let edit = ui.add(
+                                egui::TextEdit::singleline(&mut answers[i])
+                                    .desired_width(140.0)
+                                    .hint_text("your answer"),
+                            );
+                            let enter = edit.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter));
+                            if ui.button("Check").clicked() || enter {
+                                actions.push(Action::Check(i));
+                            }
+                        });
+                    }
+                    Check::FindSignal(_) => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Build it in the Signals tab, then submit it there.");
+                            if ui.small_button("Open Signals").clicked() {
+                                actions.push(Action::OpenTab(Tab::Signals));
+                            }
+                        });
+                    }
+                    Check::FlipBits(target) => {
+                        if state.lesson.byte == *target {
+                            actions.push(Action::Correct(i));
+                        }
+                        ui.weak("Use the switches above.");
+                    }
+                }
+                if let Some(fb) = &active.feedback[i] {
+                    ui.colored_label(BAD, fb);
+                }
+            }
+            for (n, hint) in objective.hints.iter().take(active.hints[i]).enumerate() {
+                ui.label(RichText::new(format!("Hint {}: {hint}", n + 1)).italics().color(DIM));
+            }
+            if !done && active.hints[i] < objective.hints.len() {
+                let label = format!("Hint ({}/{})", active.hints[i] + 1, objective.hints.len());
+                if ui.small_button(label).clicked() {
+                    actions.push(Action::Hint(i));
+                }
+            }
+            ui.add_space(4.0);
+        }
+        if active.finished {
+            ui.horizontal(|ui| {
+                ui.colored_label(GOOD, RichText::new("Mission complete!").strong());
+                if ui.button("Debrief").clicked() {
+                    actions.push(Action::Debrief);
+                }
+                if let Some(next) = game.next_mission()
+                    && ui.button("Next mission").clicked()
+                {
+                    actions.push(Action::Start(Start::Mission(next)));
+                }
+            });
+        }
+    });
+
+    if let Some(a) = game.active.as_mut() {
+        a.answers = answers;
+    }
+    for action in actions {
+        match action {
+            Action::Check(i) => game.check(i, &state.editor, |id| capture.ids.get(id).map(|s| s.last)),
+            Action::Hint(i) => game.reveal_hint(i),
+            Action::Correct(i) => game.record(i, Verdict::Correct),
+            Action::OpenTab(tab) => state.tab = tab,
+            Action::Debrief => {
+                if let Some(a) = game.active.as_mut() {
+                    a.show_debrief = true;
+                }
+            }
+            Action::Start(s) => game.pending = Some(s),
+        }
+    }
+}
+
+pub(super) fn windows(ctx: &egui::Context, game: &mut Game, _state: &mut UiState) {
+    missions_window(ctx, game);
+    debrief_window(ctx, game);
+    codex_window(ctx, game);
+}
+
+fn missions_window(ctx: &egui::Context, game: &mut Game) {
+    let mut open = game.show_missions;
+    let mut start = None;
+    egui::Window::new("Missions")
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(560.0)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            if !game.progress.welcomed {
+                ui.heading("Welcome to HaCARs");
+                ui.label(
+                    "You've got a tap on a car's CAN bus: the network its computers use to talk to each other. \
+                     Your job is to work out what all that traffic means, and later to talk back.\n\n\
+                     New to all this? Start with the Act 0 primer. Already know hex and byte order? Jump into Act 1.",
+                );
+                ui.separator();
+            }
+            egui::ScrollArea::vertical().max_height(ctx.viewport_rect().height() * 0.6).show(ui, |ui| {
+                for act in &game.campaign.acts {
+                    ui.heading(format!("Act {}: {}", act.number, act.title));
+                    ui.label(&act.blurb);
+                    egui::Grid::new(("act", act.number)).spacing([12.0, 4.0]).show(ui, |ui| {
+                        for m in &act.missions {
+                            let unlocked = game.progress.is_unlocked(&game.campaign, &m.id);
+                            if game.progress.completed.contains(&m.id) {
+                                ui.colored_label(GOOD, "done");
+                            } else if unlocked {
+                                ui.colored_label(WARN, "open");
+                            } else {
+                                ui.colored_label(DIM, "locked");
+                            }
+                            ui.label(&m.title);
+                            let current = game.active.as_ref().is_some_and(|a| a.id == m.id);
+                            let label = if current { "Restart" } else { "Start" };
+                            if ui
+                                .add_enabled(unlocked, egui::Button::new(label))
+                                .on_disabled_hover_text("Finish the missions before it first")
+                                .clicked()
+                            {
+                                start = Some(Start::Mission(m.id.clone()));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(8.0);
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Free play")
+                    .on_hover_text("The car drives around; every tool unlocked; no objectives")
+                    .clicked()
+                {
+                    start = Some(Start::FreePlay);
+                }
+                let done = game.progress.completed.len();
+                let total = game.campaign.missions().count();
+                ui.weak(format!("{done} of {total} missions done"));
+            });
+        });
+    game.show_missions = open && start.is_none();
+    if start.is_some() {
+        game.pending = start;
+    }
+}
+
+fn debrief_window(ctx: &egui::Context, game: &mut Game) {
+    let Some(active) = &game.active else { return };
+    if !active.show_debrief {
+        return;
+    }
+    let Some(mission) = game.mission().cloned() else { return };
+    let hints = game.progress.hints_used.get(&mission.id).copied().unwrap_or(0);
+    let next = game.next_mission();
+    let mut open = true;
+    let mut close = false;
+    let mut start = None;
+    egui::Window::new(format!("Debrief: {}", mission.title))
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(560.0)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.colored_label(GOOD, RichText::new("Mission complete").strong().size(18.0));
+            ui.add_space(4.0);
+            ui.label(&mission.debrief);
+            let truths: Vec<String> = mission
+                .objectives
+                .iter()
+                .filter_map(|o| match &o.check {
+                    Check::FindSignal(names) => Some(names),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|n| semantic(n))
+                .filter_map(|s| game.layout.find(s))
+                .map(|(msg, def)| describe(msg, def))
+                .collect();
+            if !truths.is_empty() {
+                ui.add_space(6.0);
+                ui.strong("The real definition");
+                for t in truths {
+                    ui.monospace(t);
+                }
+            }
+            ui.add_space(6.0);
+            ui.weak(match hints {
+                0 => "No hints used. Nice work.".to_string(),
+                1 => "1 hint used.".to_string(),
+                n => format!("{n} hints used."),
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if let Some(next) = &next
+                    && ui.button(RichText::new("Next mission").strong()).clicked()
+                {
+                    start = Some(Start::Mission(next.clone()));
+                }
+                if ui.button("Keep exploring").on_hover_text("Stay with this car").clicked() {
+                    close = true;
+                }
+                if ui.button("Mission list").clicked() {
+                    close = true;
+                    game.show_missions = true;
+                }
+            });
+        });
+    if (!open || close || start.is_some())
+        && let Some(a) = game.active.as_mut()
+    {
+        a.show_debrief = false;
+    }
+    if start.is_some() {
+        game.pending = start;
+    }
+}
+
+fn codex_window(ctx: &egui::Context, game: &mut Game) {
+    let mut open = game.show_codex;
+    let entries: Vec<_> = game.codex_unlocked().into_iter().cloned().collect();
+    let total = game.campaign.codex.len();
+    let mut selected = game.codex_selected.clone();
+    egui::Window::new("Codex").open(&mut open).default_size([640.0, 420.0]).show(ctx, |ui| {
+        if entries.is_empty() {
+            ui.label("Entries appear here as missions introduce them.");
+            return;
+        }
+        ui.weak(format!("{} of {total} entries unlocked", entries.len()));
+        ui.columns(2, |cols| {
+            egui::ScrollArea::vertical().id_salt("codex-list").show(&mut cols[0], |ui| {
+                for e in &entries {
+                    if ui.selectable_label(selected.as_deref() == Some(e.id.as_str()), &e.title).clicked() {
+                        selected = Some(e.id.clone());
+                    }
+                }
+            });
+            let ui = &mut cols[1];
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            let entry = selected.as_ref().and_then(|id| entries.iter().find(|e| &e.id == id)).unwrap_or(&entries[0]);
+            egui::ScrollArea::vertical().id_salt("codex-entry").show(ui, |ui| {
+                // Columns justify their contents; text reads better ragged.
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.heading(&entry.title);
+                    ui.label(&entry.body);
+                    if let Some(cmd) = &entry.real_world {
+                        ui.add_space(6.0);
+                        ui.strong("In the real world");
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            egui::ScrollArea::horizontal().id_salt("codex-cmd").show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(cmd).monospace())
+                                        .wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                            });
+                        });
+                    }
+                });
+            });
+        });
+    });
+    game.show_codex = open;
+    game.codex_selected = selected;
+}

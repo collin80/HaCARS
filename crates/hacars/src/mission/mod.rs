@@ -1,0 +1,9 @@
+//! Missions: what the player is asked to find, how answers are graded, and
+//! what they've done so far. Nothing in here uses Bevy.
+//!
+//! Mission text lives in RON files under `crates/hacars/missions/`, compiled
+//! into the binary so the game runs from anywhere.
+
+pub mod data;
+pub mod grade;
+pub mod progress;

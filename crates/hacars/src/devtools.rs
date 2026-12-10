@@ -6,13 +6,24 @@
 //! ```
 //!
 //! Each `;`-separated shot is `seconds,camera,tab,path`, where `camera` is
-//! chase, orbit or overview, and `tab` is ids or log. The game exits one
-//! second after the last shot.
+//! chase, orbit or overview, and `tab` is ids, log, diff, bits, signals or
+//! plot, or `codex` (opens the Codex) or `debrief` (completes the mission).
+//! The game exits one second after the last shot.
+//!
+//! Also handy for checks:
+//! - `HACARS_MISSION=a1-speed` starts that mission (see `game.rs`);
+//! - `HACARS_DRAFT="1A4,7,16,be,u,0.01,0"` fills the signal editor with
+//!   `id,start,length,le|be,u|s,scale,offset`;
+//! - `HACARS_DATA_DIR=/tmp/x` keeps progress away from the real save;
+//! - `HACARS_CARD=0.8` gives the mission card that share of the panel.
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 
 use crate::camera::{CameraMode, CameraRig};
+use crate::game::Game;
+use crate::mission::grade::Verdict;
+use crate::mission::progress::PlayerSignal;
 use crate::ui::{Tab, UiState};
 
 pub struct DevToolsPlugin;
@@ -22,6 +33,12 @@ impl Plugin for DevToolsPlugin {
         let Ok(spec) = std::env::var("HACARS_SHOTS") else {
             return;
         };
+        if let Some(f) = std::env::var("HACARS_CARD").ok().and_then(|f| f.parse::<f32>().ok()) {
+            app.add_systems(Startup, move |mut ui: ResMut<UiState>| ui.card_fraction = f);
+        }
+        if let Some(draft) = std::env::var("HACARS_DRAFT").ok().and_then(|d| parse_draft(&d)) {
+            app.add_systems(Startup, move |mut ui: ResMut<UiState>| ui.editor = draft.clone());
+        }
         match parse(&spec) {
             Ok(shots) => {
                 app.insert_resource(ShotPlan { shots, next: 0 }).add_systems(Update, take_shots);
@@ -34,8 +51,14 @@ impl Plugin for DevToolsPlugin {
 struct Shot {
     at_secs: f32,
     camera: CameraMode,
-    tab: Tab,
+    view: View,
     path: String,
+}
+
+enum View {
+    Tab(Tab),
+    Codex,
+    Debrief,
 }
 
 #[derive(Resource)]
@@ -60,9 +83,15 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "overview" => CameraMode::Overview,
                     _ => return Err(format!("bad camera {camera:?}")),
                 },
-                tab: match tab {
-                    "ids" => Tab::Ids,
-                    "log" => Tab::Log,
+                view: match tab {
+                    "ids" => View::Tab(Tab::Ids),
+                    "log" => View::Tab(Tab::Log),
+                    "diff" => View::Tab(Tab::Diff),
+                    "bits" => View::Tab(Tab::Bits),
+                    "signals" => View::Tab(Tab::Signals),
+                    "plot" => View::Tab(Tab::Plot),
+                    "codex" => View::Codex,
+                    "debrief" => View::Debrief,
                     _ => return Err(format!("bad tab {tab:?}")),
                 },
                 path: path.to_string(),
@@ -71,12 +100,29 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
         .collect()
 }
 
+fn parse_draft(spec: &str) -> Option<PlayerSignal> {
+    let p: Vec<&str> = spec.split(',').map(str::trim).collect();
+    let [id, start, len, order, sign, scale, offset] = p[..] else { return None };
+    Some(PlayerSignal {
+        id: id.into(),
+        name: "Draft".into(),
+        start_bit: start.parse().ok()?,
+        length: len.parse().ok()?,
+        big_endian: order == "be",
+        signed: sign == "s",
+        scale: scale.parse().ok()?,
+        offset: offset.parse().ok()?,
+        unit: String::new(),
+    })
+}
+
 fn take_shots(
     mut commands: Commands,
     time: Res<Time>,
     mut plan: ResMut<ShotPlan>,
     mut rig: ResMut<CameraRig>,
     mut ui: ResMut<UiState>,
+    mut game: ResMut<Game>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let t = time.elapsed_secs();
@@ -89,7 +135,16 @@ fn take_shots(
     // Switch camera and tab a second early, so the chase camera can settle.
     if t > shot.at_secs - 1.0 {
         rig.mode = shot.camera;
-        ui.tab = shot.tab;
+        match shot.view {
+            View::Tab(tab) => ui.tab = tab,
+            View::Codex => game.show_codex = true,
+            View::Debrief => {
+                let n = game.active.as_ref().map_or(0, |a| a.done.len());
+                for i in 0..n {
+                    game.record(i, Verdict::Correct);
+                }
+            }
+        }
     }
     if t >= shot.at_secs {
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(shot.path.clone()));

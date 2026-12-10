@@ -3187,6 +3187,8 @@ dependencies = [
  "bevy_egui",
  "can_bridge",
  "can_core",
+ "ron",
+ "serde",
  "vehicle_sim",
 ]
 

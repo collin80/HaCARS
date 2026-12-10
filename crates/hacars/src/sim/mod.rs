@@ -4,5 +4,6 @@
 pub mod autopilot;
 pub mod car;
 pub mod runner;
+pub mod scenario;
 pub mod track;
 pub mod traffic;

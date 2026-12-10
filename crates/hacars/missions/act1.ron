@@ -1,0 +1,192 @@
+// Act 1: "Listen". Find signals in live traffic, with the player's own actions as the probe.
+(
+    number: 1,
+    title: "Listen",
+    blurb: "Read a real car's bus: find the brake, lights, speed, revs, steering, gear and odometer in live traffic.",
+    missions: [
+        (
+            id: "a1-first-tap",
+            title: "First tap",
+            scenario: Parked,
+            tools: [IdView, RawLog, Diff],
+            codex: ["can-bus", "id-view", "raw-log", "capture-diff"],
+            briefing: "A parked car with its engine idling. You're in the driver's seat, and your tap is on its bus.
+
+Press the brake pedal (hold the Down arrow, or hold the Brake button) and work out which ID carries it. Watch the ID view for bytes that light up when you brake.
+
+If that's too busy, use the Diff tab: record a baseline while you do nothing, then press Watch and brake. Diff shows only the bits that behaved differently.",
+            objectives: [
+                (
+                    prompt: "Which ID changes when you press the brake?",
+                    check: FindId([0x1A4]),
+                    hints: [
+                        "Press and release the brake a few times while watching the ID view.",
+                        "Some bytes change all the time anyway (counters, checksums). Diff ignores those: Record baseline, wait a few seconds, press Watch, then brake.",
+                        "Diff points at one ID, in byte 2. It's the ABS module's message: 1A4.",
+                    ],
+                ),
+            ],
+            debrief: "1A4 is ABS_Status, from the anti-lock braking module. Byte 2 is the brake pedal: 00 when released, up to C8 (200 × 0.5 = 100%) when pressed hard.
+
+Two other bytes in 1A4 change by themselves: a rolling counter and a checksum. You'll need both in Act 2.
+
+Doing one action and watching what changes is the most important technique in CAN reverse engineering. Real tools do the same job: cansniffer highlights changing bytes, and SavvyCAN's sniffer can \"notch\" out bits that were already changing.",
+        ),
+        (
+            id: "a1-lights",
+            title: "Lights on",
+            scenario: Parked,
+            tools: [BitView, SignalEditor],
+            codex: ["bits-flags", "signal-editor", "dbc"],
+            briefing: "Turn the headlights on and off (H, or the Headlights switch). Somewhere a single bit follows the switch. Find it and define it as a signal: one bit, at the right ID and bit position.
+
+The Bits tab shows every bit of one ID as a grid. Bits that flip glow. Click a bit to make it the start bit of the signal you're editing in the Signals tab, then press Submit there.",
+            objectives: [
+                (
+                    prompt: "Define the 1-bit headlight signal and submit it.",
+                    check: FindSignal(["HeadlightSwitch", "HeadlightsOn"]),
+                    hints: [
+                        "Diff works here too: baseline, Watch, then toggle the headlights.",
+                        "Two IDs react: the switch on the steering column (25F) and the body controller's lamp status (3D1). Either is right. Open one in the Bits tab and toggle the lights.",
+                        "In 25F it's bit 19 (byte 2, bit 3). In the Signals tab: ID 25F, start bit 19, length 1.",
+                    ],
+                ),
+            ],
+            debrief: "Two answers were right. 25F bit 19 is the headlight switch on the steering column; 3D1 bit 2 is the body control module (BCM) reporting that the lamps are actually on.
+
+The switch is only a request; the BCM decides. On real cars that difference matters: fake the request and the BCM may still refuse, while faking the status only fools whoever reads it.
+
+Your signal is saved in your signal database (the Signals tab). Export it as a DBC file, the format real tools use.",
+        ),
+        (
+            id: "a1-speed",
+            title: "Speedometer",
+            scenario: Driving,
+            tools: [Plotter],
+            codex: ["plotter", "byte-order"],
+            briefing: "Now the car drives itself around the city. Find its speed. Vehicle speed is usually a 16-bit number, and the radar gun on screen tells you the true speed to compare against.
+
+The Plot tab draws the signal you're editing over time, next to the radar gun's speed. When your line has the same shape as the radar's, you've found the right bits; then adjust the scale until the numbers match.
+
+Tip: slow time down with [ or pause with Space whenever you need to.",
+            objectives: [
+                (
+                    prompt: "Define the vehicle speed signal (km/h) and submit it.",
+                    check: FindSignal(["VehicleSpeed"]),
+                    hints: [
+                        "Look for bytes that change smoothly with speed and freeze while the car waits at the traffic light.",
+                        "It's in 1A4, the ABS message, in the first two bytes. Try both byte orders: which gives a smooth curve in the plot?",
+                        "Big-endian, start bit 7, length 16. At 50 km/h the raw value is 5000, so the scale is 0.01.",
+                    ],
+                ),
+            ],
+            debrief: "Speed is bytes 0–1 of 1A4, big-endian, × 0.01 km/h.
+
+In big-endian (Motorola) order the first byte is the most significant. DBC files name a big-endian signal by its most significant bit, which sits at bit 7 of the first byte: that's why the start bit is 7 and not 0. Every tool that reads DBC files, from cantools to commercial ones, follows this convention, so it's worth getting used to.",
+        ),
+        (
+            id: "a1-revs",
+            title: "Revs",
+            scenario: Parked,
+            codex: ["byte-order"],
+            briefing: "Back in the driver's seat. Rev the engine (hold the Up arrow, or the Throttle button: the car is in Park, so it won't move) and find the engine RPM.
+
+A tip from the trade: RPM is often sent in quarter-RPM steps. And beware of lookalikes: more than one value rises when you press the pedal.",
+            objectives: [
+                (
+                    prompt: "Define the engine RPM signal and submit it.",
+                    check: FindSignal(["EngineRpm"]),
+                    hints: [
+                        "It's in the engine's fast message.",
+                        "0C4, the first two bytes. At idle they read about B8 0B. Which order makes a sensible number?",
+                        "Little-endian, start bit 0, length 16, scale 0.25. 0x0BB8 = 3000, × 0.25 = 750 rpm.",
+                    ],
+                ),
+            ],
+            debrief: "RPM is bytes 0–1 of 0C4, little-endian (Intel), × 0.25: the first byte is the least significant. 0x0BB8 = 3000 raw = 750 rpm at idle.
+
+The lookalikes: byte 2 of 0C4 is the throttle pedal, which follows your foot instantly while the engine takes a moment to spin up; and 12E carries engine load, which also follows the pedal. Telling a cause from its effects is a big part of this job.",
+        ),
+        (
+            id: "a1-steering",
+            title: "Which way?",
+            scenario: Parked,
+            codex: ["signed"],
+            briefing: "Turn the steering wheel left and right (Left and Right arrows, or the slider) and find the steering angle in degrees.
+
+Turning one way gives positive angles and the other way negative ones, so this signal is signed. On this car, left is positive.",
+            objectives: [
+                (
+                    prompt: "Define the steering angle signal (degrees) and submit it.",
+                    check: FindSignal(["SteeringAngle"]),
+                    hints: [
+                        "It's from the steering column module.",
+                        "25F, bytes 0–1. Turn a little left: small numbers. Turn a little right: the bytes jump to something near FF FF. That's two's complement.",
+                        "Little-endian, start bit 0, length 16, signed, scale 0.1.",
+                    ],
+                ),
+            ],
+            debrief: "Steering angle is bytes 0–1 of 25F, little-endian, signed, × 0.1°.
+
+Negative numbers are stored in two's complement: −1 is FFFF and −10 is FFF6. Read it as unsigned and a small turn to the right looks like 6,500 degrees. If a value jumps from tiny to enormous as it passes zero, it's signed.",
+        ),
+        (
+            id: "a1-gear",
+            title: "Gear selector",
+            scenario: Parked,
+            codex: ["bitfields"],
+            briefing: "Move the gear selector through P, R, N and D (the P, R, N and D keys, or the buttons). Somewhere a small number changes with it.
+
+It isn't a whole byte, and it doesn't start at a byte boundary. The Bits tab is your friend.",
+            objectives: [
+                (
+                    prompt: "Define the gear signal and submit it.",
+                    check: FindSignal(["GearPosition"]),
+                    hints: [
+                        "It's in the engine message, 0C4, which also carries the RPM.",
+                        "Open 0C4 in the Bits tab and watch byte 4 while you shift. Only a few bits move: which ones?",
+                        "Bits 36 to 38: little-endian, start bit 36, length 3. P=0, R=1, N=2, D=3.",
+                    ],
+                ),
+            ],
+            debrief: "The gear is 3 bits, 36 to 38 (in the upper half of byte 4). P=0, R=1, N=2, and 3 to 7 for drive gears 1 to 5: when the car drives, you'll see it count up as the gearbox shifts.
+
+Values like this are enumerations: each number stands for a state, so the scale is 1 and the offset 0. Real DBC files name the states in VAL_ tables.",
+        ),
+        (
+            id: "a1-odometer",
+            title: "Odometer",
+            scenario: Driving,
+            odometer_km: Some(73418.2),
+            codex: ["slow-signals"],
+            briefing: "The instrument cluster broadcasts its odometer reading, but only once a second, and it changes slowly. Find it, then tell us the reading.
+
+Patience: you may need to watch for a while before anything moves. Speeding time up with ] helps.",
+            objectives: [
+                (
+                    prompt: "Define the odometer signal (km) and submit it.",
+                    check: FindSignal(["Odometer"]),
+                    hints: [
+                        "A slow message: look in the Rate column for something sent once a second.",
+                        "4F0, the first three bytes. The last of those ticks up every few seconds as the car covers another 100 m.",
+                        "Big-endian, start bit 7, length 24, scale 0.1.",
+                    ],
+                ),
+                (
+                    prompt: "What does the odometer read right now, in km?",
+                    check: ReadValue(signal: "Odometer", tolerance: 0.3),
+                    hints: [
+                        "Your odometer signal decodes it for you: see the Signals tab.",
+                        "Type the value of your odometer signal, in km.",
+                        "It's a little over 73,418 km.",
+                    ],
+                ),
+            ],
+            debrief: "The odometer is 24 bits, big-endian, in 0.1 km steps, sent once a second by the instrument cluster in 4F0. 24 bits count up to 1,677,721.5 km.
+
+On this car the cluster works the distance out from the speed it receives on the bus. In Act 2 you'll see what happens when someone lies to it.
+
+That's Act 1: you can now find and decode signals in live traffic. Next you'll learn to talk back.",
+        ),
+    ],
+)

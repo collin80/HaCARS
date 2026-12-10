@@ -218,6 +218,17 @@ hacars/
   - Controls: pause, step 10 ms, speeds from 0.1× to 4×, lock to real time, and cameras for chase, orbit and overview (with a map pin).
   - Checked on the target low-end hardware (Ryzen 2400GE, integrated Vega 11): 60 fps. A real `cansend` stalk flood lit the car's indicator in the game, and `candump` saw the game's traffic at the correct rates.
   - Dev tool: `HACARS_SHOTS` takes scripted screenshots for visual checks.
+- **2026-12-10: M2 done.** The campaign starts: Act 0 (five primer lessons with interactive widgets) and Act 1 (all seven "Listen" missions).
+  - Missions are RON files compiled into the binary (`crates/hacars/missions/`), checked at load for unknown signals and Codex entries.
+  - Objectives can be: find an ID; define a signal; read a value; answer a number; flip bits. Each has three hints.
+  - The signal grader compares bit positions, byte order, sign, scale and offset. It explains what's wrong without giving the answer ("right bits, wrong order", "your values come out 100× the real ones"). Either of two equivalent answers can be accepted, like the headlight switch or the lamp status.
+  - Parked missions put the player in the driver's seat (pedals, steering, gear, lights, indicators), so their own actions are the probe. Driving missions use the autopilot. Starting a mission restarts the car; the SocketCAN bridge stays up.
+  - New tools: Diff (capture and compare), Bits, Signals (editor, live decode, the player's own database, DBC export), Plot (against radar speed or the player's controls).
+  - The Codex has 17 entries, each unlocked by a mission and with its real-world command.
+  - Each mission ends with a debrief that shows the true definition. Progress and signals are saved to `~/.local/share/hacars/progress.ron`.
+  - Found while testing: a slow 8-bit counter (6B0 at 2 Hz) leaks into Diff, because its upper bits don't move during a short baseline. Diff now hides bits above an already-toggling bit in the same byte. There's a checkbox to show them, and its tooltip explains why.
+  - Headless tests prove the parked missions are solvable as their hints describe. A real `cansend` flood on vcan0 showed up live in the bit view.
+  - Not done yet: Codex examples drawn from the player's own captures (planned for M3, next to the frame builder).
 
 ## 7. Risks & Mitigations
 

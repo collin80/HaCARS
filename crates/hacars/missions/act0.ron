@@ -1,0 +1,201 @@
+// Act 0: the primer. Short lessons for complete beginners; any order, skippable.
+(
+    number: 0,
+    title: "Primer",
+    blurb: "Five short lessons for complete beginners: what a CAN bus is, hex and binary, frames, byte order, and scaling. Already know this? Skip ahead to Act 1.",
+    missions: [
+        (
+            id: "a0-bus",
+            title: "What is a CAN bus?",
+            lesson: Some(Bus),
+            tools: [IdView],
+            codex: ["can-bus", "ecu", "can-id", "id-view"],
+            briefing: "A modern car is a network of small computers called ECUs (electronic control units): one for the engine, one for the brakes, one for the lights, and so on. They talk to each other over a pair of wires called the CAN bus.
+
+Every ECU hears every message. Each message (a frame) starts with an ID that says what the message is about, not who sent it. Most frames are sent on a timer, many times a second, whether anything has changed or not.
+
+Your tap is plugged into this parked car's bus. The ID view on the right shows one row per ID: how often it arrives, how many you've seen, and its latest data bytes.",
+            objectives: [
+                (
+                    prompt: "How many different IDs are on this car's bus?",
+                    check: Number(answer: 7.0, tolerance: 0.0),
+                    hints: [
+                        "The ID view has one row per ID.",
+                        "Count the rows in the ID view, or read the count at the top of the tap panel.",
+                        "The tap panel says \"7 IDs\".",
+                    ],
+                ),
+                (
+                    prompt: "Which ID is sent most often? (Type it in hex, like 3D1.)",
+                    check: FindId([0x0C4]),
+                    hints: [
+                        "Look at the Rate column.",
+                        "Rate is in Hz: frames per second. Find the biggest.",
+                        "It's sent 100 times a second, and it's the lowest ID on the bus.",
+                    ],
+                ),
+            ],
+            debrief: "This car has 7 IDs. 0C4 comes from the engine 100 times a second; the others come 50, 20, 10, 2 or even once a second. Fast messages carry things that change quickly (engine speed, wheel speed); slow ones carry things that don't (the odometer, the fuel level).
+
+Low IDs also win when two ECUs start talking at the same moment: the lower ID goes first. That's why the most urgent messages get the lowest IDs.",
+        ),
+        (
+            id: "a0-bits",
+            title: "Hex and binary",
+            lesson: Some(Bits),
+            codex: ["hex-binary"],
+            briefing: "Computers store everything as bits: ones and zeros. Eight bits make a byte, which holds a number from 0 to 255.
+
+Long strings of ones and zeros are hard to read, so we write bytes in hexadecimal (hex): base 16, with digits 0–9 then A–F. Each hex digit is exactly four bits, so a byte is always two hex digits. 1010 0101 in binary is A5 in hex and 165 in decimal. In this game, hex numbers are often written with 0x in front: 0xA5.
+
+Play with the switches below. Bit 0, on the right, is worth 1; each bit to the left is worth twice as much, up to bit 7, worth 128.",
+            objectives: [
+                (
+                    prompt: "Set the switches to 0x2A.",
+                    check: FlipBits(0x2A),
+                    hints: [
+                        "2A is two hex digits: 2 for the left four bits, A for the right four.",
+                        "2 is 0010 and A (ten) is 1010.",
+                        "Turn on bits 5, 3 and 1: 32 + 8 + 2 = 42 = 0x2A.",
+                    ],
+                ),
+                (
+                    prompt: "What is 0xC8 in decimal?",
+                    check: Number(answer: 200.0, tolerance: 0.0),
+                    hints: [
+                        "Each hex digit is worth 16 times the digit to its right.",
+                        "C is 12, so 0xC8 = 12 × 16 + 8.",
+                        "12 × 16 = 192, plus 8.",
+                    ],
+                ),
+                (
+                    prompt: "Which byte has the bits 1001 0110? Answer in hex, with 0x in front.",
+                    check: Number(answer: 150.0, tolerance: 0.0),
+                    hints: [
+                        "Split it into two groups of four bits and convert each to one hex digit.",
+                        "1001 is 9, and 0110 is 6.",
+                        "0x96.",
+                    ],
+                ),
+            ],
+            debrief: "Two hex digits per byte, four bits per hex digit. You'll read hex all day in this game, so it's worth practising until 0x80 = 128 and 0xFF = 255 come without thinking.
+
+The switches you flipped are exactly what the Bits tab will show you later: each byte as eight bits, numbered from the right.",
+        ),
+        (
+            id: "a0-frame",
+            title: "Anatomy of a frame",
+            lesson: Some(Frame),
+            tools: [IdView, RawLog],
+            codex: ["frame", "raw-log"],
+            briefing: "A CAN frame has three parts you care about:
+
+• the ID: 11 bits (standard) or 29 bits (extended), written in hex;
+• the length (DLC): how many data bytes follow, 0 to 8 for classic CAN;
+• the data bytes themselves.
+
+The frame below is live from the bus. The Raw log tab shows every frame as it arrives, like the candump tool on Linux.",
+            objectives: [
+                (
+                    prompt: "How many data bytes does ID 3D1 carry?",
+                    check: Number(answer: 4.0, tolerance: 0.0),
+                    hints: [
+                        "Look at the Len column in the ID view, or the [n] in the raw log.",
+                        "Find the row for 3D1.",
+                        "It's shorter than most: [4].",
+                    ],
+                ),
+                (
+                    prompt: "How many times a second is 4F0 sent?",
+                    check: Number(answer: 1.0, tolerance: 0.1),
+                    hints: [
+                        "The Rate column of the ID view.",
+                        "Rate is in Hz, which means times per second.",
+                        "1 Hz: once a second.",
+                    ],
+                ),
+            ],
+            debrief: "3D1 is the body controller's lamp status: four bytes, ten times a second. 4F0 is the odometer, only once a second. The length of a frame is fixed per ID on a given car, so the length alone can tell you which message you're looking at.
+
+CAN FD, which you'll meet much later, allows up to 64 bytes.",
+        ),
+        (
+            id: "a0-byte-order",
+            title: "Byte order",
+            lesson: Some(ByteOrder),
+            codex: ["byte-order"],
+            briefing: "One byte only counts to 255. Bigger numbers (like engine RPM or speed) take two or more bytes, and there are two ways to put them in order:
+
+• Big-endian (also called Motorola): the first byte is the most significant, as when you write a number on paper.
+• Little-endian (also called Intel): the first byte is the least significant.
+
+Cars use both, often in the same message. Try the widget: change the two bytes and watch both readings.",
+            objectives: [
+                (
+                    prompt: "Bytes 01 F4, read big-endian: what number is it?",
+                    check: Number(answer: 500.0, tolerance: 0.0),
+                    hints: [
+                        "Big-endian: the first byte is the high byte, so the number is 0x01F4.",
+                        "0x01F4 = 1 × 256 + 0xF4.",
+                        "0xF4 is 244, so 256 + 244.",
+                    ],
+                ),
+                (
+                    prompt: "The same bytes, 01 F4, read little-endian?",
+                    check: Number(answer: 62465.0, tolerance: 0.0),
+                    hints: [
+                        "Little-endian: the first byte is the low byte, so the number is 0xF401.",
+                        "0xF401 = 0xF4 × 256 + 1.",
+                        "244 × 256 = 62464, plus 1.",
+                    ],
+                ),
+            ],
+            debrief: "500 or 62,465: the same two bytes give wildly different numbers depending on how you read them. When a value you decode jumps around wildly while the real thing changes smoothly, try the other byte order.",
+        ),
+        (
+            id: "a0-scale",
+            title: "Scale, offset and sign",
+            lesson: Some(ScaleOffset),
+            codex: ["scale-offset", "signed"],
+            briefing: "The number in the bytes (the raw value) is rarely the real value. ECUs pack values into whole numbers with a scale and an offset:
+
+    value = raw × scale + offset
+
+Engine speed might be sent in quarter-RPM steps (scale 0.25), so raw 3200 means 800 rpm. A temperature might use offset −40, so that raw 0 means −40 °C and no negative numbers are needed.
+
+Some values do go negative (like a steering angle). Those are signed, stored in two's complement: the top bit means \"subtract 256\" for a byte. So 0xFF is −1 and 0x80 is −128.",
+            objectives: [
+                (
+                    prompt: "Raw value 3200, scale 0.25, offset 0. What's the value?",
+                    check: Number(answer: 800.0, tolerance: 0.001),
+                    hints: [
+                        "value = raw × scale + offset.",
+                        "3200 × 0.25 + 0.",
+                        "A quarter of 3200.",
+                    ],
+                ),
+                (
+                    prompt: "A coolant temperature byte reads 0x6E, with scale 1 and offset −40. What's the temperature?",
+                    check: Number(answer: 70.0, tolerance: 0.001),
+                    hints: [
+                        "First convert 0x6E to decimal.",
+                        "0x6E = 6 × 16 + 14 = 110.",
+                        "110 × 1 − 40.",
+                    ],
+                ),
+                (
+                    prompt: "As a signed 8-bit number, what is 0xFE?",
+                    check: Number(answer: -2.0, tolerance: 0.0),
+                    hints: [
+                        "0xFE is 254 unsigned. The top bit is set, so it's negative.",
+                        "For a signed byte, subtract 256 when the top bit is set.",
+                        "254 − 256.",
+                    ],
+                ),
+            ],
+            debrief: "Every signal you'll decode is: which bits, which byte order, signed or not, then scale and offset. That's exactly what a line in a DBC file says, and exactly what the Signals tab will ask you for.
+
+You're ready for Act 1.",
+        ),
+    ],
+)

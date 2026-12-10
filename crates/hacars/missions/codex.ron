@@ -1,0 +1,103 @@
+// The Codex: reference entries unlocked as missions introduce them.
+[
+    (
+        id: "can-bus",
+        title: "CAN bus",
+        body: "Controller Area Network: two wires shared by every ECU on the network, running at typically 500 kbit/s. Every node hears every frame. There are no addresses, only IDs that say what a frame is about. If two nodes start sending at once, the frame with the lower ID wins (arbitration) and the other waits.",
+        real_world: Some("ip -details link show vcan0      # a Linux CAN interface\ncandump vcan0                    # watch everything on it"),
+    ),
+    (
+        id: "ecu",
+        title: "ECU",
+        body: "Electronic Control Unit: a small computer in the car. Engine, ABS (brakes), body control (lights, locks), instrument cluster, steering column, infotainment... a modern car has dozens. Each sends some messages and listens to others.",
+    ),
+    (
+        id: "can-id",
+        title: "CAN ID",
+        body: "The first field of a frame. Standard IDs are 11 bits (000 to 7FF); extended IDs are 29 bits. The ID names the content (\"vehicle speed and brake status\"), not the sender. Lower IDs have higher priority. On a given car, each ID always comes from the same ECU with the same layout.",
+        real_world: Some("candump vcan0,1A4:7FF          # only ID 1A4"),
+    ),
+    (
+        id: "id-view",
+        title: "ID view",
+        body: "One row per ID with its rate, count and latest bytes. Bytes are coloured by how recently they changed: yellow just now, orange recently, white earlier, grey never. Constant bytes are rarely interesting; bytes that change when you do something are.",
+        real_world: Some("cansniffer -c vcan0"),
+    ),
+    (
+        id: "hex-binary",
+        title: "Hex and binary",
+        body: "A byte is 8 bits: 0 to 255. Hex writes each group of 4 bits as one digit, 0–9 then A–F, so a byte is two hex digits: 1010 0101 = A5 = 165. Bit 0 is the rightmost (worth 1), bit 7 the leftmost (worth 128).",
+        real_world: Some("printf '%d\\n' 0xC8              # hex to decimal: 200\nprintf '%X\\n' 200               # decimal to hex: C8"),
+    ),
+    (
+        id: "frame",
+        title: "CAN frame",
+        body: "ID, length (DLC) and 0–8 data bytes (up to 64 with CAN FD). On the wire there's also a CRC, acknowledgement bits and more, but the hardware handles those. Software sees the ID, the length and the data.",
+        real_world: Some("cansend vcan0 1A4#0000C80000000000   # send one frame: ID#data in hex"),
+    ),
+    (
+        id: "raw-log",
+        title: "Raw log",
+        body: "Every frame as it arrives, with a timestamp. Too fast to read live on a busy bus, so freeze it or filter it by ID. Logs are also how you save traffic to study later or replay.",
+        real_world: Some("candump -ta vcan0               # with absolute timestamps\ncandump -l vcan0                # log to a file"),
+    ),
+    (
+        id: "byte-order",
+        title: "Byte order (endianness)",
+        body: "How multi-byte values are laid out. Big-endian (Motorola): most significant byte first. Little-endian (Intel): least significant byte first. 01 F4 is 500 big-endian and 62,465 little-endian.\n\nIn DBC files a big-endian signal's start bit is its most significant bit, so a 16-bit big-endian value in bytes 0–1 starts at bit 7. A little-endian one starts at its least significant bit: bit 0.",
+        real_world: Some("python3 -c \"print(int.from_bytes(bytes([0x01, 0xF4]), 'big'))\"     # 500"),
+    ),
+    (
+        id: "scale-offset",
+        title: "Scale and offset",
+        body: "value = raw × scale + offset. Scale sets the step size (0.25 rpm, 0.01 km/h); offset moves the zero point (−40 for temperatures, so raw 0 means −40 °C). To find a scale, compare a raw value with the real value you know: real ÷ raw.",
+        real_world: Some("SG_ EngineRpm : 0|16@1+ (0.25,0) [0|16383.75] \"rpm\" Vector__XXX\n#          start|length@order sign (scale,offset) [min|max] unit"),
+    ),
+    (
+        id: "signed",
+        title: "Signed values",
+        body: "Values that can go negative use two's complement. For an n-bit field, if the top bit is set, subtract 2^n. 8 bits: FF = −1, 80 = −128. 16 bits: FFF6 = −10. A value that leaps from tiny to enormous as it passes zero is signed.",
+        real_world: Some("python3 -c \"print(int.from_bytes(bytes([0xF6, 0xFF]), 'little', signed=True))\"   # -10"),
+    ),
+    (
+        id: "capture-diff",
+        title: "Capture and compare",
+        body: "Record a baseline while nothing happens, then do one thing and see only what behaved differently. Bits that were already changing in the baseline (counters, checksums, sensor noise) are ignored. It's the fastest way to link an action to a signal.",
+        real_world: Some("SavvyCAN: Sniffer window, \"notch\" the noisy bits\ncansniffer -c vcan0             # press # then the ID to hide noisy bytes"),
+    ),
+    (
+        id: "bits-flags",
+        title: "Bits and flags",
+        body: "Many signals are a single bit: a switch, a lamp, a door. Bit numbers in DBC files count from bit 0 of byte 0 upward: bit n is bit (n mod 8) of byte (n ÷ 8). So bit 19 is bit 3 of byte 2, the value 0x08 in that byte.",
+        real_world: Some("SavvyCAN: Bit view (per-bit flip counts)"),
+    ),
+    (
+        id: "signal-editor",
+        title: "Signal definitions",
+        body: "A signal is defined by: message ID, start bit, length, byte order, signed or not, scale, offset and unit. Get all of those right and any tool can decode it. Build them up gradually: find the bits first, check the byte order and sign in the plot, then work out the scale.",
+    ),
+    (
+        id: "dbc",
+        title: "DBC files",
+        body: "The usual file format for CAN signal definitions, created by Vector and read by almost every tool. A BO_ line defines a message; SG_ lines under it define its signals. Your signal database exports as DBC, so what you find here works with real tools.",
+        real_world: Some("candump vcan0 | python3 -m cantools decode my_signals.dbc"),
+    ),
+    (
+        id: "plotter",
+        title: "Plotting",
+        body: "Draw a signal over time. The shape tells you a lot before you know the scale: smooth curves are physical values, steps are states, sawtooth waves are counters, noise is a checksum or the wrong byte order. Compare the shape against something you know, like the radar gun.",
+        real_world: Some("SavvyCAN: Graphing window\npython3 -m cantools plot my_signals.dbc < candump.log"),
+    ),
+    (
+        id: "bitfields",
+        title: "Bitfields and enumerations",
+        body: "Small values are packed into a few bits, often not starting at a byte boundary, to save space. Enumerations map numbers to states (P=0, R=1, N=2, D=3), so the scale is 1 and the offset 0. DBC files list the state names in VAL_ tables.",
+        real_world: Some("VAL_ 196 GearPosition 0 \"P\" 1 \"R\" 2 \"N\" 3 \"D1\" ;"),
+    ),
+    (
+        id: "slow-signals",
+        title: "Slow signals",
+        body: "Some values are sent rarely (once a second or less) or change slowly, like the odometer or fuel level. Diff and the ID view's colours won't catch them quickly. Speed time up, watch the low-rate IDs, and look for the least significant byte ticking over.",
+        real_world: Some("candump vcan0,4F0:7FF"),
+    ),
+]

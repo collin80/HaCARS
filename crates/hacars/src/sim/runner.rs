@@ -112,6 +112,15 @@ impl SimHandle {
     pub fn lock(&self) -> MutexGuard<'_, SimShared> {
         lock(&self.shared)
     }
+
+    /// Swaps in a new car (for a new mission), dropping traffic the UI
+    /// hasn't taken yet. The bridge stays open.
+    pub fn restart(&self, car: CarSim) {
+        let mut g = self.lock();
+        g.car = car;
+        g.events.clear();
+        g.control.pending_steps = 0;
+    }
 }
 
 impl Drop for SimHandle {

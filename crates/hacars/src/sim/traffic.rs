@@ -1,5 +1,7 @@
-//! What the player's tap has captured: a raw frame log (like `candump`) and
-//! per-ID statistics with byte-change tracking (like `cansniffer`).
+//! What the player's tap has captured: a raw frame log (like `candump`),
+//! per-ID statistics with byte- and bit-change tracking (like `cansniffer`
+//! and SavvyCAN's bit view), recent history for plotting, and the
+//! capture-and-compare recorder.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -34,10 +36,6 @@ impl CanLog {
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &BusEvent> + ExactSizeIterator {
         self.entries.iter()
     }
-
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
 }
 
 /// Statistics for one CAN ID.
@@ -50,11 +48,30 @@ pub struct IdStats {
     pub period: Option<f64>,
     /// When each byte last changed value.
     pub changed_at: [Option<SimTime>; 64],
+    /// How many times each bit (DBC numbering) has flipped.
+    pub bit_flips: Vec<u32>,
+    /// When each bit last flipped.
+    pub bit_changed_at: Vec<Option<SimTime>>,
+    /// Recent frames, oldest first, covering about [`HISTORY`].
+    pub history: VecDeque<(SimTime, CanFrame)>,
 }
+
+/// How far back per-ID history goes (for the plotter).
+pub const HISTORY: Duration = Duration::from_secs(60);
 
 impl IdStats {
     fn new(event: &BusEvent) -> Self {
-        Self { last: event.frame, count: 1, last_seen: event.timestamp, period: None, changed_at: [None; 64] }
+        let bits = event.frame.len() * 8;
+        Self {
+            last: event.frame,
+            count: 1,
+            last_seen: event.timestamp,
+            period: None,
+            changed_at: [None; 64],
+            bit_flips: vec![0; bits],
+            bit_changed_at: vec![None; bits],
+            history: VecDeque::from([(event.timestamp, event.frame)]),
+        }
     }
 
     fn update(&mut self, event: &BusEvent) {
@@ -66,10 +83,27 @@ impl IdStats {
         });
         let old = self.last.data();
         let new = event.frame.data();
+        let bits = new.len() * 8;
+        if self.bit_flips.len() < bits {
+            self.bit_flips.resize(bits, 0);
+            self.bit_changed_at.resize(bits, None);
+        }
         for i in 0..new.len() {
-            if old.get(i) != Some(&new[i]) {
+            let before = old.get(i).copied().unwrap_or(0);
+            let flipped = before ^ new[i];
+            if flipped != 0 || i >= old.len() {
                 self.changed_at[i] = Some(event.timestamp);
             }
+            for bit in 0..8 {
+                if flipped & (1 << bit) != 0 {
+                    self.bit_flips[i * 8 + bit] += 1;
+                    self.bit_changed_at[i * 8 + bit] = Some(event.timestamp);
+                }
+            }
+        }
+        self.history.push_back((event.timestamp, event.frame));
+        while self.history.front().is_some_and(|(t, _)| event.timestamp - *t > HISTORY) {
+            self.history.pop_front();
         }
         self.last = event.frame;
         self.last_seen = event.timestamp;
@@ -79,6 +113,11 @@ impl IdStats {
     /// Frames per second, from the smoothed period.
     pub fn rate_hz(&self) -> Option<f64> {
         self.period.filter(|p| *p > 0.0).map(|p| 1.0 / p)
+    }
+
+    /// How long ago bit `pos` (DBC numbering) flipped, or `None` if it never has.
+    pub fn bit_age(&self, pos: usize, now: SimTime) -> Option<Duration> {
+        self.bit_changed_at.get(pos).copied().flatten().map(|t| now - t)
     }
 
     /// How long ago byte `i` changed, or `None` if it never has.
@@ -102,12 +141,153 @@ impl IdTable {
         self.rows.iter()
     }
 
+    pub fn get(&self, id: CanId) -> Option<&IdStats> {
+        self.rows.get(&id)
+    }
+
     pub fn len(&self) -> usize {
         self.rows.len()
     }
+}
 
-    pub fn clear(&mut self) {
-        self.rows.clear();
+/// Which values each bit of one ID has taken, as per-byte masks.
+#[derive(Clone, Debug, Default)]
+struct BitsSeen {
+    zero: Vec<u8>,
+    one: Vec<u8>,
+}
+
+impl BitsSeen {
+    fn record(&mut self, data: &[u8]) {
+        if self.zero.len() < data.len() {
+            self.zero.resize(data.len(), 0);
+            self.one.resize(data.len(), 0);
+        }
+        for (i, &b) in data.iter().enumerate() {
+            self.one[i] |= b;
+            self.zero[i] |= !b;
+        }
+    }
+
+    fn saw(&self, pos: usize, value: bool) -> bool {
+        let mask = if value { &self.one } else { &self.zero };
+        mask.get(pos / 8).is_some_and(|b| b & (1 << (pos % 8)) != 0)
+    }
+
+    fn bits(&self) -> usize {
+        self.zero.len() * 8
+    }
+
+    /// Bit `pos` changed: it has been both 0 and 1.
+    fn toggled(&self, pos: usize) -> bool {
+        self.saw(pos, false) && self.saw(pos, true)
+    }
+
+    /// Bit `pos` sits above a bit of the same byte that toggled, as the
+    /// upper bits of a counter do: they move, just too slowly to have done
+    /// so yet.
+    fn above_a_toggle(&self, pos: usize) -> bool {
+        (pos - pos % 8..pos).any(|lower| self.toggled(lower))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffPhase {
+    Idle,
+    /// Recording normal behaviour: keep still.
+    Baseline,
+    /// Recording while the player does something.
+    Watching,
+}
+
+/// Something seen while watching that never happened in the baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffHit {
+    /// An ID that never appeared during the baseline.
+    NewId(CanId),
+    /// A bit (DBC numbering) took a value it never had during the baseline.
+    Bit { id: CanId, pos: u16, value: bool },
+}
+
+/// Capture and compare (SavvyCAN's "notch filter"): record a baseline, do
+/// one thing, and see only the bits that behaved differently. Bits that
+/// were already changing during the baseline (counters, noise) never show,
+/// and with `ignore_counters`, neither do the bits above them in the same
+/// byte (a slow counter's upper bits, which hadn't had time to move).
+#[derive(Clone, Debug)]
+pub struct Diff {
+    pub phase: DiffPhase,
+    pub ignore_counters: bool,
+    baseline: BTreeMap<CanId, BitsSeen>,
+    watch: BTreeMap<CanId, BitsSeen>,
+    pub baseline_frames: u64,
+    pub watch_frames: u64,
+}
+
+impl Default for Diff {
+    fn default() -> Self {
+        Self {
+            phase: DiffPhase::Idle,
+            ignore_counters: true,
+            baseline: BTreeMap::new(),
+            watch: BTreeMap::new(),
+            baseline_frames: 0,
+            watch_frames: 0,
+        }
+    }
+}
+
+impl Diff {
+    pub fn start_baseline(&mut self) {
+        *self = Self { phase: DiffPhase::Baseline, ignore_counters: self.ignore_counters, ..Self::default() };
+    }
+
+    /// Ends the baseline and starts watching for differences.
+    pub fn start_watching(&mut self) {
+        self.watch.clear();
+        self.watch_frames = 0;
+        self.phase = DiffPhase::Watching;
+    }
+
+    /// Stops recording. Results stay until the next baseline.
+    pub fn stop(&mut self) {
+        self.phase = DiffPhase::Idle;
+    }
+
+    pub fn has_baseline(&self) -> bool {
+        self.baseline_frames > 0
+    }
+
+    pub fn push(&mut self, event: &BusEvent) {
+        let (map, count) = match self.phase {
+            DiffPhase::Idle => return,
+            DiffPhase::Baseline => (&mut self.baseline, &mut self.baseline_frames),
+            DiffPhase::Watching => (&mut self.watch, &mut self.watch_frames),
+        };
+        map.entry(event.frame.id()).or_default().record(event.frame.data());
+        *count += 1;
+    }
+
+    /// Everything seen while watching that the baseline never showed.
+    pub fn hits(&self) -> Vec<DiffHit> {
+        let mut hits = Vec::new();
+        for (id, seen) in &self.watch {
+            let Some(base) = self.baseline.get(id) else {
+                hits.push(DiffHit::NewId(*id));
+                continue;
+            };
+            for pos in 0..seen.bits() {
+                if self.ignore_counters && base.above_a_toggle(pos) {
+                    continue;
+                }
+                for value in [false, true] {
+                    if seen.saw(pos, value) && !base.saw(pos, value) {
+                        hits.push(DiffHit::Bit { id: *id, pos: pos as u16, value });
+                    }
+                }
+            }
+        }
+        hits
     }
 }
 
@@ -150,5 +330,44 @@ mod tests {
         assert_eq!(s.byte_age(0, now), None, "constant byte never changed");
         assert_eq!(s.byte_age(1, now), Some(Duration::from_millis(20)));
         assert_eq!(s.byte_age(2, now), None);
+        // Byte 1 counts 0..49: bit 8 (its LSB) flips every frame.
+        assert_eq!(s.bit_flips[8], 49);
+        assert_eq!(s.bit_flips[0], 0);
+        assert_eq!(s.bit_age(8, now), Some(Duration::from_millis(20)));
+    }
+
+    #[test]
+    fn history_is_bounded_by_time() {
+        let mut t = IdTable::default();
+        for i in 0..200 {
+            t.push(&ev(i * 1000, 0x100, &[i as u8]));
+        }
+        let h = &t.get(CanId::Standard(0x100)).unwrap().history;
+        let span = h.back().unwrap().0 - h.front().unwrap().0;
+        assert!(span <= HISTORY && span >= HISTORY - Duration::from_secs(1));
+    }
+
+    #[test]
+    fn diff_ignores_noise_and_finds_the_action() {
+        let mut d = Diff::default();
+        d.start_baseline();
+        for i in 0..14u8 {
+            // Byte 0 is a noisy counter; byte 1 bit 3 is the brake switch, off.
+            d.push(&ev(u64::from(i) * 10, 0x1A4, &[i, 0x00]));
+            d.push(&ev(u64::from(i) * 10, 0x0C4, &[0x55]));
+        }
+        d.start_watching();
+        for i in 20..30u8 {
+            d.push(&ev(u64::from(i) * 10, 0x1A4, &[i, 0x08]));
+            d.push(&ev(u64::from(i) * 10, 0x0C4, &[0x55]));
+            d.push(&ev(u64::from(i) * 10, 0x7DF, &[0x02]));
+        }
+        let expected = vec![
+            DiffHit::Bit { id: CanId::Standard(0x1A4), pos: 11, value: true },
+            DiffHit::NewId(CanId::Standard(0x7DF)),
+        ];
+        assert_eq!(d.hits(), expected);
+        d.ignore_counters = false;
+        assert!(d.hits().contains(&DiffHit::Bit { id: CanId::Standard(0x1A4), pos: 4, value: true }));
     }
 }

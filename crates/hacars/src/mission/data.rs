@@ -1,0 +1,221 @@
+//! Mission and Codex definitions, loaded from RON.
+
+use serde::{Deserialize, Serialize};
+use vehicle_sim::Semantic;
+
+use crate::sim::scenario::Scenario;
+
+/// A tool in the hacker's console. Tools unlock as missions introduce them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Tool {
+    IdView,
+    RawLog,
+    Diff,
+    BitView,
+    SignalEditor,
+    Plotter,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 6] =
+        [Tool::IdView, Tool::RawLog, Tool::Diff, Tool::BitView, Tool::SignalEditor, Tool::Plotter];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::IdView => "ID view",
+            Self::RawLog => "Raw log",
+            Self::Diff => "Diff",
+            Self::BitView => "Bits",
+            Self::SignalEditor => "Signals",
+            Self::Plotter => "Plot",
+        }
+    }
+}
+
+/// An interactive widget shown with a primer lesson.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lesson {
+    /// ECUs on a shared wire, with frames travelling between them.
+    Bus,
+    /// Eight switches, and their value in binary, hex and decimal.
+    Bits,
+    /// A live frame taken apart.
+    Frame,
+    /// Two bytes read both ways round.
+    ByteOrder,
+    /// Raw value → physical value.
+    ScaleOffset,
+}
+
+/// How an objective is checked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Check {
+    /// Type an ID (hex). Any of these is right.
+    FindId(Vec<u32>),
+    /// Define a signal in the signal editor that matches one of these
+    /// (by [`Semantic`] name) exactly: same bits, order, sign, scale and offset.
+    FindSignal(Vec<String>),
+    /// Type the current value of a signal, read off the bus.
+    ReadValue { signal: String, tolerance: f64 },
+    /// Type a number (decimal, or hex with `0x`).
+    Number { answer: f64, tolerance: f64 },
+    /// Set the primer's bit switches to this byte.
+    FlipBits(u8),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Objective {
+    pub prompt: String,
+    pub check: Check,
+    /// A nudge, a method, then nearly the answer.
+    #[serde(default)]
+    pub hints: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mission {
+    pub id: String,
+    pub title: String,
+    pub briefing: String,
+    #[serde(default)]
+    pub scenario: Scenario,
+    /// Start the car with this odometer reading.
+    #[serde(default)]
+    pub odometer_km: Option<f64>,
+    #[serde(default)]
+    pub lesson: Option<Lesson>,
+    /// Tools this mission needs (and unlocks for good).
+    #[serde(default)]
+    pub tools: Vec<Tool>,
+    /// Codex entries unlocked when the mission starts.
+    #[serde(default)]
+    pub codex: Vec<String>,
+    pub objectives: Vec<Objective>,
+    /// Shown when every objective is done: the answer, explained.
+    pub debrief: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Act {
+    pub number: u8,
+    pub title: String,
+    pub blurb: String,
+    pub missions: Vec<Mission>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CodexEntry {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    /// The real-world tool or command that does the same job.
+    #[serde(default)]
+    pub real_world: Option<String>,
+}
+
+/// Every act, in order, and the Codex.
+pub struct Campaign {
+    pub acts: Vec<Act>,
+    pub codex: Vec<CodexEntry>,
+}
+
+const ACT_FILES: [(&str, &str); 2] =
+    [("act0.ron", include_str!("../../missions/act0.ron")), ("act1.ron", include_str!("../../missions/act1.ron"))];
+const CODEX_FILE: &str = include_str!("../../missions/codex.ron");
+
+impl Campaign {
+    /// Loads the built-in campaign. Fails with the file name and RON error.
+    pub fn load() -> Result<Self, String> {
+        let acts = ACT_FILES
+            .iter()
+            .map(|(name, text)| ron::from_str::<Act>(text).map_err(|e| format!("{name}: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let codex = ron::from_str(CODEX_FILE).map_err(|e| format!("codex.ron: {e}"))?;
+        let campaign = Self { acts, codex };
+        campaign.validate()?;
+        Ok(campaign)
+    }
+
+    pub fn missions(&self) -> impl Iterator<Item = (&Act, &Mission)> {
+        self.acts.iter().flat_map(|a| a.missions.iter().map(move |m| (a, m)))
+    }
+
+    pub fn mission(&self, id: &str) -> Option<(&Act, &Mission)> {
+        self.missions().find(|(_, m)| m.id == id)
+    }
+
+    pub fn codex_entry(&self, id: &str) -> Option<&CodexEntry> {
+        self.codex.iter().find(|e| e.id == id)
+    }
+
+    /// Catches typos in mission files: unknown signals or Codex entries, duplicates.
+    fn validate(&self) -> Result<(), String> {
+        let mut ids = std::collections::BTreeSet::new();
+        for (_, m) in self.missions() {
+            if !ids.insert(&m.id) {
+                return Err(format!("duplicate mission id {}", m.id));
+            }
+            for c in &m.codex {
+                if self.codex_entry(c).is_none() {
+                    return Err(format!("{}: unknown codex entry {c}", m.id));
+                }
+            }
+            for o in &m.objectives {
+                let names: Vec<&String> = match &o.check {
+                    Check::FindSignal(names) => names.iter().collect(),
+                    Check::ReadValue { signal, .. } => vec![signal],
+                    _ => vec![],
+                };
+                for n in names {
+                    if semantic(n).is_none() {
+                        return Err(format!("{}: unknown signal {n}", m.id));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Looks up a signal meaning by name, as written in mission files.
+pub fn semantic(name: &str) -> Option<Semantic> {
+    use Semantic::*;
+    Some(match name {
+        "EngineRpm" => EngineRpm,
+        "ThrottlePosition" => ThrottlePosition,
+        "EngineLoad" => EngineLoad,
+        "CoolantTemp" => CoolantTemp,
+        "IntakeAirTemp" => IntakeAirTemp,
+        "GearPosition" => GearPosition,
+        "VehicleSpeed" => VehicleSpeed,
+        "BrakePedal" => BrakePedal,
+        "SteeringAngle" => SteeringAngle,
+        "TurnStalk" => TurnStalk,
+        "HazardSwitch" => HazardSwitch,
+        "HeadlightSwitch" => HeadlightSwitch,
+        "LeftIndicatorLamp" => LeftIndicatorLamp,
+        "RightIndicatorLamp" => RightIndicatorLamp,
+        "HeadlightsOn" => HeadlightsOn,
+        "DoorsLocked" => DoorsLocked,
+        "Odometer" => Odometer,
+        "FuelLevel" => FuelLevel,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn campaign_loads_and_validates() {
+        let c = Campaign::load().unwrap();
+        assert!(c.acts.len() >= 2);
+        for (_, m) in c.missions() {
+            assert!(!m.objectives.is_empty(), "{} has no objectives", m.id);
+            for o in &m.objectives {
+                assert_eq!(o.hints.len(), 3, "{}: '{}' needs three hints", m.id, o.prompt);
+            }
+        }
+    }
+}

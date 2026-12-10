@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use can_core::{BusEvent, SimTime};
-use vehicle_sim::{Vehicle, VehicleOutputs};
+use vehicle_sim::{DriverInput, Vehicle, VehicleOutputs, VehicleState};
 
 use super::autopilot::{Autopilot, STEERING_RATIO};
 use super::track::Track;
@@ -34,12 +34,23 @@ pub struct CarSnapshot {
     pub lap: u32,
     /// Total time the bus has been busy, for computing load.
     pub bus_busy: Duration,
+    /// The car's true physical state (for the HUD and plot overlays).
+    pub state: Option<VehicleState>,
+    pub player_driving: bool,
+}
+
+/// Who is at the wheel.
+pub enum Driver {
+    /// Drives laps on its own.
+    Autopilot(Autopilot),
+    /// The player, through the driver's-seat controls.
+    Player(DriverInput),
 }
 
 pub struct CarSim {
     pub vehicle: Vehicle,
     pub track: Arc<Track>,
-    autopilot: Autopilot,
+    driver: Driver,
     /// Distance along the track centerline.
     s: f64,
     lap: u32,
@@ -47,15 +58,31 @@ pub struct CarSim {
 }
 
 impl CarSim {
+    /// A car at the start of the loop, driven by the autopilot.
     pub fn new(vehicle: Vehicle, track: Arc<Track>) -> Self {
-        Self { vehicle, track, autopilot: Autopilot::default(), s: 0.0, lap: 0, wheel_spin: 0.0 }
+        Self::with_driver(vehicle, track, 0.0, Driver::Autopilot(Autopilot::default()))
+    }
+
+    /// A car at `s` along the track with the given driver.
+    pub fn with_driver(vehicle: Vehicle, track: Arc<Track>, s: f64, driver: Driver) -> Self {
+        Self { vehicle, track, driver, s, lap: 0, wheel_spin: 0.0 }
+    }
+
+    /// Sets the player's controls. Ignored while the autopilot drives.
+    pub fn set_player_input(&mut self, input: DriverInput) {
+        if let Driver::Player(current) = &mut self.driver {
+            *current = input;
+        }
     }
 
     /// Advances the car by `dt` (keep it at about 1 ms), appending bus traffic to `out`.
     pub fn step(&mut self, dt: Duration, out: &mut Vec<BusEvent>) {
         let t = self.vehicle.now().as_secs_f64();
         let v = self.vehicle.state().speed_mps;
-        let input = self.autopilot.input(t, self.s, v, &self.track);
+        let input = match &mut self.driver {
+            Driver::Autopilot(a) => a.input(t, self.s, v, &self.track),
+            Driver::Player(input) => input.clone(),
+        };
         self.vehicle.advance(dt, &input, out);
 
         let v = self.vehicle.state().speed_mps;
@@ -82,9 +109,15 @@ impl CarSim {
             brake: state.brake,
             outputs: self.vehicle.outputs().clone(),
             segment: self.track.segment_at(self.s).name,
-            light_red: self.autopilot.light_is_red(&self.track, self.s),
+            light_red: match &self.driver {
+                Driver::Autopilot(a) => a.light_is_red(&self.track, self.s),
+                // Nobody obeys it, so a plain cycle will do.
+                Driver::Player(_) => self.vehicle.now().as_secs_f64() % 40.0 < 20.0,
+            },
             lap: self.lap,
             bus_busy: self.vehicle.bus().stats().busy,
+            state: Some(state.clone()),
+            player_driving: matches!(self.driver, Driver::Player(_)),
         }
     }
 }

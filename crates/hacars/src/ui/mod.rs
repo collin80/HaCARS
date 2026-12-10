@@ -1,0 +1,422 @@
+//! The hacker's console (egui), and the 3-D viewport that fills the space
+//! left over.
+//!
+//! - **Top bar**: missions and Codex, time controls, bridge status, bus statistics.
+//! - **Right panel**: the current mission (briefing, objectives, hints, the
+//!   primer's lesson widgets), then the tap's tools:
+//!   - **ID view** (`cansniffer`) and **Raw log** (`candump`), in `tap.rs`;
+//!   - **Diff**, **Bits**, **Signals** and **Plot**, in `tools.rs`.
+//! - **Over the 3-D view**: the HUD, and the driver's seat in parked missions.
+//! - **Windows**: mission list, debrief, Codex (`mission.rs`).
+
+mod lessons;
+mod mission;
+mod seat;
+mod tap;
+mod tools;
+
+use bevy::camera::visibility::RenderLayers;
+use bevy::camera::{CameraOutputMode, Viewport};
+use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
+use bevy::prelude::*;
+use bevy::render::render_resource::BlendState;
+use bevy::window::PrimaryWindow;
+use bevy_egui::egui::{self, Color32, LayerId, RichText, Ui, UiBuilder};
+use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPrimaryContextPass, PrimaryEguiContext};
+use can_core::{BusEvent, CanId};
+
+use crate::camera::{CameraRig, MainCamera};
+use crate::controls::{self, TimeCommand};
+use crate::game::{DriverSeat, Game};
+use crate::mission::data::Tool;
+use crate::mission::progress::PlayerSignal;
+use crate::sim::runner::{BridgeStatus, SPEEDS};
+use crate::sync::{Capture, Latest, Sim};
+
+pub struct UiPlugin;
+
+impl Plugin for UiPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(FrameTimeDiagnosticsPlugin::default())
+            .insert_resource(UiState::default())
+            .add_systems(Startup, spawn_ui_camera)
+            .add_systems(EguiPrimaryContextPass, draw_ui);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Ids,
+    Log,
+    Diff,
+    Bits,
+    Signals,
+    Plot,
+}
+
+impl Tab {
+    const ALL: [Tab; 6] = [Tab::Ids, Tab::Log, Tab::Diff, Tab::Bits, Tab::Signals, Tab::Plot];
+
+    pub fn tool(self) -> Tool {
+        match self {
+            Self::Ids => Tool::IdView,
+            Self::Log => Tool::RawLog,
+            Self::Diff => Tool::Diff,
+            Self::Bits => Tool::BitView,
+            Self::Signals => Tool::SignalEditor,
+            Self::Plot => Tool::Plotter,
+        }
+    }
+}
+
+/// What the plot draws next to the player's signal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlotRef {
+    None,
+    RadarSpeed,
+    Steering,
+    Throttle,
+    Brake,
+}
+
+#[derive(Resource)]
+pub struct UiState {
+    pub tab: Tab,
+    /// A copy of the log taken when "Freeze" was pressed.
+    frozen: Option<Vec<BusEvent>>,
+    filter: String,
+    /// Jump the raw log to its newest frame on the next draw.
+    scroll_to_end: bool,
+    last_tab: Tab,
+    /// The signal being edited. Its ID is also the ID the Bits and Plot tabs show.
+    pub editor: PlayerSignal,
+    plot_secs: f64,
+    plot_ref: PlotRef,
+    lesson: lessons::LessonState,
+    /// Share of the right panel's height given to the mission card.
+    pub card_fraction: f32,
+}
+
+impl Default for UiState {
+    fn default() -> Self {
+        Self {
+            tab: Tab::Ids,
+            frozen: None,
+            filter: String::new(),
+            scroll_to_end: false,
+            last_tab: Tab::Ids,
+            editor: PlayerSignal::default(),
+            plot_secs: 20.0,
+            plot_ref: PlotRef::RadarSpeed,
+            lesson: lessons::LessonState::default(),
+            card_fraction: 0.42,
+        }
+    }
+}
+
+impl UiState {
+    /// Clears per-mission view state. The signal editor keeps its work.
+    pub fn on_new_mission(&mut self) {
+        self.frozen = None;
+        self.scroll_to_end = true;
+        self.lesson = lessons::LessonState::default();
+    }
+
+    /// Makes `id` the one the Bits, Signals and Plot tabs work on.
+    fn select(&mut self, id: CanId) {
+        self.editor.id = format!("{:03X}", id.raw());
+    }
+
+    /// Starts a plain 8-bit signal on byte `i` of the selected ID.
+    fn probe_byte(&mut self, i: usize) {
+        self.editor.start_bit = (i * 8) as u16;
+        self.editor.length = 8;
+        self.editor.big_endian = false;
+        self.editor.signed = false;
+        self.editor.scale = 1.0;
+        self.editor.offset = 0.0;
+    }
+}
+
+/// The egui overlay gets its own camera, so the 3-D camera can use a
+/// viewport that excludes the panels (as in bevy_egui's side_panel example).
+fn spawn_ui_camera(mut commands: Commands, mut settings: ResMut<EguiGlobalSettings>) {
+    settings.auto_create_primary_context = false;
+    commands.spawn((
+        PrimaryEguiContext,
+        Camera2d,
+        RenderLayers::none(),
+        Camera {
+            order: 1,
+            output_mode: CameraOutputMode::Write {
+                blend_state: Some(BlendState::ALPHA_BLENDING),
+                clear_color: ClearColorConfig::None,
+            },
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            ..default()
+        },
+    ));
+}
+
+const DIM: Color32 = Color32::from_gray(110);
+const NORMAL: Color32 = Color32::from_gray(215);
+const HOT: Color32 = Color32::from_rgb(255, 225, 60);
+const WARM: Color32 = Color32::from_rgb(255, 150, 40);
+const EXTERNAL: Color32 = Color32::from_rgb(90, 210, 255);
+const ATTACKER: Color32 = Color32::from_rgb(255, 110, 200);
+const GOOD: Color32 = Color32::from_rgb(110, 220, 120);
+const WARN: Color32 = Color32::from_rgb(240, 190, 70);
+const BAD: Color32 = Color32::from_rgb(240, 110, 100);
+/// The player's own signal, wherever it's drawn.
+const MINE: Color32 = Color32::from_rgb(120, 200, 255);
+
+#[allow(clippy::too_many_arguments)]
+fn draw_ui(
+    mut contexts: EguiContexts,
+    mut camera: Single<&mut Camera, With<MainCamera>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    latest: Res<Latest>,
+    mut capture: ResMut<Capture>,
+    sim: Res<Sim>,
+    mut state: ResMut<UiState>,
+    rig: Res<CameraRig>,
+    diagnostics: Res<DiagnosticsStore>,
+    mut game: ResMut<Game>,
+    mut seat: ResMut<DriverSeat>,
+) -> Result {
+    let ctx = contexts.ctx_mut()?.clone();
+    let mut root = Ui::new(
+        ctx.clone(),
+        "root".into(),
+        UiBuilder::new().layer_id(LayerId::background()).max_rect(ctx.viewport_rect()),
+    );
+    let mut commands = Vec::new();
+    let state = &mut *state;
+    let game = &mut *game;
+
+    let fps = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0);
+    let top =
+        egui::Panel::top("time").show(&mut root, |ui| top_bar(ui, &latest, game, &mut commands)).response.rect.height();
+    let bottom =
+        egui::Panel::bottom("status").show(&mut root, |ui| status_bar(ui, &latest, fps)).response.rect.height();
+    let mut clear = false;
+    let right = egui::Panel::right("tap")
+        .resizable(true)
+        // Sized from the current window every frame, so it adapts when a tiling
+        // window manager resizes the window after start-up.
+        .default_size((ctx.viewport_rect().width() * 0.42).clamp(300.0, 720.0))
+        .size_range(300.0_f32.min(ctx.viewport_rect().width() * 0.5)..=ctx.viewport_rect().width() * 0.6)
+        .show(&mut root, |ui| {
+            // Mission above, tools below, with a draggable split.
+            let height = ui.available_height();
+            let card = (height * state.card_fraction).max(40.0);
+            ui.allocate_ui(egui::Vec2::new(ui.available_width(), card), |ui| {
+                ui.set_height(card);
+                mission::mission_card(ui, card, game, state, &capture, &latest);
+            });
+            let (handle, drag) =
+                ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 8.0), egui::Sense::drag());
+            let stroke = if drag.hovered() || drag.dragged() { NORMAL } else { DIM };
+            ui.painter().hline(handle.x_range(), handle.center().y, egui::Stroke::new(2.0, stroke));
+            let drag = drag.on_hover_cursor(egui::CursorIcon::ResizeVertical);
+            if drag.dragged() {
+                state.card_fraction = (state.card_fraction + drag.drag_delta().y / height).clamp(0.08, 0.85);
+            }
+            tap_panel(ui, &latest, &mut capture, state, game, &mut clear);
+        })
+        .response
+        .rect
+        .width();
+
+    if clear {
+        let diff = std::mem::take(&mut capture.diff);
+        *capture = Capture { diff, ..Capture::default() };
+        state.frozen = None;
+    }
+    if !commands.is_empty() {
+        let mut g = sim.0.lock();
+        for c in commands {
+            controls::apply(&mut g.control, c);
+        }
+    }
+
+    hud(&ctx, top, &latest, &rig, game);
+    // The primer's lessons don't need the pedals.
+    if latest.car.player_driving && game.mission().is_none_or(|m| m.lesson.is_none()) {
+        let screen = ctx.viewport_rect();
+        let view = egui::Rect::from_min_max(
+            egui::pos2(screen.left(), screen.top() + top),
+            egui::pos2(screen.right() - right, screen.bottom() - bottom),
+        );
+        seat::driver_seat(&ctx, view, &latest, &mut seat);
+    }
+    mission::windows(&ctx, game, state);
+    if let Some(note) = game.notice.clone() {
+        let mut open = true;
+        egui::Window::new("Note")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -20.0])
+            .show(&ctx, |ui| ui.label(note));
+        if !open {
+            game.notice = None;
+        }
+    }
+
+    // Give the 3-D camera whatever the panels left.
+    let scale = window.scale_factor();
+    let pos = UVec2::new(0, (top * scale) as u32);
+    let size = UVec2::new(window.physical_width(), window.physical_height())
+        .saturating_sub(pos + UVec2::new((right * scale) as u32, (bottom * scale) as u32))
+        .max(UVec2::ONE);
+    camera.viewport = Some(Viewport { physical_position: pos, physical_size: size, ..default() });
+    Ok(())
+}
+
+fn tap_panel(
+    ui: &mut Ui,
+    latest: &Latest,
+    capture: &mut Capture,
+    state: &mut UiState,
+    game: &mut Game,
+    clear: &mut bool,
+) {
+    let tools = game.tools();
+    ui.horizontal(|ui| {
+        ui.heading("CAN tap");
+        ui.label(format!("{} IDs · {} frames", capture.ids.len(), capture.log.total()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Clear").on_hover_text("Forget everything captured so far").clicked() {
+                *clear = true;
+            }
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
+        for tab in Tab::ALL {
+            if tools.contains(&tab.tool()) {
+                ui.selectable_value(&mut state.tab, tab, tab.tool().label());
+            }
+        }
+        let locked = Tool::ALL.iter().filter(|t| !tools.contains(t)).count();
+        if locked > 0 {
+            ui.weak(format!("+{locked} more as you progress"));
+        }
+    });
+    ui.separator();
+    if state.tab != state.last_tab {
+        state.last_tab = state.tab;
+        state.scroll_to_end = state.tab == Tab::Log;
+    }
+    let probe = tools.contains(&Tool::SignalEditor);
+    match state.tab {
+        Tab::Ids => tap::id_view(ui, latest.car.now, capture, state, probe),
+        Tab::Log => tap::log_view(ui, capture, state),
+        Tab::Diff => tools::diff_view(ui, capture, state, &tools),
+        Tab::Bits => tools::bit_view(ui, latest.car.now, capture, state),
+        Tab::Signals => tools::signal_view(ui, capture, state, game),
+        Tab::Plot => tools::plot_view(ui, latest, capture, state),
+    }
+}
+
+fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, commands: &mut Vec<TimeCommand>) {
+    let c = &latest.control;
+    ui.horizontal_wrapped(|ui| {
+        ui.heading("HaCARs");
+        if ui.button("Missions").clicked() {
+            game.show_missions = !game.show_missions;
+        }
+        if ui.button("Codex").on_hover_text("Everything you've learned, with real-world commands").clicked() {
+            game.show_codex = !game.show_codex;
+        }
+        match game.mission() {
+            Some(m) => ui.label(RichText::new(&m.title).strong()),
+            None => ui.weak("Free play"),
+        };
+        ui.separator();
+        ui.monospace(format!("{:>8.2} s", latest.car.now.as_secs_f64())).on_hover_text("Simulation time");
+        let label = if c.paused { "▶ Run" } else { "⏸ Pause" };
+        if ui.button(label).on_hover_text("Space").clicked() {
+            commands.push(TimeCommand::TogglePause);
+        }
+        if ui.add_enabled(true, egui::Button::new("Step 10 ms")).on_hover_text(". (pauses first)").clicked() {
+            commands.push(TimeCommand::Step);
+        }
+        ui.separator();
+        ui.add_enabled_ui(!c.realtime_lock, |ui| {
+            for s in SPEEDS {
+                let text = if s < 1.0 { format!("{s}") } else { format!("{s:.0}×") };
+                if ui.selectable_label((c.speed - s).abs() < 1e-9, text).clicked() {
+                    commands.push(TimeCommand::SetSpeed(s));
+                }
+            }
+        });
+        let mut lock = c.realtime_lock;
+        if ui
+            .checkbox(&mut lock, "Real time")
+            .on_hover_text("Keep the sim at 1× so timings seen by real tools are exact")
+            .changed()
+        {
+            commands.push(TimeCommand::SetRealtimeLock(lock));
+        }
+    });
+}
+
+fn status_bar(ui: &mut Ui, latest: &Latest, fps: f64) {
+    ui.horizontal_wrapped(|ui| {
+        bridge_label(ui, latest);
+        ui.separator();
+        ui.label(format!("Bus load {:.0}%", latest.bus_load * 100.0));
+        ui.label(format!("{:.0} frames/s", latest.frame_rate));
+        ui.separator();
+        ui.label(format!("{fps:.0} fps"));
+        if latest.events_dropped > 0 {
+            ui.colored_label(WARN, format!("{} frames dropped by UI", latest.events_dropped));
+        }
+    });
+}
+
+fn bridge_label(ui: &mut Ui, latest: &Latest) {
+    match &latest.bridge {
+        BridgeStatus::Disabled => {
+            ui.colored_label(DIM, "Bridge off");
+        }
+        BridgeStatus::Connected { iface, stats } => {
+            ui.colored_label(GOOD, format!("Bridged: {iface}")).on_hover_text(format!(
+                "Bridged to SocketCAN {iface}.\nSent {} · received {} · dropped {}\n\
+                     Try: candump -ta {iface}\n     cansend {iface} 25F#0000010000000000",
+                stats.sent, stats.received, stats.dropped
+            ));
+            ui.label(format!("{} in", stats.received));
+            if latest.control.effective_speed() != 1.0 || latest.control.paused {
+                ui.colored_label(WARN, "(real tools see sim time)").on_hover_text(
+                    "While paused or at speeds other than 1×, real tools see the traffic stretched or squeezed.",
+                );
+            }
+        }
+        BridgeStatus::Unavailable { iface, error } => {
+            ui.colored_label(WARN, format!("No bridge ({iface})")).on_hover_text(format!(
+                "{error}\n\nCreate it with scripts/setup-vcan.sh {iface}, then restart the game."
+            ));
+        }
+    }
+}
+
+fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &Game) {
+    let car = &latest.car;
+    egui::Area::new("hud".into()).fixed_pos(egui::pos2(12.0, top + 10.0)).interactable(false).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.label(RichText::new(format!("Radar gun: {:5.1} km/h", car.speed_kph)).monospace().size(18.0))
+                .on_hover_text("The car's true speed, measured from outside");
+            ui.label(format!("On: {} · lap {}", car.segment, car.lap + 1));
+            if let Some(m) = game.mission() {
+                ui.label(m.scenario.label());
+            }
+            ui.label(format!("Camera: {}", rig.mode.label()));
+            ui.small("[C] camera   [Space] pause   [.] step   [ ] speed");
+            if latest.control.paused {
+                ui.colored_label(WARN, RichText::new("PAUSED").strong().size(16.0));
+            }
+        });
+    });
+}

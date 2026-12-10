@@ -3,7 +3,7 @@
 An educational 3D game (Rust + Bevy) about reverse engineering and manipulating automotive CAN bus traffic.
 See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 
-## Status: M1 (first playable) done
+## Status: M2 ("Listen": primer, Act 1, analysis tools) done
 
 | Crate | What it is |
 |---|---|
@@ -27,10 +27,33 @@ cargo run -p hacars          # or: cargo run -p hacars -- --no-bridge
 | `[` / `]` | Slower / faster (0.1× to 4×) |
 | C | Camera: chase, orbit (drag and scroll), overview |
 
-The **tap panel** has an *ID view* (bytes coloured by how recently they changed, like `cansniffer`) and a *Raw log* (like `candump`; freeze, filter, and frames from real tools shown in cyan).
+In parked missions you're in the driver's seat:
+
+| Key | Action |
+|---|---|
+| Down / Up (hold) | Brake / throttle |
+| Left / Right | Steer |
+| P R N D | Gear selector |
+| H | Headlights |
+| Q / E, Z | Left / right indicator, hazards |
+
+**Missions** (top bar) holds the campaign: Act 0, a five-lesson primer (the CAN bus, hex and binary, frames, byte order, scale/offset/sign), then Act 1, "Listen": find the brake, headlights, speed, RPM, steering angle, gear and odometer in live traffic. Every objective has three hints, and every mission ends with a debrief that shows the real signal definition. The **Codex** collects what you've learned, each entry with its real-world command.
+
+The **tap panel**'s tools unlock as you go:
+
+| Tool | Like | What it does |
+|---|---|---|
+| ID view | `cansniffer` | One row per ID; bytes coloured by how recently they changed. Click an ID to select it, or a byte to start a signal there |
+| Raw log | `candump` | Every frame; freeze, filter; frames from real tools in cyan |
+| Diff | SavvyCAN notch | Record a baseline, do one thing, see only the bits that behaved differently (counters hidden) |
+| Bits | SavvyCAN bit view | One ID as a bit grid; flips glow; click and shift-click to place your signal |
+| Signals | a DBC editor | Define a signal (bits, byte order, sign, scale, offset); live decoded value; submit it as an answer; your own database, exportable as DBC |
+| Plot | SavvyCAN graphing | Your signal over time next to a known quantity (radar speed, your steering, pedals) |
+
+Progress and your signals are saved in `~/.local/share/hacars/` (`$HACARS_DATA_DIR` overrides it).
 With vcan0 up, `candump vcan0` shows exactly what the game shows, and `cansend vcan0 25F#0000090000000000` (sent repeatedly) makes the car indicate left.
 
-Developer screenshots: `HACARS_SHOTS="8,chase,ids,/tmp/a.png;20,overview,log,/tmp/b.png" cargo run -p hacars`.
+Developer screenshots: `HACARS_SHOTS="8,chase,ids,/tmp/a.png;20,overview,log,/tmp/b.png" cargo run -p hacars` (see `crates/hacars/src/devtools.rs` for starting a mission and pre-filling a signal). Mission text lives in `crates/hacars/missions/*.ron`.
 
 ## Headless tools
 

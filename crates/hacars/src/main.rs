@@ -9,6 +9,8 @@ mod camera;
 mod car_view;
 mod controls;
 mod devtools;
+mod game;
+mod mission;
 mod scene;
 mod sim;
 mod sync;
@@ -99,6 +101,7 @@ fn main() -> AppExit {
             controls::ControlsPlugin,
             ui::UiPlugin,
             devtools::DevToolsPlugin,
+            game::GamePlugin { seed: args.seed },
         ))
         .run()
 }
