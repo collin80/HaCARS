@@ -208,6 +208,8 @@ hacars/
 - **2026-12-09: M0 done.** `can_core` (frames incl. FD, signals, DBC I/O, checksums/counters, bus timing/arbitration, candump formats), `vehicle_sim` (dynamics, ECUs, reference make *Kestrel Motors Sparrow*, injection and receiver checks), and `hacars-cli`. 65 tests, clippy clean. Logs checked with the real `log2asc`.
   - Design choice made during M0: ECUs act on the frames they **receive**, so the instrument cluster integrates the odometer from the speed it's told. Spoofing speed therefore also corrupts the odometer, as on real cars.
   - Next: **M0.5**, the SocketCAN bridge.
+- **2026-12-09: M0.5 built.** `can_bridge` crate (non-blocking CAN FD socket, two-layer echo suppression), `hacars-cli --vcan`, `--driver parked`, and the `--events` watcher, which reports lamps, locks, lying-cluster and rejected-frame events on stderr. Also `scripts/setup-vcan.sh` (MTU 72 for CAN FD).
+  - Bridge mode runs the sim in 1 ms real-time steps, so frames reach vcan with realistic spacing instead of in 10 ms bursts.
 
 ## 7. Risks & Mitigations
 
@@ -285,7 +287,7 @@ Comes after the Fleet act and introduces current automotive practice (all fictio
 **Goal:** everything the player can do in the in-game console, they can also do with real Linux tools against the running game.
 
 ### How it works
-- A `bridge` module, behind a cargo feature `socketcan` that only builds on Linux. Other platforms build without it.
+- The `can_bridge` crate. Its SocketCAN code is only compiled on Linux (a target `cfg`, not a cargo feature). Other platforms get the same API, but `open` returns `Unsupported`.
 - Each tapped car can be mapped to a SocketCAN interface: `hacars-car1` → `vcan0`, and so on. Multi-bus cars (Act 3) can expose one interface per bus.
 - **Game → vcan**: every frame on the tapped bus is written to the interface.
 - **vcan → game**: frames written by external tools (`cansend`, `canplayer`, python-can scripts, SavvyCAN) are read and **injected into the game bus as attacker frames**, exactly like the in-game transmit tool.

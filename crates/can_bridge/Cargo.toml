@@ -1,0 +1,16 @@
+[package]
+name = "can_bridge"
+description = "Bridges simulated CAN buses to Linux SocketCAN interfaces (vcan), so real tools can join in"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+can_core.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+socketcan = { version = "4", default-features = false }
+libc = "0.2"
+
+[lints]
+workspace = true

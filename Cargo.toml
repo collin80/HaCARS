@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/can_core", "crates/vehicle_sim", "crates/hacars_cli"]
+members = ["crates/can_core", "crates/vehicle_sim", "crates/can_bridge", "crates/hacars_cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ rust-version = "1.85"
 [workspace.dependencies]
 can_core = { path = "crates/can_core" }
 vehicle_sim = { path = "crates/vehicle_sim" }
+can_bridge = { path = "crates/can_bridge" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
