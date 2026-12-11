@@ -260,4 +260,37 @@ mod tests {
         let handle = SimHandle::spawn(car(), Some("hacarsnope0".into()));
         assert!(matches!(handle.lock().bridge, BridgeStatus::Unavailable { .. }));
     }
+
+    /// The real bridge, end to end. Needs vcan0 (`scripts/setup-vcan.sh`) and
+    /// can-utils: `cargo test -p hacars vcan -- --ignored --nocapture`.
+    /// cangen floods "left indicator" while the game's own traffic goes out.
+    #[test]
+    #[ignore]
+    fn vcan_round_trip() {
+        let world = Scenario::Parked.build(&Arc::new(RoadNetwork::city(1)), 3, None, 5);
+        let handle = SimHandle::spawn(world, Some("vcan0".into()));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(matches!(handle.lock().bridge, BridgeStatus::Connected { .. }), "is vcan0 up?");
+        handle.lock().events.clear();
+        let mut cangen = std::process::Command::new("cangen")
+            .args(["vcan0", "-I", "25F", "-L", "8", "-D", "0000010000000000", "-g", "2", "-n", "1000"])
+            .spawn()
+            .expect("cangen (can-utils) is installed");
+        let (mut lit, mut samples) = (0u32, 0u32);
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(2200) {
+            std::thread::sleep(Duration::from_millis(1));
+            lit += handle.lock().world.active_snapshot().outputs.left_blinking as u32;
+            samples += 1;
+        }
+        cangen.wait().unwrap();
+        let g = handle.lock();
+        let injected = g.events.iter().filter(|(_, e)| e.origin == NodeId::EXTERNAL).count();
+        let BridgeStatus::Connected { stats, .. } = g.bridge else { panic!("bridge dropped: {:?}", g.bridge) };
+        println!("{stats:?}; {injected} injected frames on the bus; indicator held {}%", lit * 100 / samples);
+        assert_eq!(injected, 1000, "every frame from cangen reaches the car's bus");
+        assert_eq!(stats.dropped, 0);
+        assert!(stats.sent > 400, "the game's own traffic goes out meanwhile");
+        assert!(lit * 100 / samples > 90, "out-pacing the column module holds the indicator");
+    }
 }

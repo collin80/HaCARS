@@ -253,3 +253,46 @@ fn warm_start_joins_the_clock_at_speed() {
     let kph = v.outputs().cluster_speed_kph;
     assert!((kph - 72.0).abs() < 6.0, "cluster reads {kph}");
 }
+
+/// Out-pacing the column module holds a real blink, and the lamp status the
+/// body module broadcasts (3D1) agrees with its lamps whatever the ECUs'
+/// relative timing. An injector slower than the real module can't hold the
+/// indicator unbroken: it drops out between its frames.
+#[test]
+fn flooded_stalk_blinks_steadily_and_3d1_tells_the_truth() {
+    let spoof = CanFrame::classic(id(0x25F), &[0, 0, 0x01, 0, 0, 0, 0, 0]).unwrap();
+    let run = |seed: u64, period_ms: u32| {
+        let mut v = sparrow(seed);
+        let mut events = Vec::new();
+        v.advance(Duration::from_millis(500), &DriverInput::default(), &mut events);
+        events.clear();
+        let (mut requested, mut lamp_ms, mut run, mut longest) = (0, 0, 0, 0);
+        for k in 0..4000 {
+            if k % period_ms == 0 {
+                v.inject(spoof);
+            }
+            v.advance(Duration::from_millis(1), &DriverInput::default(), &mut events);
+            requested += v.outputs().left_blinking as u32;
+            run = if v.outputs().left_blinking { run + 1 } else { 0 };
+            longest = longest.max(run);
+            lamp_ms += v.outputs().left_indicator as u32;
+        }
+        let status: Vec<bool> =
+            events.iter().filter(|e| e.frame.id() == id(0x3D1)).map(|e| e.frame.data()[0] & 1 == 1).collect();
+        let lit = status.iter().filter(|&&b| b).count() * 100 / status.len();
+        (requested / 40, lamp_ms / 40, lit, longest)
+    };
+    for seed in 1..=12 {
+        let (requested, lamp, lit, _) = run(seed, 2);
+        assert!(requested > 98, "seed {seed}: request held {requested}%");
+        assert!((40..=60).contains(&lamp), "seed {seed}: a real blink, lamp lit {lamp}%");
+        assert!((30..=70).contains(&lit), "seed {seed}: 3D1 shows the blink, lit {lit}%");
+        let (.., longest) = run(seed, 10);
+        assert!(
+            longest >= 3990,
+            "seed {seed}: the mission's 10 ms period holds unbroken once the first frame lands ({longest} ms)"
+        );
+        let (.., longest) = run(seed, 30);
+        assert!(longest < 60, "seed {seed}: a 30 ms injector drops out, longest hold {longest} ms");
+    }
+}

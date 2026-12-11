@@ -79,6 +79,12 @@ impl Ecu for SensorEcu {
 pub const RX_TIMEOUT: Duration = Duration::from_millis(500);
 /// Indicator on (and off) time, about 1.5 Hz.
 pub const BLINK_HALF_PERIOD: Duration = Duration::from_millis(333);
+/// How long the turn and hazard requests must stay off before the body module
+/// cancels the indicators. Shorter than the column module's 20 ms period, so a
+/// lone "off" between two "on" frames doesn't cut the lamps for an instant
+/// (which made the lamp status in 3D1 contradict the lamps), while an injector
+/// slower than the real module still loses.
+pub const BLINK_CANCEL_DELAY: Duration = Duration::from_millis(15);
 /// The body controller locks the doors above this speed.
 pub const AUTO_LOCK_KPH: f64 = 15.0;
 
@@ -86,8 +92,15 @@ pub const AUTO_LOCK_KPH: f64 = 15.0;
 /// what it *receives* on the bus.
 #[derive(Clone, Debug, Default)]
 pub struct BodyControlModule {
+    /// The stalk and hazard switch as last received.
     stalk: TurnStalk,
     hazard: bool,
+    /// What the indicators are acting on: follows the received switches at
+    /// once when they ask for blinking, and drops to off only after
+    /// [`BLINK_CANCEL_DELAY`] of continuous "off".
+    held_stalk: TurnStalk,
+    held_hazard: bool,
+    off_since: Option<SimTime>,
     headlight_switch: bool,
     last_switches: Option<SimTime>,
     /// True while a blink cycle is running.
@@ -103,16 +116,16 @@ impl BodyControlModule {
     }
 
     fn blinking(&self) -> bool {
-        self.hazard || self.stalk != TurnStalk::Off
+        self.held_hazard || self.held_stalk != TurnStalk::Off
     }
 
     /// Whether the left indicator is commanded on (ignoring the blink phase).
     pub fn left_requested(&self) -> bool {
-        self.hazard || self.stalk == TurnStalk::Left
+        self.held_hazard || self.held_stalk == TurnStalk::Left
     }
 
     pub fn right_requested(&self) -> bool {
-        self.hazard || self.stalk == TurnStalk::Right
+        self.held_hazard || self.held_stalk == TurnStalk::Right
     }
 
     pub fn left_lamp(&self) -> bool {
@@ -168,6 +181,18 @@ impl Ecu for BodyControlModule {
         if stale {
             self.stalk = TurnStalk::Off;
             self.hazard = false;
+        }
+        if self.hazard || self.stalk != TurnStalk::Off {
+            self.held_stalk = self.stalk;
+            self.held_hazard = self.hazard;
+            self.off_since = None;
+        } else if self.blinking() {
+            let since = *self.off_since.get_or_insert(now);
+            if now - since >= BLINK_CANCEL_DELAY {
+                self.held_stalk = TurnStalk::Off;
+                self.held_hazard = false;
+                self.off_since = None;
+            }
         }
         if self.blinking() {
             if !self.blink_active {
