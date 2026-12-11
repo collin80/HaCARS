@@ -12,7 +12,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use bevy::prelude::*;
 
 use crate::camera::{CameraMode, CameraRig, Focus};
-use crate::scene::{heading_rotation, world};
+use crate::scene::{MeshParts, heading_rotation, world};
 use crate::sim::world::{Body, CarId, CarLook, CarView};
 use crate::sync::{FrameSet, Latest};
 
@@ -52,12 +52,15 @@ struct CarModels(HashMap<CarId, CarModel>);
 struct CarAssets {
     shapes: HashMap<Body, Shape>,
     tyre: Handle<Mesh>,
-    cap: Handle<Mesh>,
+    rim: Handle<Mesh>,
+    spokes: Handle<Mesh>,
     big_lamp: Handle<Mesh>,
     small_lamp: Handle<Mesh>,
     pin: Handle<Mesh>,
     beacon: Handle<Mesh>,
     glass: Handle<StandardMaterial>,
+    trim: Handle<StandardMaterial>,
+    plate: Handle<StandardMaterial>,
     rubber: Handle<StandardMaterial>,
     hub: Handle<StandardMaterial>,
     tap_glow: Handle<StandardMaterial>,
@@ -70,17 +73,217 @@ struct CarAssets {
     paints: HashMap<[u32; 3], Handle<StandardMaterial>>,
 }
 
-/// A body style's dimensions. Car-local axes: forward is -Z, right +X, up +Y.
+/// A body style: its meshes by material, and where the moving parts go.
+/// Car-local axes: forward is -Z, right +X, up +Y.
 struct Shape {
-    body: Handle<Mesh>,
-    body_y: f32,
-    cabin: Handle<Mesh>,
-    cabin_y: f32,
-    cabin_z: f32,
-    nose_z: f32,
+    paint: Handle<Mesh>,
+    glass: Handle<Mesh>,
+    trim: Handle<Mesh>,
+    plate: Handle<Mesh>,
     axle_z: f32,
-    lamp_y: f32,
+    /// Lamp positions: (height, z) on the nose and on the tail.
+    front_lamp: (f32, f32),
+    rear_lamp: (f32, f32),
+    /// Lateral centres of the head/tail lamps and of the indicators.
+    lamp_x: f32,
+    indicator_x: f32,
     roof_y: f32,
+}
+
+/// One body style's geometry, before it becomes meshes.
+struct Design {
+    /// Side profile of the lower body, (z, y), around the outline.
+    lower: Vec<(f32, f32)>,
+    /// The glasshouse: bottom from `z0` to `z1` at the belt line, top from
+    /// `t0` to `t1` at the roof.
+    belt: f32,
+    roof: f32,
+    glass: (f32, f32, f32, f32),
+    /// Where the pillars between the side windows stand.
+    pillars: Vec<f32>,
+    /// A van's tall load box behind the cab: (z from, z to).
+    load_box: Option<(f32, f32)>,
+    half_width: f32,
+    axle_z: f32,
+    front_lamp: (f32, f32),
+    rear_lamp: (f32, f32),
+}
+
+impl Design {
+    fn of(body: Body) -> Self {
+        match body {
+            Body::Hatchback => Design {
+                lower: vec![
+                    (-1.95, 0.30),
+                    (1.95, 0.30),
+                    (2.0, 0.45),
+                    (2.0, 0.92),
+                    (1.9, 1.0),
+                    (-0.75, 1.0),
+                    (-1.9, 0.84),
+                    (-2.02, 0.72),
+                    (-2.0, 0.40),
+                ],
+                belt: 0.99,
+                roof: 1.49,
+                glass: (-0.72, 1.86, -0.05, 1.58),
+                pillars: vec![0.62],
+                load_box: None,
+                half_width: 0.86,
+                axle_z: 1.25,
+                front_lamp: (0.64, -2.04),
+                rear_lamp: (0.80, 2.02),
+            },
+            Body::Sedan => Design {
+                lower: vec![
+                    (-2.2, 0.30),
+                    (2.2, 0.30),
+                    (2.27, 0.45),
+                    (2.25, 0.88),
+                    (2.1, 0.97),
+                    (-0.85, 0.97),
+                    (-2.15, 0.82),
+                    (-2.27, 0.70),
+                    (-2.25, 0.40),
+                ],
+                belt: 0.96,
+                roof: 1.43,
+                glass: (-0.85, 1.48, -0.12, 0.98),
+                pillars: vec![0.42],
+                load_box: None,
+                half_width: 0.87,
+                axle_z: 1.4,
+                front_lamp: (0.64, -2.29),
+                rear_lamp: (0.80, 2.28),
+            },
+            Body::Wagon => Design {
+                lower: vec![
+                    (-2.25, 0.30),
+                    (2.25, 0.30),
+                    (2.3, 0.45),
+                    (2.3, 0.92),
+                    (2.2, 1.0),
+                    (-1.0, 1.0),
+                    (-2.18, 0.84),
+                    (-2.32, 0.72),
+                    (-2.3, 0.40),
+                ],
+                belt: 0.99,
+                roof: 1.50,
+                glass: (-0.98, 2.2, -0.28, 2.06),
+                pillars: vec![0.42, 1.38],
+                load_box: None,
+                half_width: 0.87,
+                axle_z: 1.45,
+                front_lamp: (0.64, -2.34),
+                rear_lamp: (0.82, 2.32),
+            },
+            Body::Van => Design {
+                lower: vec![
+                    (-2.35, 0.36),
+                    (2.35, 0.36),
+                    (2.4, 0.5),
+                    (2.4, 1.25),
+                    (-1.75, 1.25),
+                    (-2.3, 1.05),
+                    (-2.42, 0.86),
+                    (-2.4, 0.46),
+                ],
+                belt: 1.24,
+                roof: 2.02,
+                glass: (-1.74, -0.4, -1.12, -0.4),
+                pillars: vec![],
+                load_box: Some((-0.42, 2.4)),
+                half_width: 0.92,
+                axle_z: 1.55,
+                front_lamp: (0.74, -2.44),
+                rear_lamp: (1.0, 2.42),
+            },
+        }
+    }
+
+    /// The body's meshes: paint, glass, dark trim and number plates.
+    fn parts(&self) -> [MeshParts; 4] {
+        let [mut paint, mut glass, mut trim, mut plate] = std::array::from_fn(|_| MeshParts::default());
+        let w = self.half_width;
+        let flat = |pts: &[(f32, f32)], w: f32| pts.iter().map(|&(z, y)| (z, y, w)).collect::<Vec<_>>();
+        paint.hull(Vec3::ZERO, &flat(&self.lower, w));
+
+        // The glasshouse leans in towards the roof.
+        let (z0, z1, t0, t1) = self.glass;
+        let (wb, wt) = (w - 0.06, w - 0.17);
+        glass.hull(Vec3::ZERO, &[(z0, self.belt, wb), (z1, self.belt, wb), (t1, self.roof, wt), (t0, self.roof, wt)]);
+        // Roof panel, pillars between the windows, and a van's load box.
+        let r = self.roof;
+        paint.hull(
+            Vec3::ZERO,
+            &[
+                (t0 - 0.03, r - 0.02, wt + 0.01),
+                (t1 + 0.03, r - 0.02, wt + 0.01),
+                (t1 + 0.01, r + 0.04, wt - 0.01),
+                (t0 - 0.01, r + 0.04, wt - 0.01),
+            ],
+        );
+        for &z in &self.pillars {
+            let (b, t) = (wb + 0.015, wt + 0.015);
+            paint.hull(
+                Vec3::ZERO,
+                &[(z - 0.07, self.belt, b), (z + 0.07, self.belt, b), (z + 0.07, r, t), (z - 0.07, r, t)],
+            );
+        }
+        if let Some((a, b)) = self.load_box {
+            paint.hull(
+                Vec3::ZERO,
+                &flat(&[(a, self.belt), (b, self.belt), (b, r + 0.08), (b - 0.06, r + 0.12), (a, r + 0.12)], w),
+            );
+        }
+
+        let front = self.lower.iter().map(|p| p.0).fold(f32::MAX, f32::min);
+        let back = self.lower.iter().map(|p| p.0).fold(f32::MIN, f32::max);
+        let low = self.lower[0].1;
+        // Bumpers, a grille, plates.
+        for (z, dir) in [(front, -1.0), (back, 1.0)] {
+            trim.cuboid(Vec3::new(0.0, low - 0.04, z + dir * 0.02), Vec3::new(2.0 * w + 0.02, 0.22, 0.14), 0.0);
+            plate.cuboid(Vec3::new(0.0, low + 0.03, z + dir * 0.1), Vec3::new(0.52, 0.12, 0.02), 0.0);
+        }
+        trim.cuboid(
+            Vec3::new(0.0, self.front_lamp.0 - 0.1, self.front_lamp.1 + 0.005),
+            Vec3::new(0.62, 0.16, 0.04),
+            0.0,
+        );
+        // Wheel arches: dark flares over each wheel.
+        for z in [-self.axle_z, self.axle_z] {
+            trim.hull(
+                Vec3::new(0.0, 0.0, z),
+                &[
+                    (-0.5, low, w + 0.025),
+                    (0.5, low, w + 0.025),
+                    (0.43, 0.6, w + 0.025),
+                    (0.2, 0.74, w + 0.025),
+                    (-0.2, 0.74, w + 0.025),
+                    (-0.43, 0.6, w + 0.025),
+                ],
+            );
+        }
+        // Mirrors at the foot of the windscreen, door handles.
+        for side in [-1.0, 1.0] {
+            paint.cuboid(Vec3::new(side * (w + 0.08), self.belt - 0.02, z0 + 0.25), Vec3::new(0.16, 0.12, 0.2), 0.0);
+            trim.cuboid(Vec3::new(side * (w + 0.15), self.belt - 0.01, z0 + 0.3), Vec3::new(0.02, 0.1, 0.12), 0.0);
+            let doors = if self.load_box.is_some() {
+                vec![z0 + 0.9]
+            } else {
+                self.pillars
+                    .iter()
+                    .map(|p| p - 0.35)
+                    .chain([self.pillars.last().copied().unwrap_or(0.0) + 0.6])
+                    .collect()
+            };
+            for z in doors {
+                trim.cuboid(Vec3::new(side * (w + 0.005), self.belt - 0.12, z), Vec3::new(0.03, 0.04, 0.16), 0.0);
+            }
+        }
+        [paint, glass, trim, plate]
+    }
 }
 
 #[derive(Component)]
@@ -101,39 +304,53 @@ fn matte(materials: &mut Assets<StandardMaterial>, color: Color) -> Handle<Stand
 }
 
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    // (body w, h, l, y), (cabin w, h, l, y, z), axle z
-    let specs = [
-        (Body::Hatchback, (1.8, 0.6, 4.0, 0.6), (1.6, 0.55, 2.0, 1.17, 0.35), 1.25),
-        (Body::Sedan, (1.8, 0.56, 4.5, 0.6), (1.6, 0.5, 2.1, 1.13, 0.15), 1.4),
-        (Body::Wagon, (1.8, 0.6, 4.6, 0.6), (1.6, 0.55, 2.9, 1.17, 0.55), 1.45),
-        (Body::Van, (1.9, 0.9, 4.8, 0.75), (1.86, 0.85, 3.7, 1.62, 0.45), 1.55),
-    ];
-    let shapes = specs
+    let shapes = [Body::Hatchback, Body::Sedan, Body::Wagon, Body::Van]
         .into_iter()
-        .map(|(body, (bw, bh, bl, by), (cw, ch, cl, cy, cz), axle)| {
+        .map(|body| {
+            let d = Design::of(body);
+            let [paint, glass, trim, plate] = d.parts().map(|p| meshes.add(p.build()));
             let shape = Shape {
-                body: meshes.add(Cuboid::new(bw, bh, bl)),
-                body_y: by,
-                cabin: meshes.add(Cuboid::new(cw, ch, cl)),
-                cabin_y: cy,
-                cabin_z: cz,
-                nose_z: -bl / 2.0 - 0.01,
-                axle_z: axle,
-                lamp_y: by + bh / 2.0 - 0.15,
-                roof_y: cy + ch / 2.0,
+                paint,
+                glass,
+                trim,
+                plate,
+                axle_z: d.axle_z,
+                front_lamp: d.front_lamp,
+                rear_lamp: d.rear_lamp,
+                lamp_x: d.half_width - 0.33,
+                indicator_x: d.half_width - 0.08,
+                roof_y: d.roof + if d.load_box.is_some() { 0.12 } else { 0.05 },
             };
             (body, shape)
         })
         .collect();
+    // A rim on each face of the tyre, with spokes so you can see it turn.
+    // Wheel-local: the axle is +Y (the tyre is a Y cylinder turned on its side).
+    let mut spokes = MeshParts::default();
+    for y in [0.135, -0.15] {
+        for k in 0..3 {
+            spokes.cuboid(Vec3::Y * y, Vec3::new(0.38, 0.015, 0.05), k as f32 * PI / 3.0);
+        }
+        spokes.cuboid(Vec3::Y * (y - 0.005), Vec3::new(0.09, 0.025, 0.09), PI / 4.0);
+    }
     commands.insert_resource(CarAssets {
         shapes,
-        tyre: meshes.add(Cylinder::new(WHEEL_RADIUS, 0.24)),
-        cap: meshes.add(Cuboid::new(0.26, 0.12, 0.12)),
-        big_lamp: meshes.add(Cuboid::new(0.4, 0.14, 0.04)),
-        small_lamp: meshes.add(Cuboid::new(0.14, 0.1, 0.04)),
+        tyre: meshes.add(Cylinder::new(WHEEL_RADIUS, 0.24).mesh().resolution(14)),
+        rim: meshes.add(Cylinder::new(0.21, 0.27).mesh().resolution(10)),
+        spokes: meshes.add(spokes.build()),
+        big_lamp: meshes.add(Cuboid::new(0.34, 0.13, 0.05)),
+        small_lamp: meshes.add(Cuboid::new(0.12, 0.09, 0.05)),
         pin: meshes.add(Cone::new(0.35, 0.8)),
         beacon: meshes.add(Cone::new(6.0, 18.0)),
-        glass: matte(&mut materials, Color::srgb(0.10, 0.13, 0.17)),
+        glass: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.08, 0.11, 0.15),
+            perceptual_roughness: 0.12,
+            metallic: 0.3,
+            reflectance: 0.6,
+            ..default()
+        }),
+        trim: matte(&mut materials, Color::srgb(0.09, 0.09, 0.10)),
+        plate: matte(&mut materials, Color::srgb(0.93, 0.92, 0.85)),
         rubber: matte(&mut materials, Color::srgb(0.05, 0.05, 0.05)),
         hub: matte(&mut materials, Color::srgb(0.65, 0.66, 0.68)),
         tap_glow: glow(&mut materials, Color::srgb(0.2, 0.9, 1.0)),
@@ -196,18 +413,14 @@ fn spawn_model(
     let a = &*assets;
     let shape = &a.shapes[&view.look.body];
     let root = commands.spawn((Transform::default(), Visibility::default())).id();
-    commands.spawn((
-        Mesh3d(shape.body.clone()),
-        MeshMaterial3d(paint),
-        Transform::from_xyz(0.0, shape.body_y, 0.0),
-        ChildOf(root),
-    ));
-    commands.spawn((
-        Mesh3d(shape.cabin.clone()),
-        MeshMaterial3d(a.glass.clone()),
-        Transform::from_xyz(0.0, shape.cabin_y, shape.cabin_z),
-        ChildOf(root),
-    ));
+    for (mesh, material) in [
+        (&shape.paint, paint),
+        (&shape.glass, a.glass.clone()),
+        (&shape.trim, a.trim.clone()),
+        (&shape.plate, a.plate.clone()),
+    ] {
+        commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::default(), ChildOf(root)));
+    }
 
     let mut pivots = Vec::new();
     let mut wheels = Vec::new();
@@ -226,25 +439,27 @@ fn spawn_model(
                 ChildOf(pivot),
             ))
             .id();
-        // An off-centre hub cap, so you can see the wheel turn.
-        commands.spawn((
-            Mesh3d(a.cap.clone()),
-            MeshMaterial3d(a.hub.clone()),
-            Transform::from_xyz(0.1, 0.0, 0.0),
-            ChildOf(wheel),
-        ));
+        for (mesh, material) in [(&a.rim, &a.hub), (&a.spokes, &a.rubber)] {
+            commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::default(),
+                ChildOf(wheel),
+            ));
+        }
         wheels.push(wheel);
     }
 
     let mut lamps = Vec::new();
-    let (ny, nz) = (shape.lamp_y, shape.nose_z);
+    let ((fy, fz), (ry, rz)) = (shape.front_lamp, shape.rear_lamp);
+    let (lx, ix) = (shape.lamp_x, shape.indicator_x);
     for side in [-1.0, 1.0] {
         let indicator = if side < 0.0 { Lamp::IndicatorLeft } else { Lamp::IndicatorRight };
         for (kind, mesh, x, y, z) in [
-            (Lamp::Head, &a.big_lamp, side * 0.55, ny, nz),
-            (indicator, &a.small_lamp, side * 0.83, ny - 0.1, nz),
-            (Lamp::Brake, &a.big_lamp, side * 0.55, ny + 0.03, -nz),
-            (indicator, &a.small_lamp, side * 0.83, ny - 0.12, -nz),
+            (Lamp::Head, &a.big_lamp, side * lx, fy, fz),
+            (indicator, &a.small_lamp, side * ix, fy, fz),
+            (Lamp::Brake, &a.big_lamp, side * lx, ry, rz),
+            (indicator, &a.small_lamp, side * ix, ry - 0.13, rz),
         ] {
             let material = lamp_material(a, kind, false);
             let e = commands

@@ -17,7 +17,8 @@
 //! - `HACARS_DATA_DIR=/tmp/x` keeps progress away from the real save;
 //! - `HACARS_CARD=0.8` gives the mission card that share of the panel;
 //! - `HACARS_TAP=3` (free play) taps the three cars nearest yours after two
-//!   seconds and selects the last; a shot with tab `taps` opens the tap manager.
+//!   seconds and selects the last; a shot with tab `taps` opens the tap manager;
+//! - `HACARS_ORBIT="2.4,0.25,7"` aims the orbit camera (yaw, pitch, distance).
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
@@ -45,6 +46,12 @@ impl Plugin for DevToolsPlugin {
         }
         if let Some(n) = std::env::var("HACARS_TAP").ok().and_then(|n| n.parse::<usize>().ok()) {
             app.insert_resource(AutoTap(n)).add_systems(Update, auto_tap);
+        }
+        if let Some([yaw, pitch, distance]) = std::env::var("HACARS_ORBIT").ok().and_then(|o| {
+            let v: Vec<f32> = o.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            <[f32; 3]>::try_from(v).ok()
+        }) {
+            app.add_systems(Startup, move |mut rig: ResMut<CameraRig>| rig.aim(yaw, pitch, distance));
         }
         match parse(&spec) {
             Ok(shots) => {

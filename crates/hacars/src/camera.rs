@@ -69,6 +69,13 @@ pub struct CameraRig {
     pan: Vec3,
 }
 
+impl CameraRig {
+    /// Points the orbit camera (for scripted screenshots).
+    pub fn aim(&mut self, yaw: f32, pitch: f32, distance: f32) {
+        (self.yaw, self.pitch, self.distance) = (yaw, pitch, distance);
+    }
+}
+
 impl Default for CameraRig {
     fn default() -> Self {
         Self { mode: CameraMode::Chase, yaw: 0.8, pitch: 0.35, distance: 14.0, zoom: 1.0, pan: Vec3::ZERO }

@@ -176,6 +176,63 @@ impl MeshParts {
         }
     }
 
+    /// One flat-shaded triangle, wound to face away from `inside`.
+    pub fn tri(&mut self, a: Vec3, b: Vec3, c: Vec3, inside: Vec3) {
+        let mut n = (b - a).cross(c - a);
+        let (b, c) = if n.dot((a + b + c) / 3.0 - inside) < 0.0 {
+            n = -n;
+            (c, b)
+        } else {
+            (b, c)
+        };
+        let n = n.normalize_or(Vec3::Y);
+        let i = self.positions.len() as u32;
+        for p in [a, b, c] {
+            self.positions.push(p.into());
+            self.normals.push(n.into());
+            self.uvs.push([0.0, 0.0]);
+        }
+        self.indices.extend([i, i + 1, i + 2]);
+    }
+
+    /// A solid made by extruding a convex side profile across its width:
+    /// each point is `(z, y, half_width)`, in order around the outline, so a
+    /// half-width that shrinks with height makes sides that lean in. Built
+    /// symmetric about x = `at.x`, then moved by `at`.
+    pub fn hull(&mut self, at: Vec3, profile: &[(f32, f32, f32)]) {
+        let side = |s: f32, (z, y, w): (f32, f32, f32)| at + Vec3::new(s * w, y, z);
+        let n = profile.len();
+        let inside = profile.iter().fold(Vec3::ZERO, |acc, &(z, y, _)| acc + Vec3::new(0.0, y, z)) / n as f32 + at;
+        for s in [-1.0, 1.0] {
+            for i in 1..n - 1 {
+                self.tri(side(s, profile[0]), side(s, profile[i]), side(s, profile[i + 1]), inside);
+            }
+        }
+        for i in 0..n {
+            let (p, q) = (profile[i], profile[(i + 1) % n]);
+            let (a, b, c, d) = (side(-1.0, p), side(1.0, p), side(1.0, q), side(-1.0, q));
+            if (a - d).length_squared() + (b - c).length_squared() > 1e-8 {
+                self.tri(a, b, c, inside);
+                self.tri(a, c, d, inside);
+            }
+        }
+    }
+
+    /// A vertical panel standing just off a wall: centre, outward normal
+    /// (horizontal), width and height.
+    pub fn panel(&mut self, centre: Vec3, normal: Vec3, width: f32, height: f32) {
+        let u = Vec3::Y.cross(normal).normalize() * (width / 2.0);
+        let v = Vec3::Y * (height / 2.0);
+        let i = self.positions.len() as u32;
+        for p in [centre - u - v, centre + u - v, centre + u + v, centre - u + v] {
+            self.positions.push(p.into());
+            self.normals.push(normal.into());
+            self.uvs.push([0.0, 0.0]);
+        }
+        // (u, v) spans the panel with u × v along the normal: counter-clockwise from outside.
+        self.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+    }
+
     pub fn build(self) -> Mesh {
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD)
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
@@ -491,6 +548,175 @@ impl RoadIndex {
     }
 }
 
+/// The city's building and tree meshes, one per material.
+#[derive(Default)]
+struct CityParts {
+    walls: Vec<MeshParts>,
+    houses: Vec<MeshParts>,
+    windows: MeshParts,
+    curtain: MeshParts,
+    frame: MeshParts,
+    roof_tiles: MeshParts,
+    plant: MeshParts,
+    trunks: MeshParts,
+    conifers: MeshParts,
+    broadleaves: MeshParts,
+}
+
+const FLOOR: f32 = 3.3;
+
+/// How a building's façades are glazed.
+#[derive(Clone, Copy, PartialEq)]
+enum Facade {
+    /// Office: a strip of glass along every floor.
+    Ribbon,
+    /// Flats: rows of separate windows.
+    Punched,
+    /// A glass tower with a band at every floor.
+    Curtain,
+}
+
+impl CityParts {
+    /// The four walls of a box at `base` (centre of its footprint), as
+    /// (outward normal, centre of the wall at ground level, wall length).
+    fn faces(base: Vec3, w: f32, d: f32) -> [(Vec3, Vec3, f32); 4] {
+        [
+            (Vec3::X, base + Vec3::X * (w / 2.0), d),
+            (Vec3::NEG_X, base - Vec3::X * (w / 2.0), d),
+            (Vec3::Z, base + Vec3::Z * (d / 2.0), w),
+            (Vec3::NEG_Z, base - Vec3::Z * (d / 2.0), w),
+        ]
+    }
+
+    /// Windows on every wall from `y0` up to `top`, a floor at a time.
+    fn glaze(&mut self, base: Vec3, (w, d): (f32, f32), (y0, top): (f32, f32), facade: Facade) {
+        for (n, centre, len) in Self::faces(base, w, d) {
+            let c = centre + n * 0.03;
+            let u = Vec3::Y.cross(n).normalize();
+            let mut y = y0;
+            while y + 2.2 < top {
+                match facade {
+                    Facade::Ribbon => self.windows.panel(c + Vec3::Y * (y + 1.55), n, len - 1.4, 1.5),
+                    Facade::Punched => {
+                        let bays = ((len - 1.2) / 3.0).floor().max(1.0);
+                        let pitch = (len - 1.2) / bays;
+                        for b in 0..bays as i32 {
+                            let along = -(len - 1.2) / 2.0 + pitch * (b as f32 + 0.5);
+                            self.windows.panel(c + u * along + Vec3::Y * (y + 1.6), n, pitch.min(3.0) * 0.45, 1.5);
+                        }
+                    }
+                    Facade::Curtain => {}
+                }
+                y += FLOOR;
+            }
+        }
+    }
+
+    fn building(&mut self, rng: &mut SimRng, base: Vec3, (w, d, h): (f32, f32, f32), colour: usize, downtown: bool) {
+        let facade = match rng.below(10) {
+            _ if h > 30.0 && rng.below(2) == 0 => Facade::Curtain,
+            0..=4 if downtown => Facade::Ribbon,
+            0..=2 => Facade::Ribbon,
+            _ => Facade::Punched,
+        };
+        let size = Vec3::new(w, h, d);
+        let mut start = 0.6;
+        if facade == Facade::Curtain {
+            self.curtain.cuboid(base, size, 0.0);
+            let mut y = FLOOR;
+            while y < h - 1.0 {
+                self.frame.cuboid(base + Vec3::Y * y, Vec3::new(w + 0.12, 0.35, d + 0.12), 0.0);
+                y += FLOOR;
+            }
+        } else {
+            self.walls[colour].cuboid(base, size, 0.0);
+            if downtown {
+                // Shopfronts along the ground floor, under a fascia.
+                for (n, centre, len) in Self::faces(base, w, d) {
+                    self.windows.panel(centre + n * 0.03 + Vec3::Y * 1.65, n, len - 1.0, 2.7);
+                }
+                self.frame.cuboid(base + Vec3::Y * 3.3, Vec3::new(w + 0.16, 0.45, d + 0.16), 0.0);
+                start = 4.0;
+            }
+            self.glaze(base, (w, d), (start, h), facade);
+        }
+        // A parapet round the roof, and what lives up there.
+        let top = base + Vec3::Y * h;
+        for (n, centre, len) in Self::faces(top, w, d) {
+            let along = Vec3::Y.cross(n).abs();
+            let size = along * len + n.abs() * 0.3 + Vec3::Y * 0.8;
+            self.frame.cuboid(centre - n * 0.15, size, 0.0);
+        }
+        match rng.below(4) {
+            0 | 1 if downtown => {
+                self.plant.cuboid(top + Vec3::new(w * 0.1, 0.0, -d * 0.1), Vec3::new(w * 0.4, 2.6, d * 0.35), 0.0);
+            }
+            2 => {
+                let at = top + Vec3::new(-w * 0.2, 0.0, d * 0.2);
+                for (dx, dz) in [(-0.7, -0.7), (0.7, -0.7), (0.7, 0.7), (-0.7, 0.7)] {
+                    self.frame.cuboid(at + Vec3::new(dx, 0.0, dz), Vec3::new(0.15, 1.6, 0.15), 0.0);
+                }
+                self.plant.prism(at + Vec3::Y * 1.6, 1.2, 1.2, 2.2, 8);
+                self.plant.prism(at + Vec3::Y * 3.8, 1.25, 0.0, 0.7, 8);
+            }
+            3 if h > 30.0 => {
+                self.frame.prism(top, 0.12, 0.05, 9.0, 4);
+            }
+            _ => {}
+        }
+    }
+
+    /// A house with a pitched roof, its ridge along x.
+    fn house(&mut self, rng: &mut SimRng, base: Vec3, (w, d): (f32, f32), colour: usize) {
+        let (w, d) = if d > w { (d, w) } else { (w, d) };
+        let h = 3.2 + rng.below(2) as f32 * FLOOR;
+        self.houses[colour].cuboid(base, Vec3::new(w, h, d), 0.0);
+        let rise = d * 0.32;
+        let overhang = 0.45;
+        // The gable ends in wall colour, the roof planes in tiles over them.
+        self.houses[colour].hull(base, &[(-d / 2.0, h, w / 2.0), (d / 2.0, h, w / 2.0), (0.0, h + rise, w / 2.0)]);
+        let e = 0.04;
+        self.roof_tiles.hull(
+            base,
+            &[
+                (-d / 2.0 - overhang, h - 0.15, w / 2.0 + overhang),
+                (-d / 2.0 - overhang, h - 0.15 + 0.2, w / 2.0 + overhang),
+                (0.0, h + rise + 0.2 + e, w / 2.0 + overhang),
+                (0.0, h + rise + e, w / 2.0 + overhang),
+            ],
+        );
+        self.roof_tiles.hull(
+            base,
+            &[
+                (d / 2.0 + overhang, h - 0.15, w / 2.0 + overhang),
+                (d / 2.0 + overhang, h - 0.15 + 0.2, w / 2.0 + overhang),
+                (0.0, h + rise + 0.2 + e, w / 2.0 + overhang),
+                (0.0, h + rise + e, w / 2.0 + overhang),
+            ],
+        );
+        self.frame.cuboid(base + Vec3::new(w * 0.25, h, -d * 0.15), Vec3::new(0.7, rise + 0.9, 0.7), 0.0);
+        self.glaze(base, (w, d), (0.4, h + 0.5), Facade::Punched);
+        // A front door on the -z side.
+        self.frame.panel(base - Vec3::Z * (d / 2.0 + 0.04) + Vec3::new(-w * 0.2, 1.05, 0.0), Vec3::NEG_Z, 1.0, 2.1);
+    }
+
+    fn tree(&mut self, rng: &mut SimRng, base: Vec3) {
+        let scale = 0.8 + rng.next_f64() as f32 * 0.5;
+        if rng.below(2) == 0 {
+            self.trunks.prism(base, 0.22, 0.17, 2.0 * scale, 5);
+            self.conifers.prism(base + Vec3::Y * 1.5 * scale, 1.9 * scale, 0.0, 3.6 * scale, 7);
+            self.conifers.prism(base + Vec3::Y * 3.4 * scale, 1.4 * scale, 0.0, 3.0 * scale, 7);
+        } else {
+            self.trunks.prism(base, 0.25, 0.18, 2.6 * scale, 5);
+            let c = base + Vec3::Y * 2.0 * scale;
+            let r = (1.6 + rng.next_f64() as f32 * 0.6) * scale;
+            self.broadleaves.prism(c, r * 0.55, r, r * 0.55, 7);
+            self.broadleaves.prism(c + Vec3::Y * r * 0.55, r, r * 0.85, r * 0.6, 7);
+            self.broadleaves.prism(c + Vec3::Y * r * 1.15, r * 0.85, 0.0, r * 0.75, 7);
+        }
+    }
+}
+
 fn spawn_city(
     mut commands: Commands,
     net: Res<NetRes>,
@@ -508,10 +734,13 @@ fn spawn_city(
         (0.66, 0.55, 0.48),
         (0.82, 0.82, 0.80),
     ];
-    let mut buildings: Vec<MeshParts> = palette.iter().map(|_| MeshParts::default()).collect();
-    let mut roofs = MeshParts::default();
-    let mut trunks = MeshParts::default();
-    let mut crowns = MeshParts::default();
+    let house_palette =
+        [(0.86, 0.80, 0.64), (0.62, 0.34, 0.27), (0.90, 0.90, 0.87), (0.66, 0.74, 0.78), (0.80, 0.66, 0.52)];
+    let mut city = CityParts {
+        walls: palette.iter().map(|_| MeshParts::default()).collect(),
+        houses: house_palette.iter().map(|_| MeshParts::default()).collect(),
+        ..default()
+    };
 
     let (gx0, gy0, gx1, gy1) = net.grid;
     let (cx, cy) = ((gx0 + gx1) / 2.0, (gy0 + gy1) / 2.0);
@@ -532,13 +761,15 @@ fn spawn_city(
             let downtown = ((jx - cx) / (gx1 - gx0)).abs() < 0.3 && ((jy - cy) / (gy1 - gy0)).abs() < 0.35;
             let roll = rng.next_f64();
             if clear > 1.0 && inside && roll < if downtown { 0.9 } else { 0.7 } {
-                let h = if downtown { 16.0 + rng.next_f64() * 34.0 } else { 6.0 + rng.next_f64() * 14.0 };
-                let k = rng.below(palette.len() as u64) as usize;
                 let base = world(jx, jy, 0.0);
-                buildings[k].cuboid(base, Vec3::new(w as f32, h as f32, d as f32), 0.0);
-                if downtown && rng.below(2) == 0 {
-                    // A plant room on the roof.
-                    roofs.cuboid(base + Vec3::Y * h as f32, Vec3::new(w as f32 * 0.4, 2.5, d as f32 * 0.4), 0.0);
+                let edge = !downtown && rng.below(5) < 2;
+                if edge {
+                    let k = rng.below(house_palette.len() as u64) as usize;
+                    city.house(&mut rng, base, (w as f32 * 0.8, d as f32 * 0.8), k);
+                } else {
+                    let h = if downtown { 16.0 + rng.next_f64() * 34.0 } else { 7.0 + rng.next_f64() * 13.0 };
+                    let k = rng.below(palette.len() as u64) as usize;
+                    city.building(&mut rng, base, (w as f32, d as f32, h as f32), k, downtown);
                 }
             } else if index.clearance(jx, jy) > 2.5 && roll < 0.75 {
                 for _ in 0..1 + rng.below(3) {
@@ -547,10 +778,7 @@ fn spawn_city(
                     if index.clearance(tx, ty) < 2.0 || ty < y_min {
                         continue;
                     }
-                    let scale = 0.8 + rng.next_f64() as f32 * 0.5;
-                    let base = world(tx, ty, 0.0);
-                    trunks.prism(base, 0.25, 0.2, 2.0 * scale, 5);
-                    crowns.prism(base + Vec3::Y * 1.7 * scale, 1.8 * scale, 0.0, 4.5 * scale, 6);
+                    city.tree(&mut rng, world(tx, ty, 0.0));
                 }
             }
             x += cell;
@@ -580,18 +808,35 @@ fn spawn_city(
         }
     }
 
-    for (parts, &(r, g, b)) in buildings.into_iter().zip(&palette) {
+    for (parts, &(r, g, b)) in city.walls.into_iter().zip(&palette).chain(city.houses.into_iter().zip(&house_palette)) {
         let m = flat(&mut materials, Color::srgb(r, g, b));
         spawn_parts(&mut commands, &mut meshes, m, parts, true);
     }
-    let m = flat(&mut materials, Color::srgb(0.40, 0.41, 0.43));
-    spawn_parts(&mut commands, &mut meshes, m, roofs, true);
-    let m = flat(&mut materials, Color::srgb(0.36, 0.25, 0.16));
-    spawn_parts(&mut commands, &mut meshes, m, trunks, true);
-    let m = flat(&mut materials, Color::srgb(0.20, 0.42, 0.20));
-    spawn_parts(&mut commands, &mut meshes, m, crowns, true);
-    let m = flat(&mut materials, Color::srgb(0.35, 0.36, 0.38));
-    spawn_parts(&mut commands, &mut meshes, m, poles, true);
+    let glass = |materials: &mut Assets<StandardMaterial>, (r, g, b): (f32, f32, f32)| {
+        materials.add(StandardMaterial {
+            base_color: Color::srgb(r, g, b),
+            perceptual_roughness: 0.15,
+            metallic: 0.4,
+            reflectance: 0.6,
+            ..default()
+        })
+    };
+    let m = glass(&mut materials, (0.14, 0.19, 0.25));
+    spawn_parts(&mut commands, &mut meshes, m, city.windows, false);
+    let m = glass(&mut materials, (0.25, 0.36, 0.44));
+    spawn_parts(&mut commands, &mut meshes, m, city.curtain, true);
+    for (parts, (r, g, b)) in [
+        (city.frame, (0.32, 0.33, 0.35)),
+        (city.plant, (0.50, 0.51, 0.52)),
+        (city.roof_tiles, (0.45, 0.22, 0.17)),
+        (city.trunks, (0.36, 0.25, 0.16)),
+        (city.conifers, (0.16, 0.36, 0.20)),
+        (city.broadleaves, (0.32, 0.52, 0.22)),
+        (poles, (0.35, 0.36, 0.38)),
+    ] {
+        let m = flat(&mut materials, Color::srgb(r, g, b));
+        spawn_parts(&mut commands, &mut meshes, m, parts, true);
+    }
 }
 
 #[cfg(test)]
@@ -640,6 +885,27 @@ mod tests {
             let n = (b - a).cross(c - a);
             let centre = (a + b + c) / 3.0 - Vec3::Y * 1.0;
             assert!(n.dot(centre) > 0.0, "inward face at {centre}");
+        }
+    }
+
+    #[test]
+    fn hull_and_panel_faces_point_outward() {
+        let mut parts = MeshParts::default();
+        // A car-like profile whose sides lean in towards the top.
+        let at = Vec3::new(1.0, 0.0, 2.0);
+        parts.hull(at, &[(-2.0, 0.3, 0.9), (2.0, 0.3, 0.9), (1.5, 1.4, 0.7), (-0.5, 1.4, 0.7)]);
+        let centre = at + Vec3::new(0.0, 0.85, 0.0);
+        for tri in parts.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(parts.positions[tri[k] as usize]));
+            let n = (b - a).cross(c - a);
+            assert!(n.dot((a + b + c) / 3.0 - centre) > 0.0, "inward face near {a}");
+            assert!(Vec3::from(parts.normals[tri[0] as usize]).dot(n) > 0.0, "normal disagrees with winding");
+        }
+        let mut panel = MeshParts::default();
+        panel.panel(Vec3::ZERO, Vec3::NEG_X, 2.0, 1.0);
+        for tri in panel.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(panel.positions[tri[k] as usize]));
+            assert!((b - a).cross(c - a).dot(Vec3::NEG_X) > 0.0);
         }
     }
 }
