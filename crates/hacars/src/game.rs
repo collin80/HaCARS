@@ -45,7 +45,10 @@ impl Plugin for GamePlugin {
             notice: None,
         })
         .insert_resource(DriverSeat::default())
-        .add_systems(Update, (start_pending, (driver_keys, push_driver_input).chain()).in_set(FrameSet::Apply));
+        .add_systems(
+            Update,
+            (start_pending, tick_goals, (driver_keys, push_driver_input).chain()).in_set(FrameSet::Apply),
+        );
     }
 }
 
@@ -67,6 +70,8 @@ pub struct ActiveMission {
     pub feedback: Vec<Option<String>>,
     /// Hints revealed per objective.
     pub hints: Vec<usize>,
+    /// Seconds a `Cause` objective's goal has been held so far.
+    pub held: Vec<f32>,
     pub finished: bool,
     pub show_debrief: bool,
 }
@@ -151,7 +156,8 @@ impl Game {
                 Some(sem) => grade::grade_reading(&self.layout, sem, latest_frame, *tolerance, answer),
                 None => Verdict::Wrong("This objective is broken.".into()),
             },
-            Check::FlipBits(_) => return, // checked live by the lesson widget
+            Check::FlipBits(_) => return,  // checked live by the lesson widget
+            Check::Cause { .. } => return, // checked live by tick_goals
         };
         let correct = verdict == Verdict::Correct;
         if correct && matches!(mission.objectives[i].check, Check::FindSignal(_)) {
@@ -179,6 +185,37 @@ impl Game {
         }
     }
 
+    /// Advances every `Cause` objective: grows its held timer while the car
+    /// meets the goal, resets it otherwise, and marks it done once held long
+    /// enough. Returns the fraction held (0..=1) per objective, for the UI.
+    pub fn tick_goals(&mut self, out: &vehicle_sim::VehicleOutputs, dt: f32) {
+        let Some(mission) = self.mission().cloned() else { return };
+        let Some(active) = self.active.as_mut() else { return };
+        let mut newly_done = Vec::new();
+        for (i, objective) in mission.objectives.iter().enumerate() {
+            let Check::Cause { goal, hold } = &objective.check else { continue };
+            if active.done[i] {
+                continue;
+            }
+            // Decay rather than hard-reset: injected frames compete with the
+            // real ECU's, so the effect flickers. The player has to *dominate*
+            // the bus (meet the goal more than half the time), not hold a
+            // perfect signal.
+            let hold = *hold as f32;
+            if goal.met(out) {
+                active.held[i] = (active.held[i] + dt).min(hold);
+                if active.held[i] >= hold {
+                    newly_done.push(i);
+                }
+            } else {
+                active.held[i] = (active.held[i] - dt).max(0.0);
+            }
+        }
+        for i in newly_done {
+            self.record(i, Verdict::Correct);
+        }
+    }
+
     /// Adds a signal to the player's database, replacing one with the same name.
     pub fn remember_signal(&mut self, signal: &PlayerSignal) {
         let signals = &mut self.progress.signals;
@@ -196,6 +233,14 @@ impl Game {
         let next = ids.iter().position(|&id| id == current).and_then(|i| ids.get(i + 1))?;
         self.progress.is_unlocked(&self.campaign, next).then(|| next.to_string())
     }
+}
+
+/// Advances live "make the car do X" objectives from the car's outputs.
+fn tick_goals(mut game: ResMut<Game>, latest: Res<Latest>, time: Res<Time>) {
+    if latest.control.paused {
+        return;
+    }
+    game.tick_goals(&latest.car.outputs, time.delta_secs());
 }
 
 /// The player's controls, for missions where they sit in the parked car.
@@ -295,6 +340,7 @@ fn start_pending(
                 answers: vec![String::new(); n],
                 feedback: vec![None; n],
                 hints: vec![0; n],
+                held: vec![0.0; n],
                 finished: false,
                 show_debrief: false,
             };

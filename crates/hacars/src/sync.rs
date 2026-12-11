@@ -9,6 +9,7 @@ use crate::sim::car::CarSnapshot;
 use crate::sim::runner::{BridgeStatus, SimControl, SimHandle};
 use crate::sim::track::Track;
 use crate::sim::traffic::{CanLog, Diff, HISTORY, IdTable};
+use crate::sim::transmit::TxJobView;
 
 /// Frames kept in the raw log.
 pub const LOG_CAPACITY: usize = 50_000;
@@ -32,6 +33,8 @@ pub struct Latest {
     pub frame_rate: f64,
     /// What really happened, sampled once per rendered frame, for plot overlays.
     pub trace: VecDeque<TraceSample>,
+    /// The periodic transmit jobs currently running.
+    pub tx_jobs: Vec<TxJobView>,
 }
 
 /// The car's true state at one moment (things the player can observe from
@@ -79,6 +82,7 @@ impl Plugin for SyncPlugin {
             bus_load: 0.0,
             frame_rate: 0.0,
             trace: VecDeque::new(),
+            tx_jobs: Vec::new(),
         })
         .insert_resource(Capture::default())
         .configure_sets(Update, (FrameSet::Pull, FrameSet::Apply).chain())
@@ -87,9 +91,17 @@ impl Plugin for SyncPlugin {
 }
 
 fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>) {
-    let (car, control, bridge, events, dropped) = {
+    let (car, control, bridge, events, dropped, tx_jobs) = {
         let mut g = sim.0.lock();
-        (g.car.snapshot(), g.control.clone(), g.bridge.clone(), std::mem::take(&mut g.events), g.events_dropped)
+        let tx_jobs = g.tx.views();
+        (
+            g.car.snapshot(),
+            g.control.clone(),
+            g.bridge.clone(),
+            std::mem::take(&mut g.events),
+            g.events_dropped,
+            tx_jobs,
+        )
     };
 
     let dt = (car.now - latest.car.now).as_secs_f64();
@@ -127,4 +139,5 @@ fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>)
     latest.control = control;
     latest.bridge = bridge;
     latest.events_dropped = dropped;
+    latest.tx_jobs = tx_jobs;
 }

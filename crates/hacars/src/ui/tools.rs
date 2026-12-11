@@ -5,16 +5,20 @@
 //! view and plot show, and clicking around in them edits it.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use bevy_egui::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
-use can_core::{CanId, SignalDef, SimTime};
+use can_core::log::parse_frame;
+use can_core::{CanFrame, CanId, ChecksumAlgorithm, ChecksumGuess, ChecksumSpec, CounterGuess, SignalDef, SimTime};
+use vehicle_sim::RejectReason;
 
 use super::tap::lerp;
-use super::{BAD, DIM, GOOD, HOT, MINE, NORMAL, PlotRef, Tab, UiState, WARN};
+use super::{ATTACKER, BAD, DIM, GOOD, HOT, MINE, NORMAL, PlotRef, Tab, UiState, WARN};
 use crate::game::Game;
 use crate::mission::data::{Check, Tool};
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::sim::traffic::{DiffHit, DiffPhase};
+use crate::sim::transmit::{AutoCounter, Transmitter, TxJob};
 use crate::sync::{Capture, Latest};
 
 /// A row of buttons for the IDs seen so far; picks the editor's ID.
@@ -560,6 +564,460 @@ fn draw_series(
     }
     p.line(points, Stroke::new(width, color));
     Some((lo, hi))
+}
+
+// ---------------------------------------------------------------------------
+// Transmit
+
+/// The Transmit tool's working frame and injection options.
+#[derive(Clone)]
+pub(super) struct TxDraft {
+    /// The frame in cansend notation, e.g. `25F#0000010000000000`.
+    pub raw: String,
+    pub period_ms: f64,
+    pub counter_on: bool,
+    pub counter_start_bit: u16,
+    pub counter_len: u8,
+    pub counter_step: u64,
+    /// Seed the counter from the value last seen on the bus, so the first frame
+    /// looks fresh to the receiver.
+    pub seed_counter: bool,
+    pub checksum_on: bool,
+    pub checksum_algo: ChecksumAlgorithm,
+    pub checksum_byte: usize,
+    pub checksum_data_id_on: bool,
+    pub checksum_data_id: u8,
+    /// Index into the player's saved signals, for the frame builder.
+    pub build_signal: usize,
+    pub build_value: f64,
+}
+
+impl Default for TxDraft {
+    fn default() -> Self {
+        Self {
+            raw: "25F#0000010000000000".into(),
+            period_ms: 10.0,
+            counter_on: false,
+            counter_start_bit: 48,
+            counter_len: 4,
+            counter_step: 1,
+            seed_counter: true,
+            checksum_on: false,
+            checksum_algo: ChecksumAlgorithm::Xor8,
+            checksum_byte: 7,
+            checksum_data_id_on: false,
+            checksum_data_id: 0,
+            build_signal: 0,
+            build_value: 0.0,
+        }
+    }
+}
+
+/// An edit the Transmit tool asks the sim thread to make.
+pub(super) enum TxCommand {
+    SendOnce(CanFrame),
+    Start(TxJob),
+    Stop(usize),
+    StopAll,
+    Replay(Vec<(Duration, CanFrame)>),
+}
+
+/// Applies a transmit command to the sim's transmitter, under its lock.
+pub(super) fn apply_tx(tx: &mut Transmitter, now: SimTime, cmd: TxCommand) {
+    match cmd {
+        TxCommand::SendOnce(frame) => tx.once.push(frame),
+        TxCommand::Start(job) => tx.start(job, now),
+        TxCommand::Stop(i) => {
+            if i < tx.jobs.len() {
+                tx.jobs.remove(i);
+            }
+        }
+        TxCommand::StopAll => {
+            tx.jobs.clear();
+            tx.replay = None;
+            tx.once.clear();
+        }
+        TxCommand::Replay(frames) => tx.replay(frames, now),
+    }
+}
+
+const CS_PRESETS: &[(&str, ChecksumAlgorithm)] = &[
+    ("XOR-8", ChecksumAlgorithm::Xor8),
+    ("SUM-8", ChecksumAlgorithm::Sum8),
+    ("CRC-8/SAE-J1850", ChecksumAlgorithm::CRC8_SAE_J1850),
+    ("CRC-8/SMBUS", ChecksumAlgorithm::CRC8_SMBUS),
+];
+
+fn algo_name(a: ChecksumAlgorithm) -> String {
+    if let Some((name, _)) = CS_PRESETS.iter().find(|(_, p)| *p == a) {
+        return (*name).to_string();
+    }
+    match a {
+        ChecksumAlgorithm::Crc8 { poly, init, xor_out } => {
+            format!("CRC-8 (poly {poly:02X}, init {init:02X}, xor {xor_out:02X})")
+        }
+        _ => "checksum".to_string(),
+    }
+}
+
+/// The counter field as a signal definition, if the draft has a valid one.
+fn draft_counter_def(d: &TxDraft) -> SignalDef {
+    SignalDef::little_endian("counter", d.counter_start_bit, d.counter_len.clamp(1, 32))
+}
+
+fn draft_checksum(d: &TxDraft) -> ChecksumSpec {
+    ChecksumSpec {
+        algorithm: d.checksum_algo,
+        byte_index: d.checksum_byte,
+        data_id: d.checksum_data_id_on.then_some(d.checksum_data_id),
+    }
+}
+
+/// Builds the base frame and integrity options from the draft, or an error to
+/// show the player.
+fn build_from_draft(
+    d: &TxDraft,
+    capture: &Capture,
+) -> Result<(CanFrame, Option<AutoCounter>, Option<ChecksumSpec>), String> {
+    let frame = parse_frame(&d.raw).map_err(|e| e.to_string())?;
+    let counter = if d.counter_on {
+        let def = draft_counter_def(d);
+        if !def.fits(frame.len()) {
+            return Err("The counter field doesn't fit in this frame.".into());
+        }
+        let modulus = 1u64 << def.length.min(63);
+        let step = d.counter_step.max(1);
+        let value = if d.seed_counter {
+            capture
+                .ids
+                .get(frame.id())
+                .and_then(|s| def.extract_raw(s.last.data()))
+                .map_or(0, |seen| (seen + step) % modulus)
+        } else {
+            0
+        };
+        Some(AutoCounter { def, value, step })
+    } else {
+        None
+    };
+    let checksum = if d.checksum_on {
+        let spec = draft_checksum(d);
+        if d.checksum_byte >= frame.len() {
+            return Err("The checksum byte is outside this frame.".into());
+        }
+        Some(spec)
+    } else {
+        None
+    };
+    Ok((frame, counter, checksum))
+}
+
+/// Finalizes a one-shot frame: stamp the first counter value and the checksum.
+fn finalize_once(frame: CanFrame, counter: &Option<AutoCounter>, checksum: &Option<ChecksumSpec>) -> CanFrame {
+    let mut frame = frame;
+    let data = frame.data_mut();
+    if let Some(c) = counter {
+        let _ = c.def.insert_raw(data, c.value);
+    }
+    if let Some(cs) = checksum {
+        cs.apply(data);
+    }
+    frame
+}
+
+pub(super) fn transmit_view(
+    ui: &mut Ui,
+    latest: &Latest,
+    capture: &Capture,
+    state: &mut UiState,
+    game: &mut Game,
+    cmds: &mut Vec<TxCommand>,
+) {
+    ui.label(
+        "Send frames onto the bus. Receivers act on the latest valid frame, so a single send only \
+         flickers — send repeating, faster than the real ECU, to make it stick.",
+    );
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let d = &mut state.tx;
+
+        ui.horizontal(|ui| {
+            ui.label("Frame");
+            ui.add(egui::TextEdit::singleline(&mut d.raw).desired_width(220.0).font(egui::TextStyle::Monospace))
+                .on_hover_text("cansend notation: ID#DATA in hex, e.g. 25F#0000010000000000");
+        });
+        match parse_frame(&d.raw) {
+            Ok(f) => ui.small(RichText::new(format!("{} · {} bytes", f.id(), f.len())).color(DIM)),
+            Err(e) => ui.colored_label(WARN, e.to_string()),
+        };
+
+        // --- Frame builder ---------------------------------------------------
+        let id = parse_frame(&d.raw).ok().map(|f| f.id());
+        egui::CollapsingHeader::new("Build it from a signal").default_open(false).show(ui, |ui| {
+            let matching: Vec<(usize, &PlayerSignal)> =
+                game.progress.signals.iter().enumerate().filter(|(_, s)| s.can_id() == id).collect();
+            if matching.is_empty() {
+                ui.weak("Save a signal for this ID in the Signals tab, then set its value here.");
+                return;
+            }
+            if !matching.iter().any(|(i, _)| *i == d.build_signal) {
+                d.build_signal = matching[0].0;
+            }
+            egui::ComboBox::from_id_salt("tx-build")
+                .selected_text(game.progress.signals.get(d.build_signal).map_or("", |s| s.name.as_str()))
+                .show_ui(ui, |ui| {
+                    for (i, s) in &matching {
+                        ui.selectable_value(&mut d.build_signal, *i, &s.name);
+                    }
+                });
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut d.build_value).speed(0.5));
+                if let Some(sig) = game.progress.signals.get(d.build_signal) {
+                    ui.weak(&sig.unit);
+                    if ui.button("Write into frame").clicked()
+                        && let (Ok(mut frame), Some(def)) = (parse_frame(&d.raw), sig.to_def())
+                        && def.encode(frame.data_mut(), d.build_value).is_ok()
+                    {
+                        d.raw = frame.to_string();
+                    }
+                }
+            });
+        });
+
+        // --- Integrity -------------------------------------------------------
+        egui::CollapsingHeader::new("Rolling counter & checksum").default_open(false).show(ui, |ui| {
+            ui.checkbox(&mut d.counter_on, "Auto counter")
+                .on_hover_text("Writes an incrementing value each send, so a counter check sees a fresh frame.");
+            if d.counter_on {
+                ui.horizontal(|ui| {
+                    ui.label("start bit");
+                    ui.add(egui::DragValue::new(&mut d.counter_start_bit).range(0..=63));
+                    ui.label("len");
+                    ui.add(egui::DragValue::new(&mut d.counter_len).range(1..=16));
+                    ui.label("step");
+                    ui.add(egui::DragValue::new(&mut d.counter_step).range(1..=15));
+                });
+                ui.checkbox(&mut d.seed_counter, "Continue the sequence seen on the bus");
+            }
+            ui.add_space(4.0);
+            ui.checkbox(&mut d.checksum_on, "Auto checksum")
+                .on_hover_text("Recomputes the checksum byte after everything else, so a checksum check passes.");
+            if d.checksum_on {
+                egui::ComboBox::from_id_salt("tx-cs").selected_text(algo_name(d.checksum_algo)).show_ui(ui, |ui| {
+                    for (name, algo) in CS_PRESETS {
+                        ui.selectable_value(&mut d.checksum_algo, *algo, *name);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("byte");
+                    ui.add(egui::DragValue::new(&mut d.checksum_byte).range(0..=63));
+                    ui.checkbox(&mut d.checksum_data_id_on, "data ID");
+                    if d.checksum_data_id_on {
+                        ui.add(egui::DragValue::new(&mut d.checksum_data_id).hexadecimal(2, false, true));
+                    }
+                });
+                ui.small("The Crack tab can work these out for you and fill them in.");
+            }
+        });
+
+        // --- Send controls ---------------------------------------------------
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("every");
+            ui.add(egui::DragValue::new(&mut d.period_ms).range(1.0..=2000.0).suffix(" ms"));
+        });
+        let built = build_from_draft(&state.tx, capture);
+        ui.horizontal_wrapped(|ui| {
+            match &built {
+                Ok((frame, counter, checksum)) => {
+                    if ui.button("Send once").clicked() {
+                        cmds.push(TxCommand::SendOnce(finalize_once(*frame, counter, checksum)));
+                    }
+                    if ui
+                        .button(RichText::new("Send repeating").strong())
+                        .on_hover_text("Inject this frame at the period above until you stop it")
+                        .clicked()
+                    {
+                        cmds.push(TxCommand::Start(TxJob {
+                            frame: *frame,
+                            period: Duration::from_secs_f64((state.tx.period_ms / 1000.0).max(0.001)),
+                            next_due: SimTime::ZERO,
+                            counter: counter.clone(),
+                            checksum: *checksum,
+                            sent: 0,
+                        }));
+                    }
+                }
+                Err(why) => {
+                    ui.colored_label(WARN, why);
+                }
+            }
+            if !latest.tx_jobs.is_empty() && ui.button("Stop all").clicked() {
+                cmds.push(TxCommand::StopAll);
+            }
+        });
+
+        // --- Replay ----------------------------------------------------------
+        if ui
+            .button("Replay the log")
+            .on_hover_text("Re-send every captured frame, keeping its original timing (like canplayer)")
+            .clicked()
+        {
+            let frames = replay_frames(capture);
+            if !frames.is_empty() {
+                cmds.push(TxCommand::Replay(frames));
+            }
+        }
+
+        // --- Running jobs ----------------------------------------------------
+        if !latest.tx_jobs.is_empty() {
+            ui.separator();
+            ui.strong("Sending now");
+            for (i, job) in latest.tx_jobs.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.colored_label(ATTACKER, RichText::new(job.id.to_string()).monospace());
+                    ui.label(format!("every {:.0} ms", job.period.as_secs_f64() * 1000.0));
+                    ui.weak(format!("{} sent", job.sent));
+                    if job.has_counter {
+                        ui.small("+counter");
+                    }
+                    if job.has_checksum {
+                        ui.small("+checksum");
+                    }
+                    if ui.small_button("Stop").clicked() {
+                        cmds.push(TxCommand::Stop(i));
+                    }
+                });
+            }
+        }
+
+        // --- Feedback --------------------------------------------------------
+        ui.separator();
+        let st = &latest.car.stats;
+        ui.label(format!("Injected {} · rejected {}", st.frames_injected, st.frames_rejected));
+        if let Some(r) = st.last_rejection {
+            let reason = match r.reason {
+                RejectReason::BadChecksum => "bad checksum",
+                RejectReason::StaleCounter => "stale counter",
+                RejectReason::WrongLength => "wrong length",
+            };
+            ui.colored_label(BAD, format!("Last rejected: {} — {reason}", r.id))
+                .on_hover_text("A receiver dropped your frame. Fix the counter or checksum and try again.");
+        }
+    });
+}
+
+/// Captured frames as `(offset from the first, frame)`, for replay.
+fn replay_frames(capture: &Capture) -> Vec<(Duration, CanFrame)> {
+    let mut iter = capture.log.iter();
+    let Some(first) = iter.next() else { return Vec::new() };
+    let start = first.timestamp;
+    std::iter::once(first).chain(iter).map(|e| (e.timestamp - start, e.frame)).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Checksum / counter solver ("Crack")
+
+#[derive(Default)]
+pub(super) struct SolveState {
+    id: Option<CanId>,
+    counters: Vec<CounterGuess>,
+    checksums: Vec<ChecksumGuess>,
+    ran: bool,
+}
+
+pub(super) fn solver_view(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
+    ui.label(
+        "Protected messages carry a rolling counter and a checksum. Capture a stretch of one ID, \
+         then let this work them out from the frames, the way a script would.",
+    );
+    id_picker(ui, capture, state);
+    let Some(id) = state.editor.can_id() else {
+        ui.weak("Pick an ID above.");
+        return;
+    };
+    let samples: Vec<Vec<u8>> = match capture.ids.get(id) {
+        Some(s) => s.history.iter().rev().take(128).rev().map(|(_, f)| f.data().to_vec()).collect(),
+        None => Vec::new(),
+    };
+
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(samples.len() >= 8, egui::Button::new("Analyse"))
+            .on_disabled_hover_text("Capture at least 8 frames of this ID first")
+            .clicked()
+        {
+            let refs: Vec<&[u8]> = samples.iter().map(Vec::as_slice).collect();
+            state.solve = SolveState {
+                id: Some(id),
+                counters: can_core::find_counters(&refs),
+                checksums: can_core::find_checksums(&refs),
+                ran: true,
+            };
+        }
+        ui.weak(format!("{} frames captured", samples.len()));
+    });
+
+    if state.solve.id != Some(id) || !state.solve.ran {
+        ui.add_space(6.0);
+        ui.weak("Results appear here after you analyse.");
+        return;
+    }
+
+    ui.separator();
+    ui.strong("Rolling counter");
+    if state.solve.counters.is_empty() {
+        ui.weak("No obvious counter. (A short capture may not show one.)");
+    } else {
+        let counters = state.solve.counters.clone();
+        for c in counters.iter().take(3) {
+            ui.horizontal(|ui| {
+                ui.monospace(format!(
+                    "byte {} {} · +{} · {:.0}% clean",
+                    c.start_bit / 8,
+                    if c.length == 4 {
+                        if c.start_bit % 8 == 0 { "low nibble" } else { "high nibble" }
+                    } else {
+                        "whole byte"
+                    },
+                    c.step,
+                    c.confidence * 100.0
+                ));
+                if ui.small_button("Use in Transmit").clicked() {
+                    let d = &mut state.tx;
+                    d.counter_on = true;
+                    d.counter_start_bit = c.start_bit;
+                    d.counter_len = c.length;
+                    d.counter_step = c.step.max(1);
+                    d.seed_counter = true;
+                    state.tab = Tab::Tx;
+                }
+            });
+        }
+    }
+
+    ui.add_space(4.0);
+    ui.strong("Checksum");
+    if state.solve.checksums.is_empty() {
+        ui.weak("No checksum found. Capture more frames, or it may be unprotected.");
+    } else {
+        let checksums = state.solve.checksums.clone();
+        for g in checksums.iter().take(4) {
+            ui.horizontal(|ui| {
+                let data_id = g.spec.data_id.map_or(String::new(), |d| format!(" · data ID {d:02X}"));
+                ui.monospace(format!("{} · byte {}{}", g.name, g.spec.byte_index, data_id));
+                if ui.small_button("Use in Transmit").clicked() {
+                    let d = &mut state.tx;
+                    d.checksum_on = true;
+                    d.checksum_algo = g.spec.algorithm;
+                    d.checksum_byte = g.spec.byte_index;
+                    d.checksum_data_id_on = g.spec.data_id.is_some();
+                    d.checksum_data_id = g.spec.data_id.unwrap_or(0);
+                    state.tab = Tab::Tx;
+                }
+            });
+        }
+        ui.small("Several algorithms can fit a short sample. Send a frame and watch for rejections to confirm.");
+    }
 }
 
 #[cfg(test)]

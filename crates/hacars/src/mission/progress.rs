@@ -167,7 +167,11 @@ mod tests {
         let p = Progress::default();
         let first = p.tools(&c, Some("a1-first-tap"));
         assert!(first.contains(&Tool::Diff) && !first.contains(&Tool::Plotter));
-        assert!(p.tools(&c, Some("a1-odometer")).len() == Tool::ALL.len(), "everything by the end of Act 1");
+        // Act 1 unlocks the six analysis tools; Act 2 adds Transmit and the solver.
+        let after_act1 = p.tools(&c, Some("a1-odometer"));
+        assert!(after_act1.contains(&Tool::Plotter) && after_act1.contains(&Tool::SignalEditor));
+        assert!(!after_act1.contains(&Tool::Transmit), "transmit waits for Act 2");
+        assert!(p.tools(&c, Some("a2-hazards-at-speed")).contains(&Tool::Transmit));
     }
 
     #[test]

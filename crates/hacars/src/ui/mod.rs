@@ -52,10 +52,12 @@ pub enum Tab {
     Bits,
     Signals,
     Plot,
+    Tx,
+    Solve,
 }
 
 impl Tab {
-    const ALL: [Tab; 6] = [Tab::Ids, Tab::Log, Tab::Diff, Tab::Bits, Tab::Signals, Tab::Plot];
+    const ALL: [Tab; 8] = [Tab::Ids, Tab::Log, Tab::Diff, Tab::Bits, Tab::Signals, Tab::Plot, Tab::Tx, Tab::Solve];
 
     pub fn tool(self) -> Tool {
         match self {
@@ -65,6 +67,8 @@ impl Tab {
             Self::Bits => Tool::BitView,
             Self::Signals => Tool::SignalEditor,
             Self::Plot => Tool::Plotter,
+            Self::Tx => Tool::Transmit,
+            Self::Solve => Tool::Solver,
         }
     }
 }
@@ -92,6 +96,10 @@ pub struct UiState {
     pub editor: PlayerSignal,
     plot_secs: f64,
     plot_ref: PlotRef,
+    /// The Transmit tool's working frame and options.
+    tx: tools::TxDraft,
+    /// The last result from the checksum/counter solver.
+    solve: tools::SolveState,
     lesson: lessons::LessonState,
     /// Share of the right panel's height given to the mission card.
     pub card_fraction: f32,
@@ -108,6 +116,8 @@ impl Default for UiState {
             editor: PlayerSignal::default(),
             plot_secs: 20.0,
             plot_ref: PlotRef::RadarSpeed,
+            tx: tools::TxDraft::default(),
+            solve: tools::SolveState::default(),
             lesson: lessons::LessonState::default(),
             card_fraction: 0.42,
         }
@@ -200,6 +210,7 @@ fn draw_ui(
     let bottom =
         egui::Panel::bottom("status").show(&mut root, |ui| status_bar(ui, &latest, fps)).response.rect.height();
     let mut clear = false;
+    let mut tx_commands = Vec::new();
     let right = egui::Panel::right("tap")
         .resizable(true)
         // Sized from the current window every frame, so it adapts when a tiling
@@ -222,7 +233,7 @@ fn draw_ui(
             if drag.dragged() {
                 state.card_fraction = (state.card_fraction + drag.drag_delta().y / height).clamp(0.08, 0.85);
             }
-            tap_panel(ui, &latest, &mut capture, state, game, &mut clear);
+            tap_panel(ui, &latest, &mut capture, state, game, &mut clear, &mut tx_commands);
         })
         .response
         .rect
@@ -233,10 +244,16 @@ fn draw_ui(
         *capture = Capture { diff, ..Capture::default() };
         state.frozen = None;
     }
-    if !commands.is_empty() {
+    if !commands.is_empty() || !tx_commands.is_empty() {
         let mut g = sim.0.lock();
         for c in commands {
             controls::apply(&mut g.control, c);
+        }
+        if !tx_commands.is_empty() {
+            let now = g.car.vehicle.now();
+            for c in tx_commands {
+                tools::apply_tx(&mut g.tx, now, c);
+            }
         }
     }
 
@@ -274,6 +291,7 @@ fn draw_ui(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tap_panel(
     ui: &mut Ui,
     latest: &Latest,
@@ -281,6 +299,7 @@ fn tap_panel(
     state: &mut UiState,
     game: &mut Game,
     clear: &mut bool,
+    tx_commands: &mut Vec<tools::TxCommand>,
 ) {
     let tools = game.tools();
     ui.horizontal(|ui| {
@@ -316,6 +335,8 @@ fn tap_panel(
         Tab::Bits => tools::bit_view(ui, latest.car.now, capture, state),
         Tab::Signals => tools::signal_view(ui, capture, state, game),
         Tab::Plot => tools::plot_view(ui, latest, capture, state),
+        Tab::Tx => tools::transmit_view(ui, latest, capture, state, game, tx_commands),
+        Tab::Solve => tools::solver_view(ui, capture, state),
     }
 }
 
@@ -362,6 +383,7 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, commands: &mut Vec<Tim
     });
 }
 
+/// The tapped car's instrument cluster and door locks, as the car's own ECUs
 fn status_bar(ui: &mut Ui, latest: &Latest, fps: f64) {
     ui.horizontal_wrapped(|ui| {
         bridge_label(ui, latest);
@@ -408,6 +430,7 @@ fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &G
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.label(RichText::new(format!("Radar gun: {:5.1} km/h", car.speed_kph)).monospace().size(18.0))
                 .on_hover_text("The car's true speed, measured from outside");
+            cluster_readout(ui, latest);
             ui.label(format!("On: {} · lap {}", car.segment, car.lap + 1));
             if let Some(m) = game.mission() {
                 ui.label(m.scenario.label());
@@ -418,5 +441,45 @@ fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &G
                 ui.colored_label(WARN, RichText::new("PAUSED").strong().size(16.0));
             }
         });
+    });
+}
+
+/// The tapped car's instrument cluster and door locks, as its own ECUs believe
+/// them. When a spoofed frame makes the cluster disagree with the radar gun, the
+/// mismatch is called out in red — that is the "gauge lies" payoff.
+fn cluster_readout(ui: &mut Ui, latest: &Latest) {
+    let o = &latest.car.outputs;
+    let gear = match o.cluster_gear {
+        Some(vehicle_sim::Gear::Park) => "P".to_string(),
+        Some(vehicle_sim::Gear::Reverse) => "R".to_string(),
+        Some(vehicle_sim::Gear::Neutral) => "N".to_string(),
+        Some(vehicle_sim::Gear::Drive(n)) => format!("D{n}"),
+        None => "–".to_string(),
+    };
+    // A lie if the cluster and the true (radar) speed disagree by a lot.
+    let lying = (o.cluster_speed_kph - latest.car.speed_kph).abs() > 8.0;
+    ui.separator();
+    ui.horizontal(|ui| {
+        let speed = RichText::new(format!("Cluster: {:5.0} km/h", o.cluster_speed_kph)).monospace().size(15.0);
+        ui.label(if lying { speed.color(BAD) } else { speed.color(NORMAL) })
+            .on_hover_text("What the dashboard shows, decoded from the bus");
+        if lying {
+            ui.colored_label(BAD, "LIE");
+        }
+    });
+    ui.label(
+        RichText::new(format!("{:5.0} rpm · {gear} · {:.1} km", o.cluster_rpm, o.cluster_odometer_km))
+            .monospace()
+            .color(DIM),
+    );
+    ui.horizontal(|ui| {
+        if o.doors_locked {
+            ui.colored_label(WARN, "🔒 locked");
+        } else {
+            ui.colored_label(DIM, "🔓 unlocked");
+        }
+        if o.headlights {
+            ui.colored_label(HOT, "lights");
+        }
     });
 }

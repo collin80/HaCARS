@@ -21,8 +21,14 @@ use crate::state::{Gear, TurnStalk, VehicleState};
 /// mission objectives check.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct VehicleOutputs {
+    /// The left indicator lamp as it is right now (blinks on and off).
     pub left_indicator: bool,
     pub right_indicator: bool,
+    /// Whether the left indicator is *commanded* to blink, regardless of which
+    /// half of the blink cycle it is in. Goals check this, so a steady request
+    /// counts even while the lamp is briefly dark.
+    pub left_blinking: bool,
+    pub right_blinking: bool,
     pub headlights: bool,
     pub doors_locked: bool,
     /// What the instrument cluster displays. These can differ from reality.
@@ -100,12 +106,21 @@ impl BodyControlModule {
         self.hazard || self.stalk != TurnStalk::Off
     }
 
+    /// Whether the left indicator is commanded on (ignoring the blink phase).
+    pub fn left_requested(&self) -> bool {
+        self.hazard || self.stalk == TurnStalk::Left
+    }
+
+    pub fn right_requested(&self) -> bool {
+        self.hazard || self.stalk == TurnStalk::Right
+    }
+
     pub fn left_lamp(&self) -> bool {
-        self.blink_on && (self.hazard || self.stalk == TurnStalk::Left)
+        self.blink_on && self.left_requested()
     }
 
     pub fn right_lamp(&self) -> bool {
-        self.blink_on && (self.hazard || self.stalk == TurnStalk::Right)
+        self.blink_on && self.right_requested()
     }
 }
 
@@ -175,6 +190,8 @@ impl Ecu for BodyControlModule {
     fn report(&self, out: &mut VehicleOutputs) {
         out.left_indicator = self.left_lamp();
         out.right_indicator = self.right_lamp();
+        out.left_blinking = self.left_requested();
+        out.right_blinking = self.right_requested();
         out.headlights = self.headlight_switch;
         out.doors_locked = self.doors_locked;
     }

@@ -100,4 +100,40 @@
         body: "Some values are sent rarely (once a second or less) or change slowly, like the odometer or fuel level. Diff and the ID view's colours won't catch them quickly. Speed time up, watch the low-rate IDs, and look for the least significant byte ticking over.",
         real_world: Some("candump vcan0,4F0:7FF"),
     ),
+    (
+        id: "transmit",
+        title: "Transmitting",
+        body: "Put your own frames on the bus. Send one, or send the same frame repeatedly at a fixed period. Because every receiver acts on the latest valid frame it saw for an ID, a single injected frame is usually overwritten by the real sender before it has any lasting effect.",
+        real_world: Some("cansend vcan0 25F#0000010000000000       # one frame\nwhile :; do cansend vcan0 25F#0000010000000000; sleep 0.01; done"),
+    ),
+    (
+        id: "injection",
+        title: "Injection & collision",
+        body: "When two senders use the same ID, receivers follow whichever frame arrived most recently. To override a real ECU you send the same ID faster than it does, so yours is almost always the freshest. The real frames still arrive, so the effect can flicker unless you clearly out-pace them. (Arbitration decides who wins the wire at one instant; this is about who was most recent over time.)",
+        real_world: Some("cangen vcan0 -I 25F -D 0000010000000000 -g 5    # a frame every 5 ms"),
+    ),
+    (
+        id: "replay",
+        title: "Replay",
+        body: "Record traffic to a log, then play it back onto the bus with its original timing. Useful for reproducing a sequence you captured during some action, without working out what each frame means first.",
+        real_world: Some("candump -l vcan0                 # record to a candump.log file\ncanplayer -I candump-....log     # replay it"),
+    ),
+    (
+        id: "frame-builder",
+        title: "Building a frame",
+        body: "The reverse of decoding: you give a signal a physical value and the tool writes the right bits into the payload, using the signal's start bit, length, byte order, scale and offset. Build a frame by setting the signals you care about and leaving the rest at zero (or at a captured template).",
+        real_world: Some("python3 -m cantools encode my_signals.dbc 'ABS_Status(VehicleSpeed=80)'"),
+    ),
+    (
+        id: "counters",
+        title: "Rolling counters",
+        body: "A small field (often 4 bits) that increases by one on every frame and wraps around. A receiver drops a frame whose counter hasn't moved forward, which defeats a naive replay or a single stuck injected frame. To spoof the message you must keep the counter advancing — easiest if you continue the sequence already on the bus.",
+        real_world: Some("SavvyCAN: watch a nibble count up in the bit view"),
+    ),
+    (
+        id: "checksums",
+        title: "Checksums",
+        body: "A byte computed from the others so corruption (or a clumsy injection) is caught. Common schemes: XOR of the covered bytes, their sum, or a CRC-8. Some add a hidden \"data ID\": a per-message constant fed into the checksum but never sent, so you have to recover it. The Crack tool tries a catalogue of algorithms and data IDs against your captured frames and reports the ones that fit every frame.",
+        real_world: Some("Recompute after editing a frame, e.g. cantools with a DBC that declares the checksum"),
+    ),
 ]

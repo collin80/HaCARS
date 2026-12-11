@@ -14,11 +14,23 @@ pub enum Tool {
     BitView,
     SignalEditor,
     Plotter,
+    /// Send frames onto the bus (once, periodically, or a replay).
+    Transmit,
+    /// Recover a message's rolling counter and checksum from observed frames.
+    Solver,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 6] =
-        [Tool::IdView, Tool::RawLog, Tool::Diff, Tool::BitView, Tool::SignalEditor, Tool::Plotter];
+    pub const ALL: [Tool; 8] = [
+        Tool::IdView,
+        Tool::RawLog,
+        Tool::Diff,
+        Tool::BitView,
+        Tool::SignalEditor,
+        Tool::Plotter,
+        Tool::Transmit,
+        Tool::Solver,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -28,6 +40,8 @@ impl Tool {
             Self::BitView => "Bits",
             Self::SignalEditor => "Signals",
             Self::Plotter => "Plot",
+            Self::Transmit => "Transmit",
+            Self::Solver => "Crack",
         }
     }
 }
@@ -47,6 +61,43 @@ pub enum Lesson {
     ScaleOffset,
 }
 
+/// Something observable the player makes the car do, by injecting frames. The
+/// game watches the car's outputs; no answer is typed.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Goal {
+    /// The left indicator is commanded to blink.
+    LeftIndicator,
+    RightIndicator,
+    /// Both indicators blink (hazards).
+    Hazards,
+    Headlights,
+    /// The body module has locked the doors.
+    DoorsLocked,
+    /// The doors are unlocked (after having been locked).
+    DoorsUnlocked,
+    /// The instrument cluster shows at least this speed (km/h) — a lie, when the
+    /// real car is slower.
+    ClusterSpeedAtLeast(f64),
+    /// The cluster shows at least this engine speed (rpm).
+    ClusterRpmAtLeast(f64),
+}
+
+impl Goal {
+    /// Whether the car currently meets the goal.
+    pub fn met(self, out: &vehicle_sim::VehicleOutputs) -> bool {
+        match self {
+            Self::LeftIndicator => out.left_blinking,
+            Self::RightIndicator => out.right_blinking,
+            Self::Hazards => out.left_blinking && out.right_blinking,
+            Self::Headlights => out.headlights,
+            Self::DoorsLocked => out.doors_locked,
+            Self::DoorsUnlocked => !out.doors_locked,
+            Self::ClusterSpeedAtLeast(v) => out.cluster_speed_kph >= v,
+            Self::ClusterRpmAtLeast(v) => out.cluster_rpm >= v,
+        }
+    }
+}
+
 /// How an objective is checked.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Check {
@@ -61,6 +112,8 @@ pub enum Check {
     Number { answer: f64, tolerance: f64 },
     /// Set the primer's bit switches to this byte.
     FlipBits(u8),
+    /// Make the car do something, and hold it for `hold` seconds.
+    Cause { goal: Goal, hold: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -119,8 +172,11 @@ pub struct Campaign {
     pub codex: Vec<CodexEntry>,
 }
 
-const ACT_FILES: [(&str, &str); 2] =
-    [("act0.ron", include_str!("../../missions/act0.ron")), ("act1.ron", include_str!("../../missions/act1.ron"))];
+const ACT_FILES: [(&str, &str); 3] = [
+    ("act0.ron", include_str!("../../missions/act0.ron")),
+    ("act1.ron", include_str!("../../missions/act1.ron")),
+    ("act2.ron", include_str!("../../missions/act2.ron")),
+];
 const CODEX_FILE: &str = include_str!("../../missions/codex.ron");
 
 impl Campaign {

@@ -1,0 +1,144 @@
+// Act 2: "Speak". Inject frames and watch the car react: blinkers, hazards,
+// a lying speedometer and tachometer. Protected messages carry a rolling
+// counter and a checksum you have to reproduce.
+(
+    number: 2,
+    title: "Speak",
+    blurb: "Talk back to the car: flash its lights, lie to its gauges, and beat the counters and checksums that guard its safety messages.",
+    missions: [
+        (
+            id: "a2-blink",
+            title: "Blink",
+            scenario: Parked,
+            tools: [Transmit],
+            codex: ["transmit", "injection", "replay"],
+            briefing: "Your tap can send now. The steering-column module broadcasts the turn-signal stalk in message 25F; the body controller flashes the indicators from whatever it last heard there.
+
+Open the Transmit tab. Its frame box already holds 25F#0000010000000000 — byte 2, bit 0 is the left-turn request. Press Send once and watch the left indicator: it barely twitches.
+
+That's because the real module keeps sending 25F every 20 ms with the stalk off, overwriting you almost at once. To make it stick, send repeating — faster than the real module does.",
+            objectives: [
+                (
+                    prompt: "Keep the left indicator blinking for three seconds.",
+                    check: Cause(goal: LeftIndicator, hold: 3.0),
+                    hints: [
+                        "Send once first to see the single-frame flicker. Then look at the period box.",
+                        "The real module sends 25F every 20 ms. You have to be the most recent frame most of the time, so send faster than that.",
+                        "Set the period to 10 ms (or less) and press Send repeating. The left indicator settles into a steady blink.",
+                    ],
+                ),
+            ],
+            debrief: "Receivers act on the latest valid frame they've seen for an ID. A single injected frame is overwritten by the real sender within one period, so it only flickers. Sending faster than the real module keeps your frame the freshest one, and the effect holds. This is message collision, and it's how a lot of real injection works.
+
+The amber mesh on the 3-D car is driven straight by the body module's output, so you're seeing the real consequence of your frame, not a UI trick.
+
+Stop a job from the \"Sending now\" list, or press Stop all. The Replay button re-sends a whole capture with its original timing, like canplayer.",
+        ),
+        (
+            id: "a2-hazards",
+            title: "All at once",
+            scenario: Parked,
+            codex: ["frame-builder"],
+            briefing: "Same message, a different bit. The hazard switch is bit 18 of 25F — byte 2, bit 2, the value 04. Set it and both indicators flash.
+
+You can type 25F#0000040000000000 by hand, or let the frame builder do the bit-twiddling: under \"Build it from a signal\", pick a 25F signal you've saved, type the value you want, and it writes the bits into the frame for you. That's exactly what tools like cantools do when they encode a value.",
+            objectives: [
+                (
+                    prompt: "Flash the hazards for three seconds.",
+                    check: Cause(goal: Hazards, hold: 3.0),
+                    hints: [
+                        "The hazard bit is bit 18 of 25F: byte 2, bit 2. In hex that byte is 04.",
+                        "Send 25F#0000040000000000 repeating, every 10 ms, just like the blink mission.",
+                        "Both indicators should blink together. If only one does, check you set bit 2 (04), not bit 0 (01) or bit 1 (02).",
+                    ],
+                ),
+            ],
+            debrief: "Hazards are both indicators at once, driven by a single bit in the body-control request. Encoding a value into the right bits is the everyday job of a frame builder: you say \"HazardSwitch = 1\" and it works out that byte 2 becomes 04.
+
+25F has no counter and no checksum, so it's an easy target. The next messages won't be.",
+        ),
+        (
+            id: "a2-counted",
+            title: "Gauge lies",
+            scenario: Parked,
+            tools: [Solver],
+            codex: ["counters", "checksums"],
+            briefing: "The car is parked, so the real speed is zero. Make its speedometer read fast anyway.
+
+Speed lives in 1A4 (you decoded it in Act 1). But 1A4 is a safety message: try injecting a raw speed frame and it's rejected. Two bytes you were told to ignore in Act 1 are the reason — a rolling counter and a checksum. A receiver drops any frame whose counter hasn't moved on, or whose checksum doesn't match.
+
+Capture a few seconds of 1A4, then use the new Crack tab to recover both from the traffic. Send the recovered counter and checksum along with your fake speed, faster than the real module, and the cluster believes you.",
+            objectives: [
+                (
+                    prompt: "Make the cluster show at least 60 km/h for three seconds.",
+                    check: Cause(goal: ClusterSpeedAtLeast(60.0), hold: 3.0),
+                    hints: [
+                        "First build the frame: set your VehicleSpeed signal to 80 in the Transmit builder, or type 1A4#1F40000000000000. Send once — watch it get rejected (the feedback names the reason).",
+                        "On the Crack tab, pick 1A4, capture at least a few seconds, and Analyse. It finds a 4-bit counter and a CRC-8 checksum (with a hidden data ID). Press \"Use in Transmit\" on each.",
+                        "Back in Transmit, with auto counter and auto checksum on, send repeating at 10 ms. The counter keeps moving and the checksum stays valid, so your frames are accepted — and they out-pace the real ones. The speedo pins high and the doors even lock.",
+                    ],
+                ),
+            ],
+            debrief: "1A4 is guarded by a 4-bit rolling counter (it must increase every frame, or the frame is stale) and a CRC-8 checksum with a hidden \"data ID\" — a constant fed into the CRC but never sent on the wire, so you can't read it, only recover it. The Crack tool tries XOR, sum and a catalogue of CRC-8 variants against your captured frames and reports the ones that fit.
+
+\"Continue the sequence seen on the bus\" seeds your counter from the last value on the wire, so your first frame already looks fresh. After that, out-pacing the real module leaves its frames looking stale, and the cluster follows yours.
+
+Spoofing the speed also tripped the body module's auto-lock. On a real car, a lie on one message ripples into everything that trusts it.",
+        ),
+        (
+            id: "a2-sealed",
+            title: "Signed & sealed",
+            scenario: Parked,
+            codex: [],
+            briefing: "Now make the tachometer lie. Engine RPM is in 0C4 (from Act 1), and like 1A4 it's protected — but a different message can use a different algorithm. Don't assume the checksum you cracked last time still fits.
+
+Crack 0C4 the same way, fake a high RPM, and keep the needle up.",
+            objectives: [
+                (
+                    prompt: "Make the cluster show at least 4000 rpm for three seconds.",
+                    check: Cause(goal: ClusterRpmAtLeast(4000.0), hold: 3.0),
+                    hints: [
+                        "Set your EngineRpm signal to 5000 in the builder, or type 0C4#204E000000000000 (5000 ÷ 0.25 = 20000 = 0x4E20, little-endian).",
+                        "Crack 0C4: its counter is in a different place, and its checksum is a plain XOR-8, not a CRC. Use both.",
+                        "Send repeating at 5 ms. 0C4 is a fast 10 ms message, so send quicker than usual to stay ahead of it.",
+                    ],
+                ),
+            ],
+            debrief: "0C4 uses an XOR-8 checksum — just every covered byte XORed together — and its own rolling counter in a different byte from 1A4's. The lesson is that each message carries its own scheme; recover each one separately rather than reusing the last.
+
+A real cluster integrates distance from the speed it's told, and a real tachometer is just as easy to fool. None of it reflects what the engine is actually doing.",
+        ),
+        (
+            id: "a2-hazards-at-speed",
+            title: "Hazards at speed",
+            scenario: Driving,
+            codex: [],
+            briefing: "Everything together, on a moving car. The autopilot is driving its usual lap. Flash the hazards while you pin the speedometer at a wild value — two injections running at once, one on an open message and one on a guarded one.
+
+You'll want both jobs sending at the same time. Set each up and leave it running.",
+            objectives: [
+                (
+                    prompt: "Flash the hazards for four seconds.",
+                    check: Cause(goal: Hazards, hold: 4.0),
+                    hints: [
+                        "This is the hazard frame from earlier: 25F#0000040000000000, sent repeating.",
+                        "The car is driving, but 25F is still unprotected, so no counter or checksum is needed.",
+                        "Start this job and leave it running while you set up the speed spoof.",
+                    ],
+                ),
+                (
+                    prompt: "Make the cluster show at least 200 km/h for four seconds.",
+                    check: Cause(goal: ClusterSpeedAtLeast(200.0), hold: 4.0),
+                    hints: [
+                        "Crack 1A4 again (a moving car's counter moves faster, so capture a couple of seconds).",
+                        "Build a 200 km/h frame: VehicleSpeed = 200, or 1A4#4E20000000000000. Turn on auto counter and auto checksum.",
+                        "The real ABS module is busy on a moving car, so send fast — 5 ms — and seed the counter from the bus.",
+                    ],
+                ),
+            ],
+            debrief: "You injected on two messages at once: an open one and a guarded one, each with its own job sending at its own rate. That's the whole of Act 2 in one go — injection, out-pacing the real sender, and reproducing a counter and checksum to get past a receiver's checks.
+
+From here, the car's own network starts fighting back: gateways that only forward some messages, diagnostic sessions, security access and intrusion detection. That's Act 3.",
+        ),
+    ],
+)

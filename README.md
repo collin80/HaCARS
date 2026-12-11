@@ -3,11 +3,11 @@
 An educational 3D game (Rust + Bevy) about reverse engineering and manipulating automotive CAN bus traffic.
 See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 
-## Status: M2 ("Listen": primer, Act 1, analysis tools) done
+## Status: M3 ("Speak": transmit, frame builder, counter/checksum solver, Act 2) done
 
 | Crate | What it is |
 |---|---|
-| `crates/can_core` | CAN / CAN FD frames, DBC-style signals, checksums & counters, timed bus with arbitration, DBC read/write, candump/cansend formats. No dependencies, no Bevy. |
+| `crates/can_core` | CAN / CAN FD frames, DBC-style signals, checksums & counters, a solver that recovers a message's counter and checksum from observed frames, timed bus with arbitration, DBC read/write, candump/cansend formats. No dependencies, no Bevy. |
 | `crates/vehicle_sim` | Simulated cars: driving model, ECUs that send *and react to* frames, the reference make (Kestrel Motors Sparrow), scripted demo driver. |
 | `crates/can_bridge` | Connects a simulated bus to a SocketCAN interface (Linux) in both directions, with echo suppression. |
 | `crates/hacars_cli` | `hacars-cli`: headless simulator. Prints traffic like `candump`, or bridges it to `vcan`. |
@@ -37,7 +37,7 @@ In parked missions you're in the driver's seat:
 | H | Headlights |
 | Q / E, Z | Left / right indicator, hazards |
 
-**Missions** (top bar) holds the campaign: Act 0, a five-lesson primer (the CAN bus, hex and binary, frames, byte order, scale/offset/sign), then Act 1, "Listen": find the brake, headlights, speed, RPM, steering angle, gear and odometer in live traffic. Every objective has three hints, and every mission ends with a debrief that shows the real signal definition. The **Codex** collects what you've learned, each entry with its real-world command.
+**Missions** (top bar) holds the campaign: Act 0, a five-lesson primer (the CAN bus, hex and binary, frames, byte order, scale/offset/sign); Act 1, "Listen": find the brake, headlights, speed, RPM, steering angle, gear and odometer in live traffic; and Act 2, "Speak": inject frames and watch the car react — flash the indicators and hazards, then beat the rolling counter and checksum that guard the safety messages to make the speedometer and tachometer lie. Every objective has three hints, and every mission ends with a debrief that shows the real signal definition. The **Codex** collects what you've learned, each entry with its real-world command. The HUD shows the instrument cluster next to the radar gun, so a spoofed gauge reads red against the truth.
 
 The **tap panel**'s tools unlock as you go:
 
@@ -49,6 +49,8 @@ The **tap panel**'s tools unlock as you go:
 | Bits | SavvyCAN bit view | One ID as a bit grid; flips glow; click and shift-click to place your signal |
 | Signals | a DBC editor | Define a signal (bits, byte order, sign, scale, offset); live decoded value; submit it as an answer; your own database, exportable as DBC |
 | Plot | SavvyCAN graphing | Your signal over time next to a known quantity (radar speed, your steering, pedals) |
+| Transmit | `cansend` / `cangen` / `canplayer` | Send a frame once or repeating; a frame builder that encodes a signal value into the bits; auto counter and auto checksum to get past a receiver's checks; replay a capture |
+| Crack | manual RE / scripts | Recover a message's rolling counter and checksum (including a hidden data ID) from captured frames, and drop them straight into Transmit |
 
 Progress and your signals are saved in `~/.local/share/hacars/` (`$HACARS_DATA_DIR` overrides it).
 With vcan0 up, `candump vcan0` shows exactly what the game shows, and `cansend vcan0 25F#0000090000000000` (sent repeatedly) makes the car indicate left.

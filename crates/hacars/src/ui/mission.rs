@@ -4,7 +4,7 @@ use bevy_egui::egui::{self, RichText, Ui};
 
 use super::{BAD, DIM, GOOD, Tab, UiState, WARN, lessons};
 use crate::game::{Game, Start};
-use crate::mission::data::{Check, semantic};
+use crate::mission::data::{Check, Goal, semantic};
 use crate::mission::grade::{Verdict, describe};
 use crate::sync::{Capture, Latest};
 
@@ -94,6 +94,21 @@ pub(super) fn mission_card(
                         }
                         ui.weak("Use the switches above.");
                     }
+                    Check::Cause { goal, hold } => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Make it happen with the Transmit tool.");
+                            if ui.small_button("Open Transmit").clicked() {
+                                actions.push(Action::OpenTab(Tab::Tx));
+                            }
+                        });
+                        let frac = (active.held[i] / *hold as f32).clamp(0.0, 1.0);
+                        ui.add(egui::ProgressBar::new(frac).desired_height(14.0).text(format!(
+                            "{}: hold {:.1}/{:.0}s",
+                            goal_label(*goal),
+                            active.held[i].min(*hold as f32),
+                            hold
+                        )));
+                    }
                 }
                 if let Some(fb) = &active.feedback[i] {
                     ui.colored_label(BAD, fb);
@@ -141,6 +156,20 @@ pub(super) fn mission_card(
             }
             Action::Start(s) => game.pending = Some(s),
         }
+    }
+}
+
+/// A short description of what the player is trying to make the car do.
+fn goal_label(goal: Goal) -> &'static str {
+    match goal {
+        Goal::LeftIndicator => "left indicator blinking",
+        Goal::RightIndicator => "right indicator blinking",
+        Goal::Hazards => "hazards flashing",
+        Goal::Headlights => "headlights on",
+        Goal::DoorsLocked => "doors locked",
+        Goal::DoorsUnlocked => "doors unlocked",
+        Goal::ClusterSpeedAtLeast(_) => "fake speed on the cluster",
+        Goal::ClusterRpmAtLeast(_) => "fake rpm on the cluster",
     }
 }
 

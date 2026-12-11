@@ -17,6 +17,7 @@ use can_bridge::{BridgeStats, SocketCanBridge};
 use can_core::{BusEvent, NodeId};
 
 use super::car::CarSim;
+use super::transmit::Transmitter;
 
 pub const STEP: Duration = Duration::from_millis(1);
 /// Most sim steps per loop iteration, so a long stall can't freeze the thread.
@@ -72,6 +73,8 @@ pub enum BridgeStatus {
 pub struct SimShared {
     pub car: CarSim,
     pub control: SimControl,
+    /// What the player is transmitting onto the car's bus.
+    pub tx: Transmitter,
     /// Bus events not yet taken by the UI.
     pub events: Vec<BusEvent>,
     pub events_dropped: u64,
@@ -97,6 +100,7 @@ impl SimHandle {
         let shared = Arc::new(Mutex::new(SimShared {
             car,
             control: SimControl::default(),
+            tx: Transmitter::default(),
             events: Vec::new(),
             events_dropped: 0,
             bridge: status,
@@ -118,6 +122,7 @@ impl SimHandle {
     pub fn restart(&self, car: CarSim) {
         let mut g = self.lock();
         g.car = car;
+        g.tx = Transmitter::default();
         g.events.clear();
         g.control.pending_steps = 0;
     }
@@ -176,6 +181,13 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridge: Option<SocketCanBridge>) {
                     g.bridge = BridgeStatus::Unavailable { iface: b.iface().to_string(), error: e.to_string() };
                     bridge = None;
                 }
+            }
+
+            // Inject the player's transmitted frames at this instant, so they
+            // compete for the bus with the ECUs' own frames in this step.
+            {
+                let shared = &mut *g;
+                shared.tx.pump(&mut shared.car.vehicle);
             }
 
             g.car.step(STEP, &mut step_events);

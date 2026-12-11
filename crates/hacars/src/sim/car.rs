@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use can_core::{BusEvent, SimTime};
-use vehicle_sim::{DriverInput, Vehicle, VehicleOutputs, VehicleState};
+use vehicle_sim::{DriverInput, Vehicle, VehicleOutputs, VehicleState, VehicleStats};
 
 use super::autopilot::{Autopilot, STEERING_RATIO};
 use super::track::Track;
@@ -37,6 +37,8 @@ pub struct CarSnapshot {
     /// The car's true physical state (for the HUD and plot overlays).
     pub state: Option<VehicleState>,
     pub player_driving: bool,
+    /// Injection and rejection tallies, for the Transmit tool's feedback.
+    pub stats: VehicleStats,
 }
 
 /// Who is at the wheel.
@@ -118,6 +120,7 @@ impl CarSim {
             bus_busy: self.vehicle.bus().stats().busy,
             state: Some(state.clone()),
             player_driving: matches!(self.driver, Driver::Player(_)),
+            stats: *self.vehicle.stats(),
         }
     }
 }

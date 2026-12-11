@@ -90,6 +90,8 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "bits" => View::Tab(Tab::Bits),
                     "signals" => View::Tab(Tab::Signals),
                     "plot" => View::Tab(Tab::Plot),
+                    "tx" => View::Tab(Tab::Tx),
+                    "solve" => View::Tab(Tab::Solve),
                     "codex" => View::Codex,
                     "debrief" => View::Debrief,
                     _ => return Err(format!("bad tab {tab:?}")),
