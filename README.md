@@ -3,7 +3,7 @@
 An educational 3D game (Rust + Bevy) about reverse engineering and manipulating automotive CAN bus traffic.
 See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 
-## Status: M3 ("Speak": transmit, frame builder, counter/checksum solver, Act 2) done
+## Status: M4 ("The World": a generated city full of traffic; tap any car) done
 
 | Crate | What it is |
 |---|---|
@@ -11,13 +11,14 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 | `crates/vehicle_sim` | Simulated cars: driving model, ECUs that send *and react to* frames, the reference make (Kestrel Motors Sparrow), scripted demo driver. |
 | `crates/can_bridge` | Connects a simulated bus to a SocketCAN interface (Linux) in both directions, with echo suppression. |
 | `crates/hacars_cli` | `hacars-cli`: headless simulator. Prints traffic like `candump`, or bridges it to `vcan`. |
-| `crates/hacars` | **The game** (Bevy 0.20 + egui): a car drives a city loop while you watch its bus in the tap panel. |
+| `crates/hacars` | **The game** (Bevy 0.20 + egui): a generated city with an expressway and 40 cars in traffic; tap up to six of them and work on their buses in the console. |
 
 ## Play
 
 ```sh
 scripts/setup-vcan.sh        # once, optional: lets real tools join in on vcan0
 cargo run -p hacars          # or: cargo run -p hacars -- --no-bridge
+cargo run -p hacars -- --city 7 --traffic 60    # another city, busier streets
 ```
 
 | Key | Action |
@@ -25,7 +26,9 @@ cargo run -p hacars          # or: cargo run -p hacars -- --no-bridge
 | Space | Pause / resume |
 | `.` | Step 10 ms |
 | `[` / `]` | Slower / faster (0.1× to 4×) |
-| C | Camera: chase, orbit (drag and scroll), overview |
+| C | Camera: chase, orbit (drag and scroll), overview (drag to pan, scroll to zoom) |
+| Click a car | Select it: the camera follows it, and its card offers **Tap its bus** |
+| Tab / Esc | Select the next tapped car / go back to the one in the console |
 
 In parked missions you're in the driver's seat:
 
@@ -36,6 +39,8 @@ In parked missions you're in the driver's seat:
 | P R N D | Gear selector |
 | H | Headlights |
 | Q / E, Z | Left / right indicator, hazards |
+
+**The world.** Each city is generated from a seed: a grid of streets (one lane each way, parking strips, pavements, zebra crossings) with fixed-time traffic lights at every junction, and the Harbor Expressway along the waterfront, two lanes each way, reached by ramps from the city's southern corners. Forty cars drive it with a car-following model: they keep their distance, slow for turns, stop at red, decide at amber whether they can stop in comfort, wait for the junction to clear and for room on the far side, and merge where the expressway's right lane ends. A few drivers run fresh reds. Untapped cars are cheap kinematic models; a **tapped** car gets the full simulation (ECUs and a CAN bus, driven through pedals), joining the world's clock in gear and at speed. Its lamps then come from its own body module, so a spoofed frame lights *that* car's indicators. Each tap keeps recording while you look at another; switch with the row of taps above the tools, and name and annotate them in **Manage…**. The SocketCAN bridge carries the tap you're viewing.
 
 **Missions** (top bar) holds the campaign: Act 0, a five-lesson primer (the CAN bus, hex and binary, frames, byte order, scale/offset/sign); Act 1, "Listen": find the brake, headlights, speed, RPM, steering angle, gear and odometer in live traffic; and Act 2, "Speak": inject frames and watch the car react — flash the indicators and hazards, then beat the rolling counter and checksum that guard the safety messages to make the speedometer and tachometer lie. Every objective has three hints, and every mission ends with a debrief that shows the real signal definition. The **Codex** collects what you've learned, each entry with its real-world command. The HUD shows the instrument cluster next to the radar gun, so a spoofed gauge reads red against the truth.
 
@@ -55,7 +60,7 @@ The **tap panel**'s tools unlock as you go:
 Progress and your signals are saved in `~/.local/share/hacars/` (`$HACARS_DATA_DIR` overrides it).
 With vcan0 up, `candump vcan0` shows exactly what the game shows, and `cansend vcan0 25F#0000090000000000` (sent repeatedly) makes the car indicate left.
 
-Developer screenshots: `HACARS_SHOTS="8,chase,ids,/tmp/a.png;20,overview,log,/tmp/b.png" cargo run -p hacars` (see `crates/hacars/src/devtools.rs` for starting a mission and pre-filling a signal). Mission text lives in `crates/hacars/missions/*.ron`.
+Developer screenshots: `HACARS_SHOTS="8,chase,ids,/tmp/a.png;20,overview,log,/tmp/b.png" cargo run -p hacars` (see `crates/hacars/src/devtools.rs` for starting a mission, pre-filling a signal, and `HACARS_TAP=3` to tap nearby cars). `cargo test -p hacars traffic_report -- --ignored --nocapture` prints traffic statistics for tuning. Mission text lives in `crates/hacars/missions/*.ron`.
 
 ## Headless tools
 

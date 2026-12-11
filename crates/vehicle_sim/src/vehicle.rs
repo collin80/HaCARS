@@ -8,7 +8,7 @@ use crate::dynamics::{self, VehicleParams};
 use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
 use crate::layout::{EcuKind, LayoutError, MessageSpec, SignalRole, VehicleLayout};
 use crate::rng::SimRng;
-use crate::state::{DriverInput, VehicleState};
+use crate::state::{DriverInput, Gear, VehicleState};
 
 /// Simulation resolution. Physics, ECU timers and the bus all advance in
 /// steps of this size.
@@ -21,11 +21,20 @@ pub struct VehicleConfig {
     pub odometer_km: f64,
     pub params: VehicleParams,
     pub bus: BusConfig,
+    /// The simulation time the car's clock starts at. A car tapped part-way
+    /// through a drive joins the world's clock rather than starting at zero.
+    pub start: SimTime,
 }
 
 impl Default for VehicleConfig {
     fn default() -> Self {
-        Self { seed: 0, odometer_km: 48_213.7, params: VehicleParams::default(), bus: BusConfig::default() }
+        Self {
+            seed: 0,
+            odometer_km: 48_213.7,
+            params: VehicleParams::default(),
+            bus: BusConfig::default(),
+            start: SimTime::ZERO,
+        }
     }
 }
 
@@ -92,7 +101,7 @@ impl Vehicle {
             .messages
             .iter()
             .map(|m| {
-                let phase = SimTime::from_nanos(rng.below(m.period.as_nanos() as u64));
+                let phase = config.start + Duration::from_nanos(rng.below(m.period.as_nanos() as u64));
                 TxSchedule { nominal: phase, due: phase, counter: rng.below(16) }
             })
             .collect();
@@ -105,11 +114,27 @@ impl Vehicle {
             tx,
             rx,
             rng,
-            now: SimTime::ZERO,
+            now: config.start,
             outputs: VehicleOutputs::default(),
             stats: VehicleStats::default(),
             layout,
         })
+    }
+
+    /// Puts a freshly built car into motion: in Drive at `speed_mps`, the
+    /// engine warm, the headlights on. For a car that was already driving
+    /// before anyone tapped its bus. Call it before the first step.
+    pub fn warm_start(&mut self, speed_mps: f64) {
+        let s = &mut self.state;
+        s.speed_mps = speed_mps.max(0.0);
+        s.coolant_c = 88.0;
+        s.intake_air_c = 31.0;
+        s.headlight_switch = true;
+        let ratios = self.params.gear_ratios;
+        let gear =
+            (1..=5u8).find(|&n| self.params.engine_rpm_at(s.speed_mps, ratios[n as usize - 1]) < 2600.0).unwrap_or(5);
+        s.gear = Gear::Drive(gear);
+        s.engine_rpm = self.params.engine_rpm_at(s.speed_mps, ratios[gear as usize - 1]).max(self.params.idle_rpm);
     }
 
     pub fn now(&self) -> SimTime {

@@ -5,7 +5,6 @@
 //! the tap, so every mission begins from the same place.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
@@ -13,14 +12,17 @@ use can_core::CanId;
 use vehicle_sim::reference::kestrel_sparrow;
 use vehicle_sim::{DriverInput, GearSelector, TurnStalk, VehicleLayout};
 
+use crate::camera::Focus;
 use crate::mission::data::{Campaign, Check, Mission, Tool};
 use crate::mission::grade::{self, Verdict};
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::sim::scenario::Scenario;
-use crate::sync::{Capture, FrameSet, Latest, Sim, TrackRes};
+use crate::sync::{Capture, FrameSet, Latest, NetRes, OtherTaps, Sim};
 
 pub struct GamePlugin {
     pub seed: u64,
+    /// Cars in the world besides the player's.
+    pub traffic: usize,
 }
 
 impl Plugin for GamePlugin {
@@ -38,6 +40,7 @@ impl Plugin for GamePlugin {
             layout: kestrel_sparrow(),
             active: None,
             seed: self.seed,
+            traffic: self.traffic,
             pending: start,
             show_missions: welcome,
             show_codex: false,
@@ -85,6 +88,7 @@ pub struct Game {
     /// `None` in free play.
     pub active: Option<ActiveMission>,
     pub seed: u64,
+    pub traffic: usize,
     pub pending: Option<Start>,
     pub show_missions: bool,
     pub show_codex: bool,
@@ -314,7 +318,7 @@ fn push_driver_input(sim: Res<Sim>, latest: Res<Latest>, mut seat: ResMut<Driver
     if !latest.car.player_driving || seat.sent.as_ref() == Some(&seat.input) {
         return;
     }
-    sim.0.lock().car.set_player_input(seat.input.clone());
+    sim.0.lock().world.set_player_input(seat.input.clone());
     seat.sent = Some(seat.input.clone());
 }
 
@@ -323,10 +327,13 @@ fn push_driver_input(sim: Res<Sim>, latest: Res<Latest>, mut seat: ResMut<Driver
 fn start_pending(
     mut game: ResMut<Game>,
     sim: Res<Sim>,
-    track: Res<TrackRes>,
+    net: Res<NetRes>,
     mut capture: ResMut<Capture>,
+    mut others: ResMut<OtherTaps>,
     mut seat: ResMut<DriverSeat>,
     mut ui: ResMut<crate::ui::UiState>,
+    mut focus: ResMut<Focus>,
+    mut notes: ResMut<crate::ui::fleet::TapNotes>,
 ) {
     let Some(start) = game.pending.take() else { return };
     let (scenario, odometer, active) = match &start {
@@ -348,8 +355,15 @@ fn start_pending(
         }
     };
     game.seed = game.seed.wrapping_add(1);
-    sim.0.restart(scenario.build(&Arc::clone(&track.0), game.seed, odometer));
+    let mut world = scenario.build(&net.0, game.seed, odometer, game.traffic);
+    if active.is_none() {
+        world.unlock_all(); // free play: the red hatchback is just a car
+    }
+    sim.0.restart(world);
     *capture = Capture::default();
+    others.0.clear();
+    *focus = Focus::default();
+    notes.reset();
     *seat = DriverSeat::default();
     ui.on_new_mission();
     game.active = active;

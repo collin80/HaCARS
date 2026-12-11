@@ -113,7 +113,7 @@ A real cluster integrates distance from the speed it's told, and a real tachomet
             title: "Hazards at speed",
             scenario: Driving,
             codex: [],
-            briefing: "Everything together, on a moving car. The autopilot is driving its usual lap. Flash the hazards while you pin the speedometer at a wild value — two injections running at once, one on an open message and one on a guarded one.
+            briefing: "Everything together, on a moving car. The autopilot is driving through city traffic. Flash the hazards while you pin the speedometer at a wild value — two injections running at once, one on an open message and one on a guarded one.
 
 You'll want both jobs sending at the same time. Set each up and leave it running.",
             objectives: [

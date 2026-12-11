@@ -15,15 +15,19 @@
 //! - `HACARS_DRAFT="1A4,7,16,be,u,0.01,0"` fills the signal editor with
 //!   `id,start,length,le|be,u|s,scale,offset`;
 //! - `HACARS_DATA_DIR=/tmp/x` keeps progress away from the real save;
-//! - `HACARS_CARD=0.8` gives the mission card that share of the panel.
+//! - `HACARS_CARD=0.8` gives the mission card that share of the panel;
+//! - `HACARS_TAP=3` (free play) taps the three cars nearest yours after two
+//!   seconds and selects the last; a shot with tab `taps` opens the tap manager.
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 
-use crate::camera::{CameraMode, CameraRig};
+use crate::camera::{CameraMode, CameraRig, Focus};
 use crate::game::Game;
 use crate::mission::grade::Verdict;
 use crate::mission::progress::PlayerSignal;
+use crate::sync::{Latest, Sim};
+use crate::ui::fleet::TapNotes;
 use crate::ui::{Tab, UiState};
 
 pub struct DevToolsPlugin;
@@ -38,6 +42,9 @@ impl Plugin for DevToolsPlugin {
         }
         if let Some(draft) = std::env::var("HACARS_DRAFT").ok().and_then(|d| parse_draft(&d)) {
             app.add_systems(Startup, move |mut ui: ResMut<UiState>| ui.editor = draft.clone());
+        }
+        if let Some(n) = std::env::var("HACARS_TAP").ok().and_then(|n| n.parse::<usize>().ok()) {
+            app.insert_resource(AutoTap(n)).add_systems(Update, auto_tap);
         }
         match parse(&spec) {
             Ok(shots) => {
@@ -59,6 +66,33 @@ enum View {
     Tab(Tab),
     Codex,
     Debrief,
+    Taps,
+}
+
+#[derive(Resource)]
+struct AutoTap(usize);
+
+fn auto_tap(
+    mut commands: Commands,
+    time: Res<Time>,
+    tap: Option<Res<AutoTap>>,
+    sim: Res<Sim>,
+    latest: Res<Latest>,
+    mut focus: ResMut<Focus>,
+) {
+    let Some(tap) = tap else { return };
+    if time.elapsed_secs() < 2.0 || latest.cars.is_empty() {
+        return;
+    }
+    let (x, y) = (latest.car.x, latest.car.y);
+    let mut near: Vec<_> = latest.cars.iter().filter(|c| !c.tapped).collect();
+    near.sort_by(|a, b| (a.x - x).hypot(a.y - y).total_cmp(&(b.x - x).hypot(b.y - y)));
+    let mut g = sim.0.lock();
+    for car in near.iter().take(tap.0) {
+        let _ = g.world.tap(car.id);
+        focus.selected = Some(car.id);
+    }
+    commands.remove_resource::<AutoTap>();
 }
 
 #[derive(Resource)]
@@ -94,6 +128,7 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "solve" => View::Tab(Tab::Solve),
                     "codex" => View::Codex,
                     "debrief" => View::Debrief,
+                    "taps" => View::Taps,
                     _ => return Err(format!("bad tab {tab:?}")),
                 },
                 path: path.to_string(),
@@ -118,6 +153,7 @@ fn parse_draft(spec: &str) -> Option<PlayerSignal> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn take_shots(
     mut commands: Commands,
     time: Res<Time>,
@@ -125,6 +161,7 @@ fn take_shots(
     mut rig: ResMut<CameraRig>,
     mut ui: ResMut<UiState>,
     mut game: ResMut<Game>,
+    mut notes: ResMut<TapNotes>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let t = time.elapsed_secs();
@@ -140,6 +177,7 @@ fn take_shots(
         match shot.view {
             View::Tab(tab) => ui.tab = tab,
             View::Codex => game.show_codex = true,
+            View::Taps => notes.show_manager = true,
             View::Debrief => {
                 let n = game.active.as_ref().map_or(0, |a| a.done.len());
                 for i in 0..n {

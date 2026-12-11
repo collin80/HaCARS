@@ -2,9 +2,10 @@
 //! unit-tested headlessly and reused by other front ends.
 
 pub mod autopilot;
-pub mod car;
+pub mod geom;
+pub mod roads;
 pub mod runner;
 pub mod scenario;
-pub mod track;
 pub mod traffic;
 pub mod transmit;
+pub mod world;

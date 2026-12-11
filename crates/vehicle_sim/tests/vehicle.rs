@@ -233,3 +233,23 @@ fn ground_truth_exports_as_dbc() {
     assert!(text.contains(" SG_ VehicleSpeed : 7|16@0+ (0.01,0) [0|655.35] \"km/h\" Vector__XXX"));
     assert_eq!(parse_dbc(&text).unwrap(), db);
 }
+
+/// A car tapped mid-drive: its bus starts on the world's clock, already in
+/// gear at speed, and the cluster agrees with the truth from the first frames.
+#[test]
+fn warm_start_joins_the_clock_at_speed() {
+    let start = can_core::SimTime::from_millis(123_456);
+    let config = VehicleConfig { seed: 3, start, ..Default::default() };
+    let mut v = Vehicle::new(kestrel_sparrow(), config).unwrap();
+    v.warm_start(20.0);
+    assert_eq!(v.now(), start);
+    assert!(matches!(v.state().gear, vehicle_sim::Gear::Drive(n) if n >= 3), "{:?}", v.state().gear);
+    assert!(v.state().engine_rpm > 1000.0 && v.state().engine_rpm < 3000.0);
+
+    let mut events = Vec::new();
+    v.advance(Duration::from_millis(500), &drive(0.15), &mut events);
+    assert!(events.iter().all(|e| e.timestamp >= start), "timestamps start at the world's clock");
+    assert!(events.iter().any(|e| e.frame.id() == id(0x1A4)));
+    let kph = v.outputs().cluster_speed_kph;
+    assert!((kph - 72.0).abs() < 6.0, "cluster reads {kph}");
+}

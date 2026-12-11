@@ -34,7 +34,7 @@ pub(super) fn mission_card(
             }
         });
         ui.label(
-            "The car drives itself around the city and every tool is unlocked. Open Missions to learn step by step.",
+            "Every tool is unlocked and the city is yours. Click any car to select it, then tap its bus (up to six at once) and switch between taps above the tools. Open Missions to learn step by step.",
         );
         return;
     };

@@ -1,20 +1,23 @@
-//! The situations a mission can put the car in.
+//! The situations a mission can put its car in. Either way the car is the
+//! red hatchback, tapped from the start, in a city full of traffic.
 
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use vehicle_sim::reference::kestrel_sparrow;
-use vehicle_sim::{DriverInput, Vehicle, VehicleConfig};
 
-use super::car::{CarSim, Driver};
-use super::track::Track;
+use super::roads::RoadNetwork;
+use super::world::{CarLook, NewCar, Personality, TapDriver, World};
+
+/// Kinematic cars around the mission car.
+pub const TRAFFIC: usize = 40;
+const DEFAULT_ODOMETER_KM: f64 = 48_213.7;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Scenario {
     /// Parked on Market Avenue, engine idling. The player has the controls.
     #[default]
     Parked,
-    /// The autopilot drives laps of the city loop.
+    /// The AI drives the car around the city.
     Driving,
 }
 
@@ -26,20 +29,24 @@ impl Scenario {
         }
     }
 
-    /// A fresh car for this scenario.
-    pub fn build(self, track: &Arc<Track>, seed: u64, odometer_km: Option<f64>) -> CarSim {
-        let mut config = VehicleConfig { seed, ..Default::default() };
-        if let Some(km) = odometer_km {
-            config.odometer_km = km;
-        }
-        let vehicle = Vehicle::new(kestrel_sparrow(), config).expect("reference layout is valid");
-        match self {
-            Self::Driving => CarSim::new(vehicle, Arc::clone(track)),
-            Self::Parked => {
-                let market = track.segments().iter().find(|s| s.name == "Market Avenue").map_or(0.0, |s| s.start_s);
-                CarSim::with_driver(vehicle, Arc::clone(track), market + 180.0, Driver::Player(DriverInput::default()))
-            }
-        }
+    /// A fresh world for this scenario: the mission car, tapped and in view,
+    /// with `traffic` other cars around it.
+    pub fn build(self, net: &Arc<RoadNetwork>, seed: u64, odometer_km: Option<f64>, traffic: usize) -> World {
+        let mut world = World::new(Arc::clone(net), seed, 0);
+        let (spot, driver) = match self {
+            Self::Parked => (net.parking, TapDriver::Player),
+            Self::Driving => (net.drive_start, TapDriver::Ai),
+        };
+        world.add(NewCar {
+            spot,
+            look: CarLook::red_hatchback(),
+            personality: Personality::steady(),
+            odometer_km: odometer_km.unwrap_or(DEFAULT_ODOMETER_KM),
+            tapped: Some(driver),
+            parked: self == Self::Parked,
+        });
+        world.spawn_traffic(traffic);
+        world
     }
 }
 
@@ -50,34 +57,37 @@ mod tests {
     use std::time::Duration;
 
     use can_core::CanId;
-    use vehicle_sim::GearSelector;
+    use vehicle_sim::{DriverInput, GearSelector};
 
     use super::*;
     use crate::sim::traffic::{Diff, DiffHit};
 
-    fn run(car: &mut CarSim, secs: f64, diff: &mut Diff) {
+    fn run(world: &mut World, secs: f64, diff: &mut Diff) {
         let mut events = Vec::new();
         for _ in 0..(secs * 1000.0) as u32 {
-            car.step(Duration::from_millis(1), &mut events);
+            world.step(Duration::from_millis(1), &mut events);
         }
-        for e in &events {
+        for (_, e) in &events {
             diff.push(e);
         }
     }
 
+    fn parked() -> World {
+        Scenario::Parked.build(&Arc::new(RoadNetwork::city(1)), 7, None, 20)
+    }
+
     /// Baseline with the controls at rest, then watch while `act` holds.
     fn diff_for(act: impl Fn(&mut DriverInput)) -> Vec<DiffHit> {
-        let track = Arc::new(Track::demo_loop());
-        let mut car = Scenario::Parked.build(&track, 7, None);
+        let mut world = parked();
         let mut diff = Diff::default();
-        run(&mut car, 1.0, &mut diff); // let things settle
+        run(&mut world, 1.0, &mut diff); // let things settle
         diff.start_baseline();
-        run(&mut car, 3.0, &mut diff);
+        run(&mut world, 3.0, &mut diff);
         diff.start_watching();
         let mut input = DriverInput::default();
         act(&mut input);
-        car.set_player_input(input);
-        run(&mut car, 1.5, &mut diff);
+        world.set_player_input(input);
+        run(&mut world, 1.5, &mut diff);
         diff.hits()
     }
 
@@ -118,17 +128,31 @@ mod tests {
 
     #[test]
     fn parked_car_stays_put_and_revs() {
-        let track = Arc::new(Track::demo_loop());
-        let mut car = Scenario::Parked.build(&track, 7, None);
+        let mut world = parked();
         let mut input = DriverInput { throttle: 1.0, ..Default::default() };
-        car.set_player_input(input.clone());
-        run(&mut car, 2.0, &mut Diff::default());
-        let snap = car.snapshot();
+        world.set_player_input(input.clone());
+        run(&mut world, 2.0, &mut Diff::default());
+        let snap = world.active_snapshot();
         assert!(snap.speed_kph < 0.01, "in Park the car mustn't move");
-        assert!(car.vehicle.state().engine_rpm > 1500.0, "revs rise: {}", car.vehicle.state().engine_rpm);
+        assert_eq!(snap.place, "Market Ave");
+        let rpm = snap.state.as_ref().unwrap().engine_rpm;
+        assert!(rpm > 1500.0, "revs rise: {rpm}");
         input.steering_deg = -90.0;
-        car.set_player_input(input);
-        run(&mut car, 0.1, &mut Diff::default());
-        assert!(snap.player_driving && car.snapshot().road_wheel_angle < 0.0, "wheels turn right");
+        world.set_player_input(input);
+        run(&mut world, 0.1, &mut Diff::default());
+        let snap = world.active_snapshot();
+        assert!(snap.player_driving && snap.road_wheel_angle < 0.0, "wheels turn right");
+    }
+
+    #[test]
+    fn only_the_mission_car_is_on_the_bus() {
+        let mut world = parked();
+        let mut events = Vec::new();
+        for _ in 0..200 {
+            world.step(Duration::from_millis(1), &mut events);
+        }
+        let mission = world.active().unwrap();
+        assert!(!events.is_empty() && events.iter().all(|(id, _)| *id == mission));
+        assert_eq!(world.cars().len(), 21);
     }
 }

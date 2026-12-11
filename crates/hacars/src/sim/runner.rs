@@ -1,6 +1,6 @@
 //! Runs the simulation on its own thread.
 //!
-//! The car is simulated in 1 ms steps, paced to wall-clock time and scaled
+//! The world is simulated in 1 ms steps, paced to wall-clock time and scaled
 //! by the time controls. Bus timing therefore doesn't depend on the frame
 //! rate, and frames reach the SocketCAN bridge with realistic spacing rather
 //! than in bursts once per rendered frame.
@@ -16,8 +16,7 @@ use std::time::{Duration, Instant};
 use can_bridge::{BridgeStats, SocketCanBridge};
 use can_core::{BusEvent, NodeId};
 
-use super::car::CarSim;
-use super::transmit::Transmitter;
+use super::world::{CarId, World};
 
 pub const STEP: Duration = Duration::from_millis(1);
 /// Most sim steps per loop iteration, so a long stall can't freeze the thread.
@@ -71,12 +70,10 @@ pub enum BridgeStatus {
 }
 
 pub struct SimShared {
-    pub car: CarSim,
+    pub world: World,
     pub control: SimControl,
-    /// What the player is transmitting onto the car's bus.
-    pub tx: Transmitter,
-    /// Bus events not yet taken by the UI.
-    pub events: Vec<BusEvent>,
+    /// Bus events not yet taken by the UI, with the tapped car each came from.
+    pub events: Vec<(CarId, BusEvent)>,
     pub events_dropped: u64,
     pub bridge: BridgeStatus,
 }
@@ -87,9 +84,9 @@ pub struct SimHandle {
 }
 
 impl SimHandle {
-    /// Starts the sim thread. With `bridge_iface`, the car's bus is bridged to
-    /// that SocketCAN interface, or the status records why it couldn't be.
-    pub fn spawn(car: CarSim, bridge_iface: Option<String>) -> Self {
+    /// Starts the sim thread. With `bridge_iface`, the viewed tap's bus is
+    /// bridged to that SocketCAN interface, or the status records why it couldn't be.
+    pub fn spawn(world: World, bridge_iface: Option<String>) -> Self {
         let (bridge, status) = match bridge_iface {
             None => (None, BridgeStatus::Disabled),
             Some(iface) => match SocketCanBridge::open(&iface) {
@@ -98,9 +95,8 @@ impl SimHandle {
             },
         };
         let shared = Arc::new(Mutex::new(SimShared {
-            car,
+            world,
             control: SimControl::default(),
-            tx: Transmitter::default(),
             events: Vec::new(),
             events_dropped: 0,
             bridge: status,
@@ -117,12 +113,11 @@ impl SimHandle {
         lock(&self.shared)
     }
 
-    /// Swaps in a new car (for a new mission), dropping traffic the UI
+    /// Swaps in a new world (for a new mission), dropping traffic the UI
     /// hasn't taken yet. The bridge stays open.
-    pub fn restart(&self, car: CarSim) {
+    pub fn restart(&self, world: World) {
         let mut g = self.lock();
-        g.car = car;
-        g.tx = Transmitter::default();
+        g.world = world;
         g.events.clear();
         g.control.pending_steps = 0;
     }
@@ -146,6 +141,7 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridge: Option<SocketCanBridge>) {
     let mut last = Instant::now();
     let mut owed = Duration::ZERO;
     let mut step_events = Vec::new();
+    let mut bridged = Vec::new();
     let mut received = Vec::new();
 
     loop {
@@ -175,7 +171,7 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridge: Option<SocketCanBridge>) {
             if let Some(b) = &mut bridge {
                 let result = b.receive(&mut received);
                 for frame in received.drain(..) {
-                    g.car.vehicle.inject_from(frame, NodeId::EXTERNAL);
+                    g.world.inject_active(frame, NodeId::EXTERNAL);
                 }
                 if let Err(e) = result {
                     g.bridge = BridgeStatus::Unavailable { iface: b.iface().to_string(), error: e.to_string() };
@@ -183,17 +179,15 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridge: Option<SocketCanBridge>) {
                 }
             }
 
-            // Inject the player's transmitted frames at this instant, so they
-            // compete for the bus with the ECUs' own frames in this step.
-            {
-                let shared = &mut *g;
-                shared.tx.pump(&mut shared.car.vehicle);
-            }
+            // (Each tapped car's transmitter injects the player's frames
+            // inside the step, so they compete with the ECUs' own frames.)
+            g.world.step(STEP, &mut step_events);
 
-            g.car.step(STEP, &mut step_events);
-
+            let active = g.world.active();
+            bridged.clear();
+            bridged.extend(step_events.iter().filter(|(id, _)| Some(*id) == active).map(|(_, e)| *e));
             if let Some(b) = &mut bridge
-                && let Err(e) = b.forward(&step_events)
+                && let Err(e) = b.forward(&bridged)
             {
                 g.bridge = BridgeStatus::Unavailable { iface: b.iface().to_string(), error: e.to_string() };
                 bridge = None;
@@ -215,13 +209,11 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridge: Option<SocketCanBridge>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::track::Track;
-    use vehicle_sim::reference::kestrel_sparrow;
-    use vehicle_sim::{Vehicle, VehicleConfig};
+    use crate::sim::roads::RoadNetwork;
+    use crate::sim::scenario::Scenario;
 
-    fn car() -> CarSim {
-        let vehicle = Vehicle::new(kestrel_sparrow(), VehicleConfig::default()).unwrap();
-        CarSim::new(vehicle, Arc::new(Track::demo_loop()))
+    fn car() -> World {
+        Scenario::Driving.build(&Arc::new(RoadNetwork::city(1)), 1, None, 5)
     }
 
     #[test]
@@ -248,18 +240,18 @@ mod tests {
             let mut g = handle.lock();
             assert!(!g.events.is_empty(), "traffic flows");
             g.control.paused = true;
-            g.car.vehicle.now()
+            g.world.now()
         };
         std::thread::sleep(Duration::from_millis(50));
         let t2 = {
             let mut g = handle.lock();
             g.control.pending_steps = 10;
-            g.car.vehicle.now()
+            g.world.now()
         };
         // The thread may have run one more batch before it saw the pause.
         assert!(t2 - t1 <= Duration::from_millis(MAX_CATCH_UP_STEPS as u64));
         std::thread::sleep(Duration::from_millis(50));
-        let t3 = handle.lock().car.vehicle.now();
+        let t3 = handle.lock().world.now();
         assert_eq!(t3 - t2, Duration::from_millis(10), "single steps while paused");
     }
 

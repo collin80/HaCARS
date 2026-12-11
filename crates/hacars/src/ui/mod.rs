@@ -6,9 +6,11 @@
 //!   primer's lesson widgets), then the tap's tools:
 //!   - **ID view** (`cansniffer`) and **Raw log** (`candump`), in `tap.rs`;
 //!   - **Diff**, **Bits**, **Signals** and **Plot**, in `tools.rs`.
-//! - **Over the 3-D view**: the HUD, and the driver's seat in parked missions.
+//! - **Over the 3-D view**: the HUD, the selected car's card (`fleet.rs`), and
+//!   the driver's seat in parked missions.
 //! - **Windows**: mission list, debrief, Codex (`mission.rs`).
 
+pub mod fleet;
 mod lessons;
 mod mission;
 mod seat;
@@ -25,7 +27,7 @@ use bevy_egui::egui::{self, Color32, LayerId, RichText, Ui, UiBuilder};
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPrimaryContextPass, PrimaryEguiContext};
 use can_core::{BusEvent, CanId};
 
-use crate::camera::{CameraRig, MainCamera};
+use crate::camera::{CameraRig, Focus, MainCamera};
 use crate::controls::{self, TimeCommand};
 use crate::game::{DriverSeat, Game};
 use crate::mission::data::Tool;
@@ -39,6 +41,7 @@ impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(FrameTimeDiagnosticsPlugin::default())
             .insert_resource(UiState::default())
+            .insert_resource(fleet::TapNotes::default())
             .add_systems(Startup, spawn_ui_camera)
             .add_systems(EguiPrimaryContextPass, draw_ui);
     }
@@ -193,6 +196,8 @@ fn draw_ui(
     diagnostics: Res<DiagnosticsStore>,
     mut game: ResMut<Game>,
     mut seat: ResMut<DriverSeat>,
+    mut focus: ResMut<Focus>,
+    mut notes: ResMut<fleet::TapNotes>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
     let mut root = Ui::new(
@@ -211,6 +216,8 @@ fn draw_ui(
         egui::Panel::bottom("status").show(&mut root, |ui| status_bar(ui, &latest, fps)).response.rect.height();
     let mut clear = false;
     let mut tx_commands = Vec::new();
+    let mut world_commands = Vec::new();
+    notes.sync(&latest);
     let right = egui::Panel::right("tap")
         .resizable(true)
         // Sized from the current window every frame, so it adapts when a tiling
@@ -233,6 +240,7 @@ fn draw_ui(
             if drag.dragged() {
                 state.card_fraction = (state.card_fraction + drag.drag_delta().y / height).clamp(0.08, 0.85);
             }
+            fleet::tap_switcher(ui, &latest, &mut notes, &mut world_commands);
             tap_panel(ui, &latest, &mut capture, state, game, &mut clear, &mut tx_commands);
         })
         .response
@@ -244,27 +252,46 @@ fn draw_ui(
         *capture = Capture { diff, ..Capture::default() };
         state.frozen = None;
     }
-    if !commands.is_empty() || !tx_commands.is_empty() {
+    let screen = ctx.viewport_rect();
+    let view = egui::Rect::from_min_max(
+        egui::pos2(screen.left(), screen.top() + top),
+        egui::pos2(screen.right() - right, screen.bottom() - bottom),
+    );
+    let hud_bottom = hud(&ctx, top, &latest, &rig, game, &notes);
+    let card_at = egui::pos2(view.left() + 12.0, hud_bottom + 6.0);
+    fleet::selection_card(&ctx, view, card_at, &latest, &mut focus, &notes, game.free_play(), &mut world_commands);
+    fleet::tap_manager(&ctx, &latest, &mut focus, &mut notes, &mut world_commands);
+
+    if !commands.is_empty() || !tx_commands.is_empty() || !world_commands.is_empty() {
         let mut g = sim.0.lock();
         for c in commands {
             controls::apply(&mut g.control, c);
         }
-        if !tx_commands.is_empty() {
-            let now = g.car.vehicle.now();
+        let now = g.world.now();
+        if let Some(full) = g.world.active_full_mut() {
             for c in tx_commands {
-                tools::apply_tx(&mut g.tx, now, c);
+                tools::apply_tx(&mut full.tx, now, c);
+            }
+        }
+        for c in world_commands {
+            let result = match c {
+                fleet::WorldCommand::Tap(id) => g.world.tap(id).map(|()| {
+                    g.world.set_active(id);
+                }),
+                fleet::WorldCommand::Untap(id) => g.world.untap(id),
+                fleet::WorldCommand::View(id) => {
+                    g.world.set_active(id);
+                    Ok(())
+                }
+            };
+            if let Err(e) = result {
+                game.notice = Some(e);
             }
         }
     }
 
-    hud(&ctx, top, &latest, &rig, game);
     // The primer's lessons don't need the pedals.
     if latest.car.player_driving && game.mission().is_none_or(|m| m.lesson.is_none()) {
-        let screen = ctx.viewport_rect();
-        let view = egui::Rect::from_min_max(
-            egui::pos2(screen.left(), screen.top() + top),
-            egui::pos2(screen.right() - right, screen.bottom() - bottom),
-        );
         seat::driver_seat(&ctx, view, &latest, &mut seat);
     }
     mission::windows(&ctx, game, state);
@@ -391,6 +418,8 @@ fn status_bar(ui: &mut Ui, latest: &Latest, fps: f64) {
         ui.label(format!("Bus load {:.0}%", latest.bus_load * 100.0));
         ui.label(format!("{:.0} frames/s", latest.frame_rate));
         ui.separator();
+        ui.label(format!("{} cars · {} tapped", latest.cars.len(), latest.taps.len()));
+        ui.separator();
         ui.label(format!("{fps:.0} fps"));
         if latest.events_dropped > 0 {
             ui.colored_label(WARN, format!("{} frames dropped by UI", latest.events_dropped));
@@ -424,24 +453,36 @@ fn bridge_label(ui: &mut Ui, latest: &Latest) {
     }
 }
 
-fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &Game) {
+/// The HUD over the top-left of the 3-D view. Returns its bottom edge.
+fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &Game, notes: &fleet::TapNotes) -> f32 {
     let car = &latest.car;
-    egui::Area::new("hud".into()).fixed_pos(egui::pos2(12.0, top + 10.0)).interactable(false).show(ctx, |ui| {
+    let keys = "Keys: C camera · Space pause · . step · [ ] speed\n\
+        Click a car to select it · Tab next tap · Esc back to your tap";
+    let area = egui::Area::new("hud".into()).fixed_pos(egui::pos2(12.0, top + 10.0)).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new(format!("Radar gun: {:5.1} km/h", car.speed_kph)).monospace().size(18.0))
+            let Some(view) = latest.active.and_then(|id| latest.view(id)) else {
+                ui.label("No tap. Click a car, then \"Tap its bus\".");
+                ui.small(keys);
+                return;
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{}: {}", notes.name(view.id), view.look.describe())).strong());
+                ui.small(format!("{} camera", rig.mode.label().split(' ').next().unwrap_or("")))
+                    .on_hover_text(format!("{}\n\n{keys}", rig.mode.label()));
+            });
+            ui.label(RichText::new(format!("Radar gun: {:5.1} km/h", car.speed_kph)).monospace().size(17.0))
                 .on_hover_text("The car's true speed, measured from outside");
             cluster_readout(ui, latest);
-            ui.label(format!("On: {} · lap {}", car.segment, car.lap + 1));
+            ui.label(format!("On: {}", car.place));
             if let Some(m) = game.mission() {
-                ui.label(m.scenario.label());
+                ui.small(m.scenario.label());
             }
-            ui.label(format!("Camera: {}", rig.mode.label()));
-            ui.small("[C] camera   [Space] pause   [.] step   [ ] speed");
             if latest.control.paused {
                 ui.colored_label(WARN, RichText::new("PAUSED").strong().size(16.0));
             }
         });
     });
+    area.response.rect.bottom()
 }
 
 /// The tapped car's instrument cluster and door locks, as its own ECUs believe

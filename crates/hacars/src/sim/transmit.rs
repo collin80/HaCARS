@@ -157,12 +157,15 @@ mod tests {
     use std::sync::Arc;
 
     use can_core::{CanId, ChecksumAlgorithm};
-    use vehicle_sim::VehicleConfig;
-    use vehicle_sim::reference::kestrel_sparrow;
 
     use super::*;
-    use crate::sim::car::CarSim;
-    use crate::sim::track::Track;
+    use crate::sim::roads::RoadNetwork;
+    use crate::sim::scenario::Scenario;
+    use crate::sim::world::World;
+
+    fn world(scenario: Scenario, seed: u64) -> World {
+        scenario.build(&Arc::new(RoadNetwork::city(1)), seed, None, 10)
+    }
 
     fn frame(id: u16, data: &[u8]) -> CanFrame {
         CanFrame::classic(CanId::standard(id).unwrap(), data).unwrap()
@@ -192,10 +195,9 @@ mod tests {
     fn periodic_job_out_sends_the_real_ecu() {
         // The real steering column sends 25F every 20 ms; a 5 ms job should put
         // several of our frames between each of its.
-        let vehicle = vehicle_sim::Vehicle::new(kestrel_sparrow(), VehicleConfig::default()).unwrap();
-        let mut car = CarSim::new(vehicle, Arc::new(Track::demo_loop()));
-        let mut tx = Transmitter::default();
-        tx.start(
+        let mut world = world(Scenario::Driving, 0);
+        let now = world.now();
+        world.active_full_mut().unwrap().tx.start(
             TxJob {
                 frame: frame(0x25F, &[0, 0, 0x01, 0, 0, 0, 0, 0]),
                 period: Duration::from_millis(5),
@@ -204,16 +206,16 @@ mod tests {
                 checksum: None,
                 sent: 0,
             },
-            car.vehicle.now(),
+            now,
         );
         let mut events = Vec::new();
         for _ in 0..200 {
-            tx.pump(&mut car.vehicle);
-            car.step(Duration::from_millis(1), &mut events);
+            world.step(Duration::from_millis(1), &mut events);
         }
-        assert!(tx.jobs[0].sent >= 30, "sent {} frames in 200 ms", tx.jobs[0].sent);
+        let full = world.active_full().unwrap();
+        assert!(full.tx.jobs[0].sent >= 30, "sent {} frames in 200 ms", full.tx.jobs[0].sent);
         // The spoofed left-stalk request reaches the body module.
-        assert!(car.vehicle.outputs().left_blinking, "left indicator should be commanded on");
+        assert!(full.vehicle.outputs().left_blinking, "left indicator should be commanded on");
     }
 
     /// The "Gauge lies" mission, end to end: capture 1A4, recover its counter
@@ -223,16 +225,15 @@ mod tests {
         use crate::sim::scenario::Scenario;
         use can_core::{CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
 
-        let track = Arc::new(Track::demo_loop());
-        let mut car = Scenario::Parked.build(&track, 11, None);
+        let mut world = world(Scenario::Parked, 11);
         let id = CanId::standard(0x1A4).unwrap();
         let mut events = Vec::new();
 
         // Capture a few seconds of the ABS message.
         let mut samples: Vec<[u8; 8]> = Vec::new();
         for _ in 0..3000 {
-            car.step(Duration::from_millis(1), &mut events);
-            for e in events.drain(..) {
+            world.step(Duration::from_millis(1), &mut events);
+            for (_, e) in events.drain(..) {
                 if e.frame.id() == id && e.frame.len() == 8 {
                     samples.push(e.frame.data().try_into().unwrap());
                 }
@@ -254,8 +255,8 @@ mod tests {
         let seed = (def.extract_raw(samples.last().unwrap()).unwrap() + 1) % 16;
         let mut speed = [0u8; 8];
         SignalDef::big_endian("speed", 7, 16).scale_offset(0.01, 0.0).encode(&mut speed, 80.0).unwrap();
-        let mut tx = Transmitter::default();
-        tx.start(
+        let now = world.now();
+        world.active_full_mut().unwrap().tx.start(
             TxJob {
                 frame: frame(0x1A4, &speed),
                 period: Duration::from_millis(5),
@@ -264,22 +265,21 @@ mod tests {
                 checksum: Some(real),
                 sent: 0,
             },
-            car.vehicle.now(),
+            now,
         );
 
         // Run two seconds and sample what the cluster believes.
         let mut high = 0;
         let mut total = 0;
         for _ in 0..2000 {
-            tx.pump(&mut car.vehicle);
-            car.step(Duration::from_millis(1), &mut events);
+            world.step(Duration::from_millis(1), &mut events);
             events.clear();
             total += 1;
-            if car.vehicle.outputs().cluster_speed_kph >= 60.0 {
+            if world.active_snapshot().outputs.cluster_speed_kph >= 60.0 {
                 high += 1;
             }
         }
-        assert!(car.snapshot().speed_kph < 0.1, "the car is really parked");
+        assert!(world.active_snapshot().speed_kph < 0.1, "the car is really parked");
         // Out-pacing the 20 ms ECU, the cluster shows the lie most of the time.
         assert!(high * 100 / total >= 80, "cluster read >=60 km/h only {}% of the time", high * 100 / total);
     }

@@ -1,9 +1,9 @@
 //! HaCARs: the game.
 //!
-//! M1: one car drives a looped road through a small city. The player
-//! watches its CAN bus in the tap panel and can pause, slow down or step
-//! time. The same traffic is bridged to a SocketCAN interface (vcan0 by
-//! default), so real tools see exactly what the game shows.
+//! A generated city full of traffic. The player taps cars' CAN buses and
+//! works on them in the console: pause, slow down or step time, decode,
+//! inject. The viewed tap's traffic is bridged to a SocketCAN interface
+//! (vcan0 by default), so real tools see exactly what the game shows.
 
 mod camera;
 mod car_view;
@@ -20,12 +20,9 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_egui::EguiPlugin;
-use vehicle_sim::reference::kestrel_sparrow;
-use vehicle_sim::{Vehicle, VehicleConfig};
-
-use sim::car::CarSim;
+use sim::roads::RoadNetwork;
 use sim::runner::SimHandle;
-use sim::track::Track;
+use sim::scenario::{Scenario, TRAFFIC};
 
 const HELP: &str = "\
 hacars: an educational game about reverse engineering CAN bus traffic
@@ -36,7 +33,9 @@ USAGE:
 OPTIONS:
         --vcan <IFACE>  Bridge the car's bus to this SocketCAN interface (default vcan0)
         --no-bridge     Don't bridge to SocketCAN
-        --seed <N>      Random seed for the car's timing jitter (default 1)
+        --seed <N>      Random seed for traffic and bus timing (default 1)
+        --city <N>      Which generated city to play in (default 1)
+        --traffic <N>   Cars driving around besides yours (default 40)
     -h, --help          Show this help
 
 Create vcan0 once with scripts/setup-vcan.sh. Then candump, cansend,
@@ -46,20 +45,25 @@ SavvyCAN and friends can see and talk to the car while you play.
 struct Args {
     vcan: Option<String>,
     seed: u64,
+    city: u64,
+    traffic: usize,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
-    let mut args = Args { vcan: Some("vcan0".into()), seed: 1 };
+    let mut args = Args { vcan: Some("vcan0".into()), seed: 1, city: 1, traffic: TRAFFIC };
+    fn number<T: std::str::FromStr>(flag: &str, v: Option<String>) -> Result<T, String> {
+        let v = v.ok_or(format!("{flag} needs a value"))?;
+        v.parse().map_err(|_| format!("invalid {flag} value {v:?}"))
+    }
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
             "--vcan" => args.vcan = Some(it.next().ok_or("--vcan needs an interface name")?),
             "--no-bridge" => args.vcan = None,
-            "--seed" => {
-                let v = it.next().ok_or("--seed needs a value")?;
-                args.seed = v.parse().map_err(|_| format!("invalid seed {v:?}"))?;
-            }
+            "--seed" => args.seed = number("--seed", it.next())?,
+            "--city" => args.city = number("--city", it.next())?,
+            "--traffic" => args.traffic = number("--traffic", it.next())?,
             other => return Err(format!("unknown argument {other:?} (try --help)")),
         }
     }
@@ -79,10 +83,10 @@ fn main() -> AppExit {
         }
     };
 
-    let track = Arc::new(Track::demo_loop());
-    let vehicle = Vehicle::new(kestrel_sparrow(), VehicleConfig { seed: args.seed, ..Default::default() })
-        .expect("reference layout is valid");
-    let sim = SimHandle::spawn(CarSim::new(vehicle, Arc::clone(&track)), args.vcan);
+    let net = Arc::new(RoadNetwork::city(args.city));
+    let mut world = Scenario::Driving.build(&net, args.seed, None, args.traffic);
+    world.unlock_all();
+    let sim = SimHandle::spawn(world, args.vcan);
 
     App::new()
         .insert_resource(ClearColor(scene::SKY_COLOR))
@@ -92,7 +96,7 @@ fn main() -> AppExit {
         }))
         .add_plugins(EguiPlugin::default())
         .insert_resource(sync::Sim(sim))
-        .insert_resource(sync::TrackRes(track))
+        .insert_resource(sync::NetRes(net))
         .add_plugins((
             sync::SyncPlugin,
             scene::ScenePlugin,
@@ -101,7 +105,7 @@ fn main() -> AppExit {
             controls::ControlsPlugin,
             ui::UiPlugin,
             devtools::DevToolsPlugin,
-            game::GamePlugin { seed: args.seed },
+            game::GamePlugin { seed: args.seed, traffic: args.traffic },
         ))
         .run()
 }

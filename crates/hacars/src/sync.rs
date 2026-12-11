@@ -1,15 +1,20 @@
 //! Pulls the latest state and bus traffic from the sim thread once per frame.
+//!
+//! Every tap keeps its own capture. The one being viewed is the [`Capture`]
+//! resource the tools work on; the others wait in [`OtherTaps`], still
+//! recording, until the player switches to them.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use can_core::BusEvent;
 
-use crate::sim::car::CarSnapshot;
+use crate::sim::roads::RoadNetwork;
 use crate::sim::runner::{BridgeStatus, SimControl, SimHandle};
-use crate::sim::track::Track;
 use crate::sim::traffic::{CanLog, Diff, HISTORY, IdTable};
 use crate::sim::transmit::TxJobView;
+use crate::sim::world::{CarId, CarSnapshot, CarView};
 
 /// Frames kept in the raw log.
 pub const LOG_CAPACITY: usize = 50_000;
@@ -18,12 +23,26 @@ pub const LOG_CAPACITY: usize = 50_000;
 pub struct Sim(pub SimHandle);
 
 #[derive(Resource)]
-pub struct TrackRes(pub Arc<Track>);
+pub struct NetRes(pub Arc<RoadNetwork>);
+
+/// A tapped car, as the tap manager lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TapInfo {
+    pub id: CarId,
+    /// A mission's tap, which can't be removed.
+    pub locked: bool,
+}
 
 /// The most recent state, copied out of the sim thread.
 #[derive(Resource)]
 pub struct Latest {
+    /// The tapped car being viewed (all zeros if there's none).
     pub car: CarSnapshot,
+    /// Every car in the world, for drawing.
+    pub cars: Vec<CarView>,
+    pub taps: Vec<TapInfo>,
+    /// The tap being viewed.
+    pub active: Option<CarId>,
     pub control: SimControl,
     pub bridge: BridgeStatus,
     pub events_dropped: u64,
@@ -62,6 +81,24 @@ impl Default for Capture {
     }
 }
 
+impl Capture {
+    pub fn push(&mut self, event: &BusEvent) {
+        self.ids.push(event);
+        self.diff.push(event);
+        self.log.push(*event);
+    }
+}
+
+/// The captures of the taps not being viewed.
+#[derive(Resource, Default)]
+pub struct OtherTaps(pub HashMap<CarId, Capture>);
+
+impl Latest {
+    pub fn view(&self, id: CarId) -> Option<&CarView> {
+        self.cars.iter().find(|c| c.id == id)
+    }
+}
+
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FrameSet {
     /// Copy state out of the sim thread.
@@ -76,6 +113,9 @@ impl Plugin for SyncPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Latest {
             car: CarSnapshot::default(),
+            cars: Vec::new(),
+            taps: Vec::new(),
+            active: None,
             control: SimControl::default(),
             bridge: BridgeStatus::Disabled,
             events_dropped: 0,
@@ -85,17 +125,23 @@ impl Plugin for SyncPlugin {
             tx_jobs: Vec::new(),
         })
         .insert_resource(Capture::default())
+        .insert_resource(OtherTaps::default())
         .configure_sets(Update, (FrameSet::Pull, FrameSet::Apply).chain())
         .add_systems(Update, pull.in_set(FrameSet::Pull));
     }
 }
 
-fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>) {
-    let (car, control, bridge, events, dropped, tx_jobs) = {
+fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>, mut others: ResMut<OtherTaps>) {
+    let (car, cars, taps, active, control, bridge, events, dropped, tx_jobs) = {
         let mut g = sim.0.lock();
-        let tx_jobs = g.tx.views();
+        let tx_jobs = g.world.active_full().map(|f| f.tx.views()).unwrap_or_default();
+        let taps: Vec<TapInfo> =
+            g.world.cars().iter().filter(|c| c.tapped()).map(|c| TapInfo { id: c.id, locked: c.locked }).collect();
         (
-            g.car.snapshot(),
+            g.world.active_snapshot(),
+            g.world.views(),
+            taps,
+            g.world.active(),
             g.control.clone(),
             g.bridge.clone(),
             std::mem::take(&mut g.events),
@@ -104,18 +150,32 @@ fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>)
         )
     };
 
+    // Switching taps: park the old capture, bring back the new one's.
+    let switched = active != latest.active;
+    if switched {
+        if let Some(old) = latest.active {
+            others.0.insert(old, std::mem::take(&mut *capture));
+        }
+        *capture = active.and_then(|id| others.0.remove(&id)).unwrap_or_default();
+        latest.trace.clear();
+    }
+    others.0.retain(|id, _| taps.iter().any(|t| t.id == *id));
+
     let dt = (car.now - latest.car.now).as_secs_f64();
-    if dt > 0.0 {
+    if dt > 0.0 && !switched {
         let busy = (car.bus_busy.saturating_sub(latest.car.bus_busy)).as_secs_f64();
         let k = (dt / 0.5).min(1.0); // about 0.5 s of smoothing in sim time
         latest.bus_load += (busy / dt - latest.bus_load) * k;
-        latest.frame_rate += (events.len() as f64 / dt - latest.frame_rate) * k;
+        let seen = events.iter().filter(|(id, _)| Some(*id) == active).count();
+        latest.frame_rate += (seen as f64 / dt - latest.frame_rate) * k;
     }
 
-    for event in &events {
-        capture.ids.push(event);
-        capture.diff.push(event);
-        capture.log.push(*event);
+    for (id, event) in &events {
+        if Some(*id) == active {
+            capture.push(event);
+        } else if taps.iter().any(|t| t.id == *id) {
+            others.0.entry(*id).or_default().push(event);
+        }
     }
     if car.now < latest.car.now {
         latest.trace.clear(); // a new mission restarted the clock
@@ -136,6 +196,9 @@ fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>)
         }
     }
     latest.car = car;
+    latest.cars = cars;
+    latest.taps = taps;
+    latest.active = active;
     latest.control = control;
     latest.bridge = bridge;
     latest.events_dropped = dropped;
