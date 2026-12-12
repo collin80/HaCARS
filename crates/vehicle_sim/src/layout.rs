@@ -14,7 +14,9 @@ use std::fmt;
 use std::time::Duration;
 
 use can_core::uds::FUNCTIONAL_ID;
-use can_core::{BusConfig, BusId, CanFrame, CanId, ChecksumSpec, DbError, MessageDef, NodeId, SignalDb, SignalDef};
+use can_core::{
+    AuthSpec, BusConfig, BusId, CanFrame, CanId, ChecksumSpec, DbError, MessageDef, NodeId, SignalDb, SignalDef,
+};
 
 use crate::diag::DiagSpec;
 use crate::ids::IdsSpec;
@@ -140,6 +142,8 @@ pub enum SignalRole {
     Counter,
     /// Written by the message's [`ChecksumSpec`] after everything else.
     Checksum,
+    /// The authentication code, written by the message's [`AuthSpec`] just before the checksum.
+    Mac,
     /// Always this raw value. Noise for the player to rule out.
     Constant(u64),
 }
@@ -155,6 +159,9 @@ pub struct MessageSpec {
     /// One role per signal in `def.signals`.
     pub roles: Vec<SignalRole>,
     pub checksum: Option<ChecksumSpec>,
+    /// How the message proves who sent it. The counter is then the visible
+    /// part of the freshness value.
+    pub auth: Option<AuthSpec>,
     /// Whether receivers reject frames with a bad checksum, a stale counter
     /// or the wrong length.
     pub receiver_checks: bool,
@@ -171,6 +178,7 @@ impl MessageSpec {
             jitter: Duration::ZERO,
             roles: Vec::new(),
             checksum: None,
+            auth: None,
             receiver_checks: false,
             max_counter_delta: 2,
         }
@@ -189,6 +197,11 @@ impl MessageSpec {
 
     pub fn checksum(mut self, spec: ChecksumSpec) -> Self {
         self.checksum = Some(spec);
+        self
+    }
+
+    pub fn auth(mut self, spec: AuthSpec) -> Self {
+        self.auth = Some(spec);
         self
     }
 
@@ -280,6 +293,11 @@ pub enum LayoutError {
     ChecksumMismatch {
         message: String,
     },
+    /// The MAC signal has to be exactly the bytes the spec writes, after the
+    /// checksum, in a message with a counter.
+    AuthMismatch {
+        message: String,
+    },
     BadCounter {
         message: String,
     },
@@ -300,6 +318,7 @@ impl fmt::Display for LayoutError {
             Self::ChecksumMismatch { message } => {
                 write!(f, "{message}: checksum signal and checksum spec disagree")
             }
+            Self::AuthMismatch { message } => write!(f, "{message}: MAC signal and authentication spec disagree"),
             Self::BadCounter { message } => write!(f, "{message}: counter must be 1..=32 bits"),
             Self::ZeroPeriod { message } => write!(f, "{message}: period must be non-zero"),
         }
@@ -408,6 +427,21 @@ impl VehicleLayout {
                     }
                 }
                 _ => return Err(LayoutError::ChecksumMismatch { message }),
+            }
+            let mac_signal = m.signals_with_roles().find(|(_, r)| *r == SignalRole::Mac).map(|(s, _)| s);
+            let mac_fits = match (mac_signal, &m.auth) {
+                (None, None) => true,
+                (Some(sig), Some(spec)) => {
+                    let checksum_first = m.checksum.is_none_or(|c| c.bytes().end <= spec.first);
+                    let own = spec.mac_start(m.def.len).map(|at| at * 8..m.def.len * 8);
+                    checksum_first
+                        && m.counter_signal().is_some()
+                        && own.is_some_and(|own| sig.bit_positions().map(usize::from).eq(own))
+                }
+                _ => false,
+            };
+            if !mac_fits {
+                return Err(LayoutError::AuthMismatch { message });
             }
             if let Some(c) = m.counter_signal() {
                 if c.length > 32 {

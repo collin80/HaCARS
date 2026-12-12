@@ -19,6 +19,8 @@ mod seat;
 mod tap;
 mod tools;
 
+pub(crate) use tools::crack_selected;
+
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraOutputMode, Viewport};
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;

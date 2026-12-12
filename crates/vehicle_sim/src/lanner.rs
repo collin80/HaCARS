@@ -6,6 +6,12 @@
 //! - Those messages have **end-to-end protection**: a CRC-16 in the first two
 //!   bytes, an 8-bit counter in the third, and a data ID per message that goes
 //!   into the CRC but never onto the bus.
+//! - The two that move or light up the car, `ABS_Motion` and `SCM_Switches`, are also
+//!   **authenticated**: the last four bytes are a MAC that takes the car's key,
+//!   and the counter is the low end of a 32-bit freshness value. The engine's
+//!   message was left without, so it can still be forged.
+//! - The weakness is where the key is kept. The cluster needs it to check those
+//!   messages, and its diagnostics will [read it out](NETWORK_KEY_DID) to anyone.
 //! - The radio sits on a classic bus, and gets only classic messages.
 //!
 //! No ID means the same as on the older cars, so to the player's signal
@@ -13,8 +19,9 @@
 
 use std::time::Duration;
 
-use can_core::{BusId, CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
+use can_core::{AuthSpec, BusId, CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
 
+use crate::diag::DidSource;
 use crate::ids::IdsSpec;
 use crate::layout::{BusSpec, EcuKind, MessageSpec, Route, Semantic, SignalRole, VehicleLayout, open_to_diagnostics};
 use crate::reference::kestrel_diag;
@@ -24,6 +31,9 @@ pub const DRIVE: BusId = BusId(0);
 pub const BODY: BusId = BusId(1);
 pub const MEDIA: BusId = BusId(2);
 
+/// Left in the cluster's diagnostics by whoever installed the keys at the factory.
+pub const NETWORK_KEY_DID: u16 = 0x0410;
+
 pub fn kestrel_lanner() -> VehicleLayout {
     let id = CanId::Standard;
     let route = |raw, from, to| Route { id: id(raw), from, to };
@@ -31,6 +41,9 @@ pub fn kestrel_lanner() -> VehicleLayout {
     for d in &mut diag {
         d.key.rotate = (d.key.rotate + 7) % 16;
         d.key.xor ^= 0x6A35;
+        if d.ecu == EcuKind::Cluster {
+            d.dids.push((NETWORK_KEY_DID, DidSource::NetworkKey));
+        }
     }
     let mut layout = VehicleLayout {
         make: "Kestrel Next".into(),
@@ -70,6 +83,17 @@ fn protected(raw: u16, name: &str, len: usize, sender: EcuKind, period_ms: u64, 
         .receiver_checks(true)
 }
 
+/// How many bytes of the MAC are sent.
+const MAC_LEN: usize = 4;
+
+/// A protected message that only the holders of the key can send.
+fn authenticated(raw: u16, name: &str, len: usize, sender: EcuKind, period_ms: u64, data_id: u16) -> MessageSpec {
+    let at = (len - MAC_LEN) as u16 * 8;
+    protected(raw, name, len, sender, period_ms, data_id)
+        .signal(SignalDef::little_endian(format!("{name}_MAC"), at, MAC_LEN as u8 * 8), SignalRole::Mac)
+        .auth(AuthSpec { first: 2, mac_len: MAC_LEN })
+}
+
 fn messages() -> Vec<MessageSpec> {
     use Semantic::*;
     use SignalRole::{Constant, Counter, Value};
@@ -94,7 +118,7 @@ fn messages() -> Vec<MessageSpec> {
             .signal(be("PCM_Calibration", 40, 64), Constant(0x0E11_7C05_5A20_9B00))
             .signal(le("PCM_Reserved", 56, 64), Constant(u64::MAX)),
         // Vehicle speed, and each wheel's own: five signals that nearly agree.
-        protected(0x0B2, "ABS_Motion", 32, EcuKind::Abs, 10, 0x5C1E)
+        authenticated(0x0B2, "ABS_Motion", 32, EcuKind::Abs, 10, 0x5C1E)
             .signal(kph(be("WheelSpeedFL", 4, 16)), Value(WheelSpeed(0)))
             .signal(kph(be("WheelSpeedFR", 6, 16)), Value(WheelSpeed(1)))
             .signal(kph(be("WheelSpeedRL", 8, 16)), Value(WheelSpeed(2)))
@@ -103,7 +127,7 @@ fn messages() -> Vec<MessageSpec> {
             .signal(le("BrakePedal", 18, 8).scale_offset(0.5, 0.0).range(0.0, 100.0).unit("%"), Value(BrakePedal))
             .signal(le("ABS_Config", 24, 32), Constant(0x0003_C5A0)),
         // On the older cars the switches had no protection at all.
-        protected(0x1C3, "SCM_Switches", 16, EcuKind::SteeringColumn, 20, 0x9D04)
+        authenticated(0x1C3, "SCM_Switches", 16, EcuKind::SteeringColumn, 20, 0x9D04)
             .signal(
                 le("SteeringAngle", 4, 16).signed().scale_offset(0.1, 0.0).range(-780.0, 780.0).unit("deg"),
                 Value(SteeringAngle),

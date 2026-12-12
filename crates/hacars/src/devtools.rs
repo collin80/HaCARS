@@ -22,6 +22,9 @@
 //! - `HACARS_BUS=2` then shows the third bus of that car, if it has one;
 //! - `HACARS_UDS="0:22F190;2:1003"` then sends those requests from the viewed
 //!   bus (ECU number, or `*` for all, then hex), half a second apart;
+//!   `3:0004` scans ECU 3's data IDs 0400 to 04FF instead;
+//! - `HACARS_CRACK=1` runs Crack on the drafted ID after six seconds and gives it
+//!   and Transmit the car's key;
 //! - `HACARS_FLOOD="25F#0000010000000000"` then sends that frame every 5 ms;
 //! - `HACARS_ORBIT="2.4,0.25,7"` aims the orbit camera (yaw, pitch, distance).
 
@@ -39,9 +42,9 @@ use crate::mission::grade::Verdict;
 use crate::mission::progress::PlayerSignal;
 use crate::sim::tester::Target;
 use crate::sim::transmit::TxJob;
-use crate::sync::{Latest, Sim};
+use crate::sync::{Capture, Latest, Sim};
 use crate::ui::fleet::TapNotes;
-use crate::ui::{Tab, UiState};
+use crate::ui::{Tab, UiState, crack_selected};
 
 pub struct DevToolsPlugin;
 
@@ -61,6 +64,9 @@ impl Plugin for DevToolsPlugin {
         }
         if let Some(plan) = std::env::var("HACARS_UDS").ok().and_then(|s| parse_uds(&s)) {
             app.insert_resource(AutoUds(plan, 3.0)).add_systems(Update, auto_uds);
+        }
+        if std::env::var_os("HACARS_CRACK").is_some() {
+            app.add_systems(Update, auto_crack);
         }
         if let Some([yaw, pitch, distance]) = std::env::var("HACARS_ORBIT").ok().and_then(|o| {
             let v: Vec<f32> = o.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -122,7 +128,7 @@ fn auto_tap(
         let now = g.world.now();
         if let Some(full) = g.world.active_full_mut() {
             let period = Duration::from_millis(5);
-            let job = TxJob { frame, period, next_due: now, counter: None, checksum: None, sent: 0 };
+            let job = TxJob { frame, period, next_due: now, counter: None, checksum: None, auth: None, sent: 0 };
             full.viewed_tx_mut().start(job, now);
         }
     }
@@ -144,6 +150,17 @@ fn parse_uds(spec: &str) -> Option<VecDeque<(Target, Vec<u8>)>> {
         .collect()
 }
 
+fn auto_crack(time: Res<Time>, sim: Res<Sim>, capture: Res<Capture>, mut ui: ResMut<UiState>, mut done: Local<bool>) {
+    if *done || time.elapsed_secs() < 6.0 {
+        return;
+    }
+    *done = true;
+    let key = sim.0.lock().world.active_full().map(|f| f.vehicle.network_key());
+    if let Some(key) = key {
+        crack_selected(&capture, &mut ui, key);
+    }
+}
+
 fn auto_uds(time: Res<Time>, mut plan: ResMut<AutoUds>, sim: Res<Sim>) {
     if time.elapsed_secs() < plan.1 {
         return;
@@ -153,7 +170,14 @@ fn auto_uds(time: Res<Time>, mut plan: ResMut<AutoUds>, sim: Res<Sim>) {
     let mut g = sim.0.lock();
     let now = g.world.now();
     if let Some(full) = g.world.active_full_mut() {
-        full.viewed_tx_mut().tester.request(target, &request, now);
+        let tester = &mut full.viewed_tx_mut().tester;
+        match (target, &request[..]) {
+            (Target::Ecu(ecu), &[0, page]) => {
+                let first = u16::from(page) << 8;
+                tester.scan(ecu, first..=first | 0xFF, now);
+            }
+            _ => tester.request(target, &request, now),
+        }
     }
 }
 

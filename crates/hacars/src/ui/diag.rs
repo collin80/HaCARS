@@ -12,6 +12,8 @@ use crate::sync::Latest;
 /// A change the UDS console makes to the sim's tester.
 pub(super) enum DiagCommand {
     Request(Target, Vec<u8>),
+    /// Read all 256 data IDs with this high byte.
+    Scan(u8, u8),
     KeepAlive(Option<Target>),
     ClearLog,
 }
@@ -41,7 +43,7 @@ impl Default for DiagDraft {
 }
 
 /// "22 F1 90" or "22F190".
-fn parse_hex(text: &str) -> Option<Vec<u8>> {
+pub(super) fn parse_hex(text: &str) -> Option<Vec<u8>> {
     let digits: Vec<u8> =
         text.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_digit(16).map(|d| d as u8)).collect::<Option<_>>()?;
     let (pairs, rest) = digits.as_chunks::<2>();
@@ -68,6 +70,7 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, cmds:
     let d = &mut state.diag;
     let mut ask = |request: Vec<u8>| cmds.push(TxCommand::Diag(DiagCommand::Request(d.target, request)));
     let mut target = d.target;
+    let mut scans = Vec::new();
     ui.horizontal(|ui| {
         ui.label("Ask");
         egui::ComboBox::from_id_salt("uds-target").width(210.0).selected_text(target_label(target)).show_ui(ui, |ui| {
@@ -121,6 +124,19 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, cmds:
         {
             ask(read_request(id));
         }
+        let page = id.map(|id| (id >> 8) as u8);
+        let ecu = if let Target::Ecu(n) = d.target { Some(n) } else { None };
+        let scan = ui.add_enabled(page.is_some() && ecu.is_some(), egui::Button::new("Scan"));
+        let scan = scan.on_hover_text(format!(
+            "Try all 256 data IDs from {0:02X}00 to {0:02X}FF and list those that exist. An intrusion \
+             detection system will notice so many requests.",
+            page.unwrap_or(0)
+        ));
+        if scan.on_disabled_hover_text("Pick one ECU first").clicked()
+            && let (Some(page), Some(ecu)) = (page, ecu)
+        {
+            scans.push((ecu, page));
+        }
         hex_field(ui, &mut d.value, 80.0, "value");
         let write = id.zip(parse_hex(&d.value));
         let button = ui.add_enabled(write.is_some(), egui::Button::new("Write"));
@@ -158,6 +174,7 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, cmds:
         }
     });
     d.target = target;
+    cmds.extend(scans.into_iter().map(|(ecu, page)| TxCommand::Diag(DiagCommand::Scan(ecu, page))));
     ui.horizontal(|ui| {
         let keeping = latest.keeping_alive;
         let mut on = keeping.is_some();
@@ -184,6 +201,7 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, cmds:
                 Entry::Request(b) => (ATTACKER, hex(b), uds::describe(b)),
                 Entry::Response(b) if b.first() == Some(&sid::NEGATIVE) => (WARN, hex(b), uds::describe(b)),
                 Entry::Response(b) => (GOOD, hex(b), uds::describe(b)),
+                Entry::Note(text) => (DIM, String::new(), text.clone()),
                 Entry::Problem(why) => (BAD, String::new(), why.clone()),
             };
             ui.horizontal_wrapped(|ui| {

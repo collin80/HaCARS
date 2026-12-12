@@ -8,8 +8,9 @@
 
 use std::time::Duration;
 
+use can_core::auth::complete_freshness;
 use can_core::uds::FUNCTIONAL_ID;
-use can_core::{Bus, BusEvent, BusId, CanFrame, CanId, NodeId, RollingCounter, SimTime};
+use can_core::{Bus, BusEvent, BusId, CanFrame, CanId, MacKey, NodeId, RollingCounter, SimTime};
 
 use crate::diag::{Context, DiagServer};
 use crate::dynamics::{self, VehicleParams};
@@ -47,6 +48,8 @@ impl Default for VehicleConfig {
 pub enum RejectReason {
     BadChecksum,
     StaleCounter,
+    /// Made without the key, or a replay of an old frame.
+    BadMac,
     WrongLength,
 }
 
@@ -86,6 +89,8 @@ struct TxSchedule {
 #[derive(Clone, Debug, Default)]
 struct RxCheck {
     last_counter: Option<u64>,
+    /// The lowest freshness value still accepted.
+    freshness: u32,
 }
 
 pub struct Vehicle {
@@ -104,6 +109,8 @@ pub struct Vehicle {
     diag: Vec<DiagServer>,
     ids: Option<Ids>,
     vin: String,
+    /// Every ECU that sends or checks authenticated messages has this one key.
+    key: MacKey,
     rng: SimRng,
     /// Separate, so diagnostics don't change the timing of everything else.
     diag_rng: SimRng,
@@ -118,15 +125,23 @@ impl Vehicle {
         let mut rng = SimRng::new(config.seed);
         let ecus = EcuKind::ALL.iter().map(|&k| standard_ecu(k, config.odometer_km)).collect();
         // Random phase offsets, so messages aren't all sent on the same millisecond.
-        let tx = layout
+        let mut auth_rng = SimRng::new(config.seed ^ 0x5EC0_C0DE);
+        let key = (u128::from(auth_rng.next_u64()) << 64 | u128::from(auth_rng.next_u64())).to_be_bytes();
+        let tx: Vec<TxSchedule> = layout
             .messages
             .iter()
             .map(|m| {
                 let phase = config.start + Duration::from_nanos(rng.below(m.period.as_nanos() as u64));
-                TxSchedule { nominal: phase, due: phase, counter: rng.below(16) }
+                let mut counter = rng.below(16);
+                if m.auth.is_some() {
+                    // Freshness counts on from all the earlier drives.
+                    counter += (256 + auth_rng.below(4096)) << 8;
+                }
+                TxSchedule { nominal: phase, due: phase, counter }
             })
             .collect();
-        let rx = vec![vec![RxCheck::default(); layout.messages.len()]; layout.buses.len()];
+        let first = tx.iter().map(|t| RxCheck { last_counter: None, freshness: t.counter as u32 }).collect();
+        let rx = vec![first; layout.buses.len()];
         let buses = layout.buses.iter().enumerate().map(|(i, b)| Bus::with_id(BusId(i as u8), b.config)).collect();
         Ok(Self {
             params: config.params,
@@ -138,6 +153,7 @@ impl Vehicle {
             diag: layout.diag.iter().map(DiagServer::new).collect(),
             ids: layout.ids.map(Ids::new),
             vin: make_vin(&layout.make, &layout.model, config.seed),
+            key: MacKey::new(key),
             rng,
             diag_rng: SimRng::new(config.seed ^ 0xD1A6),
             now: config.start,
@@ -187,6 +203,11 @@ impl Vehicle {
     /// The vehicle identification number, as the ECUs report it.
     pub fn vin(&self) -> &str {
         &self.vin
+    }
+
+    /// The secret behind its authenticated messages. Every car has its own.
+    pub fn network_key(&self) -> [u8; 16] {
+        self.key.bytes()
     }
 
     /// The car's intrusion detection, if it has any.
@@ -279,7 +300,7 @@ impl Vehicle {
         for (spec, tx) in self.layout.messages.iter().zip(&mut self.tx) {
             while tx.due <= self.now {
                 let ecu = &self.ecus[spec.sender.index()];
-                let frame = build_frame(spec, ecu.as_ref(), &self.state, tx.counter);
+                let frame = build_frame(spec, ecu.as_ref(), &self.state, tx.counter, &self.key);
                 let bus = self.layout.bus_of(spec.sender).expect("layout was validated");
                 self.buses[bus.index()].submit(frame, tx.due, spec.sender.node_id());
                 self.stats.frames_sent_by_ecus += 1;
@@ -316,6 +337,7 @@ impl Vehicle {
                 ecu: self.ecus[spec.ecu.index()].as_mut(),
                 state: &self.state,
                 vin: &self.vin,
+                key: &self.key.bytes(),
                 rng: &mut self.diag_rng,
             };
             server.on_frame(&event.frame, event.timestamp, &mut ctx);
@@ -345,7 +367,7 @@ impl Vehicle {
             return; // Nobody on this bus expects it.
         }
         if spec.receiver_checks {
-            if let Err(reason) = check_frame(spec, &event.frame, &mut self.rx[event.bus.index()][index]) {
+            if let Err(reason) = check_frame(spec, &event.frame, &self.key, &mut self.rx[event.bus.index()][index]) {
                 self.stats.frames_rejected += 1;
                 self.stats.last_rejection = Some(Rejection {
                     timestamp: event.timestamp,
@@ -384,10 +406,11 @@ fn make_vin(make: &str, model: &str, seed: u64) -> String {
     format!("0{maker}{code}{middle}TH{:06}", rng.below(1_000_000))
 }
 
-/// Fills a frame for `spec`: values first, then counter and constants, and
-/// the checksum last.
-pub fn build_frame(spec: &MessageSpec, ecu: &dyn Ecu, state: &VehicleState, counter: u64) -> CanFrame {
+/// Fills a frame for `spec`: values first, then counter and constants, then
+/// the MAC, and the checksum last.
+pub fn build_frame(spec: &MessageSpec, ecu: &dyn Ecu, state: &VehicleState, counter: u64, key: &MacKey) -> CanFrame {
     let mut frame = spec.def.empty_frame().expect("layout was validated");
+    let id = frame.id();
     let data = frame.data_mut();
     for (signal, role) in spec.def.signals.iter().zip(&spec.roles) {
         // Signals were validated to fit, so these can't fail.
@@ -395,8 +418,11 @@ pub fn build_frame(spec: &MessageSpec, ecu: &dyn Ecu, state: &VehicleState, coun
             SignalRole::Value(semantic) => signal.encode(data, ecu.signal_value(semantic, state)),
             SignalRole::Counter => signal.insert_raw(data, counter),
             SignalRole::Constant(raw) => signal.insert_raw(data, raw),
-            SignalRole::Checksum => Ok(()),
+            SignalRole::Checksum | SignalRole::Mac => Ok(()),
         };
+    }
+    if let Some(auth) = &spec.auth {
+        auth.apply(key, id, data, counter as u32);
     }
     if let Some(checksum) = &spec.checksum {
         checksum.apply(data);
@@ -404,7 +430,7 @@ pub fn build_frame(spec: &MessageSpec, ecu: &dyn Ecu, state: &VehicleState, coun
     frame
 }
 
-fn check_frame(spec: &MessageSpec, frame: &CanFrame, rx: &mut RxCheck) -> Result<(), RejectReason> {
+fn check_frame(spec: &MessageSpec, frame: &CanFrame, key: &MacKey, rx: &mut RxCheck) -> Result<(), RejectReason> {
     if frame.len() != spec.def.len {
         return Err(RejectReason::WrongLength);
     }
@@ -420,6 +446,13 @@ fn check_frame(spec: &MessageSpec, frame: &CanFrame, rx: &mut RxCheck) -> Result
             if !counter.is_fresh(prev, value, spec.max_counter_delta) {
                 return Err(RejectReason::StaleCounter);
             }
+        }
+        if let Some(auth) = &spec.auth {
+            let freshness = complete_freshness(rx.freshness, value, counter_sig.length);
+            if !auth.verify(key, frame.id(), frame.data(), freshness) {
+                return Err(RejectReason::BadMac);
+            }
+            rx.freshness = freshness.wrapping_add(1);
         }
         rx.last_counter = Some(value);
     }

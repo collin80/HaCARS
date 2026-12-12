@@ -9,17 +9,19 @@ use std::time::Duration;
 
 use bevy_egui::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use can_core::log::parse_frame;
-use can_core::{CanFrame, CanId, ChecksumAlgorithm, ChecksumGuess, ChecksumSpec, CounterGuess, SignalDef, SimTime};
+use can_core::{
+    AuthSpec, CanFrame, CanId, ChecksumAlgorithm, ChecksumGuess, ChecksumSpec, CounterGuess, MacKey, SignalDef, SimTime,
+};
 use vehicle_sim::RejectReason;
 
-use super::diag::DiagCommand;
+use super::diag::{DiagCommand, parse_hex};
 use super::tap::lerp;
 use super::{ATTACKER, BAD, DIM, GOOD, HOT, MINE, NORMAL, PlotRef, Tab, UiState, WARN};
 use crate::game::Game;
 use crate::mission::data::{Check, Tool};
 use crate::mission::progress::{KESTREL, PlayerSignal, Progress};
 use crate::sim::traffic::{DiffHit, DiffPhase};
-use crate::sim::transmit::{AutoCounter, Transmitter, TxJob};
+use crate::sim::transmit::{AutoAuth, AutoCounter, Transmitter, TxJob};
 use crate::sync::{Capture, Latest};
 
 /// A row of buttons for the IDs seen so far; picks the editor's ID.
@@ -604,6 +606,12 @@ pub(super) struct TxDraft {
     pub checksum_byte: usize,
     pub checksum_data_id_on: bool,
     pub checksum_data_id: u16,
+    pub auth_on: bool,
+    pub auth: AuthSpec,
+    /// In hex, as typed. Crack uses it too.
+    pub auth_key: String,
+    /// Why the last send didn't go out.
+    pub problem: Option<String>,
     /// Index into the player's saved signals, for the frame builder.
     pub build_signal: usize,
     pub build_value: f64,
@@ -624,6 +632,10 @@ impl Default for TxDraft {
             checksum_byte: 7,
             checksum_data_id_on: false,
             checksum_data_id: 0,
+            auth_on: false,
+            auth: AuthSpec { first: 2, mac_len: 4 },
+            auth_key: String::new(),
+            problem: None,
             build_signal: 0,
             build_value: 0.0,
         }
@@ -632,8 +644,8 @@ impl Default for TxDraft {
 
 /// An edit the Transmit tool asks the sim thread to make.
 pub(super) enum TxCommand {
-    SendOnce(CanFrame),
-    Start(TxJob),
+    SendOnce(Box<TxJob>),
+    Start(Box<TxJob>),
     Stop(usize),
     StopAll,
     Replay(Vec<(Duration, CanFrame)>),
@@ -643,8 +655,8 @@ pub(super) enum TxCommand {
 /// Applies a transmit command to the sim's transmitter, under its lock.
 pub(super) fn apply_tx(tx: &mut Transmitter, now: SimTime, cmd: TxCommand) {
     match cmd {
-        TxCommand::SendOnce(frame) => tx.once.push(frame),
-        TxCommand::Start(job) => tx.start(job, now),
+        TxCommand::SendOnce(job) => tx.send_once(*job),
+        TxCommand::Start(job) => tx.start(*job, now),
         TxCommand::Stop(i) => {
             if i < tx.jobs.len() {
                 tx.jobs.remove(i);
@@ -657,6 +669,10 @@ pub(super) fn apply_tx(tx: &mut Transmitter, now: SimTime, cmd: TxCommand) {
         }
         TxCommand::Replay(frames) => tx.replay(frames, now),
         TxCommand::Diag(DiagCommand::Request(target, request)) => tx.tester.request(target, &request, now),
+        TxCommand::Diag(DiagCommand::Scan(ecu, page)) => {
+            let first = u16::from(page) << 8;
+            tx.tester.scan(ecu, first..=first | 0xFF, now);
+        }
         TxCommand::Diag(DiagCommand::KeepAlive(target)) => tx.tester.set_keepalive(target, now),
         TxCommand::Diag(DiagCommand::ClearLog) => tx.tester.clear_log(),
     }
@@ -698,56 +714,65 @@ fn draft_checksum(d: &TxDraft) -> ChecksumSpec {
     }
 }
 
-/// Builds the base frame and integrity options from the draft, or an error to
-/// show the player.
-fn build_from_draft(
-    d: &TxDraft,
-    capture: &Capture,
-) -> Result<(CanFrame, Option<AutoCounter>, Option<ChecksumSpec>), String> {
+/// Builds a send from the draft, or says what's wrong with it. With a MAC, the
+/// freshness value still has to be [found](find_freshness).
+fn build_from_draft(d: &TxDraft, capture: &Capture) -> Result<TxJob, String> {
     let frame = parse_frame(&d.raw).map_err(|e| e.to_string())?;
     let counter = if d.counter_on {
         let def = draft_counter_def(d);
         if !def.fits(frame.len()) {
             return Err("The counter field doesn't fit in this frame.".into());
         }
-        let modulus = 1u64 << def.length.min(63);
         let step = d.counter_step.max(1);
-        let value = if d.seed_counter {
-            capture
-                .ids
-                .get(frame.id())
-                .and_then(|s| def.extract_raw(s.last.data()))
-                .map_or(0, |seen| (seen + step) % modulus)
-        } else {
-            0
-        };
+        let seen = capture.ids.get(frame.id()).and_then(|s| def.extract_raw(s.last.data()));
+        let value = seen.filter(|_| d.seed_counter).map_or(0, |seen| seen + step);
         Some(AutoCounter { def, value, step })
     } else {
         None
     };
-    let checksum = if d.checksum_on {
-        let spec = draft_checksum(d);
-        if spec.bytes().end > frame.len() {
-            return Err("The checksum byte is outside this frame.".into());
+    let checksum = d.checksum_on.then(|| draft_checksum(d));
+    if checksum.is_some_and(|c| c.bytes().end > frame.len()) {
+        return Err("The checksum byte is outside this frame.".into());
+    }
+    let auth = if d.auth_on {
+        let key = parse_key(&d.auth_key).ok_or("The MAC needs a key of 16 bytes (32 hex digits).")?;
+        if counter.is_none() {
+            return Err("The MAC needs the counter too: turn on Auto counter.".into());
         }
-        Some(spec)
+        if d.auth.mac_start(frame.len()).is_none() {
+            return Err("The MAC doesn't fit in this frame.".into());
+        }
+        Some(AutoAuth { spec: d.auth, key })
     } else {
         None
     };
-    Ok((frame, counter, checksum))
+    let period = Duration::from_secs_f64((d.period_ms / 1000.0).max(0.001));
+    Ok(TxJob { frame, period, next_due: SimTime::ZERO, counter, checksum, auth, sent: 0 })
 }
 
-/// Finalizes a one-shot frame: stamp the first counter value and the checksum.
-fn finalize_once(frame: CanFrame, counter: &Option<AutoCounter>, checksum: &Option<ChecksumSpec>) -> CanFrame {
-    let mut frame = frame;
-    let data = frame.data_mut();
-    if let Some(c) = counter {
-        let _ = c.def.insert_raw(data, c.value);
-    }
-    if let Some(cs) = checksum {
-        cs.apply(data);
-    }
-    frame
+/// A key as the UDS tab shows it, with or without the 3 bytes before it in the answer.
+fn parse_key(text: &str) -> Option<MacKey> {
+    let bytes = parse_hex(text)?;
+    let key = if bytes.len() == 19 && bytes[0] == 0x62 { &bytes[3..] } else { &bytes[..] };
+    key.try_into().ok().map(MacKey::new)
+}
+
+/// The freshness value of a recently captured frame. It's only to be found
+/// with the right key. Slow if the key is wrong, so not for every frame.
+fn find_freshness(auth: &AutoAuth, id: CanId, counter: &SignalDef, capture: &Capture) -> Option<u32> {
+    // Not just the last one: it might be a frame that somebody forged badly.
+    let recent = capture.ids.get(id)?.history.iter().rev().take(3);
+    recent.into_iter().find_map(|(_, f)| auth.spec.find_freshness(&auth.key, id, f.data(), counter))
+}
+
+/// Gives a send with a MAC its freshness value.
+fn freshen(job: &mut TxJob, capture: &Capture) -> Result<(), String> {
+    let (Some(auth), Some(counter)) = (&job.auth, &mut job.counter) else { return Ok(()) };
+    let id = job.frame.id();
+    let found = find_freshness(auth, id, &counter.def, capture)
+        .ok_or_else(|| format!("Not sent: no captured {id} frame has a MAC this key could have made."))?;
+    counter.value = u64::from(found) + counter.step;
+    Ok(())
 }
 
 pub(super) fn transmit_view(
@@ -828,7 +853,8 @@ pub(super) fn transmit_view(
         });
 
         // --- Integrity -------------------------------------------------------
-        egui::CollapsingHeader::new("Rolling counter & checksum").default_open(false).show(ui, |ui| {
+        let in_use = d.counter_on || d.checksum_on || d.auth_on;
+        egui::CollapsingHeader::new("Rolling counter & checksum").default_open(in_use).show(ui, |ui| {
             ui.checkbox(&mut d.counter_on, "Auto counter")
                 .on_hover_text("Writes an incrementing value each send, so a counter check sees a fresh frame.");
             if d.counter_on {
@@ -862,6 +888,23 @@ pub(super) fn transmit_view(
                 });
                 ui.small("The Crack tab can work these out for you and fill them in.");
             }
+            // Only the newest cars authenticate messages, and they use CAN FD for it.
+            if d.auth_on || parse_frame(&d.raw).is_ok_and(|f| f.is_fd()) {
+                ui.add_space(4.0);
+                ui.checkbox(&mut d.auth_on, "Auto MAC").on_hover_text(MAC_HELP);
+                if d.auth_on {
+                    ui.horizontal(|ui| {
+                        ui.label("key");
+                        key_field(ui, &mut d.auth_key);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("covers from byte");
+                        ui.add(egui::DragValue::new(&mut d.auth.first).range(0..=63));
+                        ui.label("· MAC bytes at the end");
+                        ui.add(egui::DragValue::new(&mut d.auth.mac_len).range(1..=16));
+                    });
+                }
+            }
         });
 
         // --- Send controls ---------------------------------------------------
@@ -873,23 +916,23 @@ pub(super) fn transmit_view(
         let built = build_from_draft(&state.tx, capture);
         ui.horizontal_wrapped(|ui| {
             match &built {
-                Ok((frame, counter, checksum)) => {
+                Ok(job) => {
+                    let mut send = |command: fn(Box<TxJob>) -> TxCommand| {
+                        let mut job = Box::new(job.clone());
+                        state.tx.problem = freshen(&mut job, capture).err();
+                        if state.tx.problem.is_none() {
+                            cmds.push(command(job));
+                        }
+                    };
                     if ui.button("Send once").clicked() {
-                        cmds.push(TxCommand::SendOnce(finalize_once(*frame, counter, checksum)));
+                        send(TxCommand::SendOnce);
                     }
                     if ui
                         .button(RichText::new("Send repeating").strong())
                         .on_hover_text("Inject this frame at the period above until you stop it")
                         .clicked()
                     {
-                        cmds.push(TxCommand::Start(TxJob {
-                            frame: *frame,
-                            period: Duration::from_secs_f64((state.tx.period_ms / 1000.0).max(0.001)),
-                            next_due: SimTime::ZERO,
-                            counter: counter.clone(),
-                            checksum: *checksum,
-                            sent: 0,
-                        }));
+                        send(TxCommand::Start);
                     }
                 }
                 Err(why) => {
@@ -900,6 +943,10 @@ pub(super) fn transmit_view(
                 cmds.push(TxCommand::StopAll);
             }
         });
+
+        if let Some(why) = &state.tx.problem {
+            ui.colored_label(WARN, why);
+        }
 
         // --- Replay ----------------------------------------------------------
         if ui
@@ -928,6 +975,9 @@ pub(super) fn transmit_view(
                     if job.has_checksum {
                         ui.small("+checksum");
                     }
+                    if job.has_mac {
+                        ui.small("+MAC");
+                    }
                     if ui.small_button("Stop").clicked() {
                         cmds.push(TxCommand::Stop(i));
                     }
@@ -949,14 +999,20 @@ pub(super) fn transmit_view(
             let reason = match r.reason {
                 RejectReason::BadChecksum => "bad checksum",
                 RejectReason::StaleCounter => "stale counter",
+                RejectReason::BadMac => "wrong MAC",
                 RejectReason::WrongLength => "wrong length",
             };
             let on = match &latest.car.buses[..] {
                 [_] => String::new(),
                 buses => buses.get(r.bus.index()).map_or(String::new(), |b| format!(" on {}", b.name)),
             };
-            ui.colored_label(BAD, format!("Last rejected: {}{on} — {reason}", r.id))
-                .on_hover_text("A receiver dropped your frame. Fix the counter or checksum and try again.");
+            ui.colored_label(BAD, format!("Last rejected: {}{on} — {reason}", r.id)).on_hover_text(match r.reason {
+                RejectReason::BadMac => {
+                    "Counter and checksum were fine, but the message authentication code wasn't: whoever sent \
+                         this doesn't have the key, or it's a recording."
+                }
+                _ => "A receiver dropped this frame. Fix the counter or checksum and try again.",
+            });
         }
     });
 }
@@ -977,7 +1033,68 @@ pub(super) struct SolveState {
     id: Option<CanId>,
     counters: Vec<CounterGuess>,
     checksums: Vec<ChecksumGuess>,
+    /// How many bytes at the end change every time.
+    noisy_tail: usize,
+    /// The last key tried: the MAC's place and the freshness value if it fits.
+    key: Option<Option<(AuthSpec, u32)>>,
     ran: bool,
+}
+
+impl SolveState {
+    fn analyse(id: CanId, samples: &[Vec<u8>]) -> Self {
+        let refs: Vec<&[u8]> = samples.iter().map(Vec::as_slice).collect();
+        Self {
+            id: Some(id),
+            counters: can_core::find_counters(&refs),
+            checksums: can_core::find_checksums(&refs),
+            noisy_tail: can_core::auth::noisy_tail(&refs),
+            key: None,
+            ran: true,
+        }
+    }
+
+    /// The counter that goes into the MAC as the visible part of the freshness value.
+    fn auth_counter(&self) -> Option<SignalDef> {
+        let c = self.counters.iter().find(|c| c.length == 8)?;
+        Some(SignalDef::little_endian("counter", c.start_bit, c.length))
+    }
+
+    fn try_key(&mut self, key: MacKey, counter: &SignalDef, capture: &Capture) {
+        let Some(id) = self.id else { return };
+        let first = self.checksums.first().filter(|g| g.spec.byte_index == 0).map_or(0, |g| g.spec.bytes().end);
+        let spec = AuthSpec { first, mac_len: self.noisy_tail };
+        self.key = Some(find_freshness(&AutoAuth { spec, key }, id, counter, capture).map(|f| (spec, f)));
+    }
+}
+
+/// The latest frames of one ID, oldest first.
+fn recent_samples(capture: &Capture, id: CanId) -> Vec<Vec<u8>> {
+    let history = capture.ids.get(id).map(|s| s.history.iter().rev().take(128).rev());
+    history.into_iter().flatten().map(|(_, f)| f.data().to_vec()).collect()
+}
+
+/// Analyses the selected ID and fills in `key`, as a player would. For screenshots.
+pub(crate) fn crack_selected(capture: &Capture, state: &mut UiState, key: [u8; 16]) {
+    let Some(id) = state.editor.can_id() else { return };
+    state.solve = SolveState::analyse(id, &recent_samples(capture, id));
+    state.tx.auth_key = can_core::uds::hex(&key);
+    if let Some(counter) = state.solve.auth_counter() {
+        state.solve.try_key(MacKey::new(key), &counter, capture);
+    }
+    if let Some(frame) = capture.ids.get(id).map(|s| s.last) {
+        state.tx.raw = frame.to_string();
+    }
+    if let Some(Some((spec, _))) = state.solve.key {
+        let d = &mut state.tx;
+        (d.auth_on, d.auth) = (true, spec);
+        if let Some(c) = state.solve.auth_counter() {
+            (d.counter_on, d.counter_start_bit, d.counter_len) = (true, c.start_bit, c.length);
+        }
+        if let Some(g) = state.solve.checksums.first() {
+            (d.checksum_on, d.checksum_algo, d.checksum_byte) = (true, g.spec.algorithm, g.spec.byte_index);
+            (d.checksum_data_id_on, d.checksum_data_id) = (g.spec.data_id.is_some(), g.spec.data_id.unwrap_or(0));
+        }
+    }
 }
 
 pub(super) fn solver_view(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
@@ -990,10 +1107,7 @@ pub(super) fn solver_view(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
         ui.weak("Pick an ID above.");
         return;
     };
-    let samples: Vec<Vec<u8>> = match capture.ids.get(id) {
-        Some(s) => s.history.iter().rev().take(128).rev().map(|(_, f)| f.data().to_vec()).collect(),
-        None => Vec::new(),
-    };
+    let samples = recent_samples(capture, id);
 
     ui.horizontal(|ui| {
         if ui
@@ -1001,13 +1115,7 @@ pub(super) fn solver_view(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
             .on_disabled_hover_text("Capture at least 8 frames of this ID first")
             .clicked()
         {
-            let refs: Vec<&[u8]> = samples.iter().map(Vec::as_slice).collect();
-            state.solve = SolveState {
-                id: Some(id),
-                counters: can_core::find_counters(&refs),
-                checksums: can_core::find_checksums(&refs),
-                ran: true,
-            };
+            state.solve = SolveState::analyse(id, &samples);
         }
         ui.weak(format!("{} frames captured", samples.len()));
     });
@@ -1083,6 +1191,61 @@ pub(super) fn solver_view(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
         }
         ui.small("Several algorithms can fit a short sample. Send a frame and watch for rejections to confirm.");
     }
+    if state.solve.noisy_tail >= 3 {
+        ui.add_space(4.0);
+        mac_section(ui, capture, state);
+    }
+}
+
+const MAC_HELP: &str = "A message authentication code proves that the sender knows a secret key. Here it's AES-128-CMAC \
+    over the CAN ID (4 bytes), the data between the CRC and the MAC, and the freshness value (4 bytes), all big-endian. \
+    Only its first bytes are sent.\n\nThe freshness value counts every frame ever sent. The rolling counter is its \
+    lowest byte; with the key, the rest can be found from a captured frame.";
+
+fn key_field(ui: &mut Ui, key: &mut String) {
+    let hint = "16 bytes in hex";
+    ui.add(egui::TextEdit::singleline(key).desired_width(390.0).hint_text(hint).font(egui::TextStyle::Monospace));
+}
+
+/// Shown for messages that end in bytes no checksum explains.
+fn mac_section(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
+    let solve = &mut state.solve;
+    ui.strong("Authentication").on_hover_text(MAC_HELP);
+    ui.label(format!(
+        "The last {} bytes look random and change in every frame. That's the mark of a message authentication \
+         code. No amount of capturing will break it: making one takes the car's secret key.",
+        solve.noisy_tail
+    ));
+    let key = parse_key(&state.tx.auth_key);
+    // It's checked together with the counter, whose value goes into it.
+    let counter = solve.auth_counter();
+    ui.horizontal(|ui| {
+        ui.label("Key");
+        key_field(ui, &mut state.tx.auth_key);
+        let ready = key.is_some() && counter.is_some();
+        let button = ui.add_enabled(ready, egui::Button::new("Try it"));
+        let button = button.on_hover_text("Check the key against the frames captured so far");
+        if button.on_disabled_hover_text("Needs a key of 16 bytes, and a counter above").clicked()
+            && let (Some(key), Some(counter)) = (key, &counter)
+        {
+            solve.try_key(key, counter, capture);
+        }
+    });
+    match solve.key {
+        None => {}
+        Some(None) => _ = ui.colored_label(BAD, "That key didn't make these frames."),
+        Some(Some((spec, freshness))) => {
+            ui.horizontal(|ui| {
+                ui.colored_label(GOOD, "The key fits.");
+                ui.monospace(format!("{} bytes · freshness was {freshness:08X}", spec.mac_len));
+                if ui.small_button("Use in Transmit").clicked() {
+                    state.tx.auth_on = true;
+                    state.tx.auth = spec;
+                    state.tab = Tab::Tx;
+                }
+            });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1101,6 +1264,42 @@ mod tests {
     fn every_make_has_its_own_dbc() {
         assert_eq!(dbc_name(KESTREL), "my_signals.dbc");
         assert_eq!(dbc_name("Tamarin Auto"), "my_signals_tamarin_auto.dbc");
+    }
+
+    #[test]
+    fn keys_may_be_pasted_with_the_answer_around_them() {
+        let bare = "00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F";
+        let key = parse_key(bare).unwrap();
+        assert_eq!(key.bytes(), std::array::from_fn(|i| i as u8));
+        assert_eq!(parse_key(&format!("62 04 10 {bare}")), Some(key));
+        assert_eq!(parse_key("00 01"), None);
+        assert_eq!(parse_key(&format!("{bare} 10")), None);
+    }
+
+    /// Transmit needs a counter and a fitting key before it sends with a MAC.
+    #[test]
+    fn a_wrong_key_sends_nothing() {
+        let (key, spec) = ([7; 16], AuthSpec { first: 2, mac_len: 4 });
+        let id = CanId::Standard(0x0B2);
+        let mut frame = CanFrame::fd(id, &[0; 16], true).unwrap();
+        frame.data_mut()[2] = 0x21;
+        spec.apply(&MacKey::new(key), id, frame.data_mut(), 0x4321);
+        let mut capture = Capture::default();
+        let (timestamp, bus, origin) = (SimTime::ZERO, can_core::BusId(0), can_core::NodeId(1));
+        capture.push(&can_core::BusEvent { timestamp, bus, frame, origin });
+
+        let mut d = TxDraft { raw: frame.to_string(), auth_on: true, auth_key: "07".repeat(16), ..Default::default() };
+        (d.counter_start_bit, d.counter_len) = (16, 8);
+        assert!(build_from_draft(&d, &capture).is_err(), "no counter");
+        d.counter_on = true;
+        let mut job = build_from_draft(&d, &capture).unwrap();
+        freshen(&mut job, &capture).unwrap();
+        assert_eq!(job.counter.unwrap().value, 0x4322);
+        d.auth_key = "08".repeat(16);
+        let mut job = build_from_draft(&d, &capture).unwrap();
+        assert!(freshen(&mut job, &capture).is_err());
+        d.auth_key.clear();
+        assert!(build_from_draft(&d, &capture).is_err());
     }
 
     #[test]

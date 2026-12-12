@@ -6,10 +6,11 @@
 //! real tool on the bridge sends its own flow control.
 
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use can_core::isotp::{IsoTpConfig, IsoTpLink, Pdu};
-use can_core::uds::{FUNCTIONAL_ID, REQUEST_BASE, RESPONSE_BASE, SUPPRESS_RESPONSE, sid};
+use can_core::uds::{FUNCTIONAL_ID, REQUEST_BASE, RESPONSE_BASE, SUPPRESS_RESPONSE, read_request, sid};
 use can_core::{CanFrame, CanId, SimTime};
 
 /// The usual eight ECU addresses.
@@ -43,6 +44,8 @@ pub enum Entry {
     Request(Vec<u8>),
     Response(Vec<u8>),
     Problem(String),
+    /// What a scan is doing.
+    Note(String),
 }
 
 /// A line of the conversation.
@@ -59,6 +62,16 @@ struct Channel {
     listening_until: SimTime,
 }
 
+/// Reads one data ID after another and logs only those that exist.
+#[derive(Debug)]
+struct Scan {
+    ecu: u8,
+    left: RangeInclusive<u16>,
+    /// When the one being read was asked for.
+    asked: Option<SimTime>,
+    found: usize,
+}
+
 #[derive(Debug)]
 pub struct Tester {
     channels: Vec<Channel>,
@@ -66,6 +79,7 @@ pub struct Tester {
     /// The request still unanswered, and when to give up on it.
     waiting: Option<(Target, SimTime)>,
     keepalive: Option<(Target, SimTime)>,
+    scan: Option<Scan>,
     ready: Vec<CanFrame>,
 }
 
@@ -81,6 +95,7 @@ impl Default for Tester {
             log: VecDeque::new(),
             waiting: None,
             keepalive: None,
+            scan: None,
             ready: Vec::new(),
         }
     }
@@ -100,6 +115,11 @@ impl Tester {
         self.keepalive.map(|(t, _)| t)
     }
 
+    /// Whether it has nothing to say unasked.
+    pub fn idle(&self) -> bool {
+        self.keepalive.is_none() && self.scan.is_none()
+    }
+
     pub fn set_keepalive(&mut self, target: Option<Target>, now: SimTime) {
         self.keepalive = target.map(|t| (t, now));
     }
@@ -113,10 +133,46 @@ impl Tester {
 
     /// Whether the player is in the middle of something.
     pub fn busy(&self, now: SimTime) -> bool {
-        self.keepalive.is_some() || self.channels.iter().any(|c| now < c.listening_until)
+        !self.idle() || self.channels.iter().any(|c| now < c.listening_until)
     }
 
+    /// Starts reading every data ID in `range` from one ECU.
+    pub fn scan(&mut self, ecu: u8, range: RangeInclusive<u16>, now: SimTime) {
+        let text = format!("looking for data IDs {:04X} to {:04X}", range.start(), range.end());
+        self.note(now, Target::Ecu(ecu).id(), Entry::Note(text));
+        self.waiting = None;
+        self.scan = Some(Scan { ecu, left: range, asked: None, found: 0 });
+    }
+
+    fn stop_scan(&mut self, now: SimTime, why: &str) {
+        if let Some(scan) = self.scan.take() {
+            let text = format!("{why}, {} found", scan.found);
+            self.note(now, Target::Ecu(scan.ecu).id(), Entry::Note(text));
+        }
+    }
+
+    fn poll_scan(&mut self, now: SimTime) {
+        let Some(scan) = &mut self.scan else { return };
+        if let Some(asked) = scan.asked {
+            if now > asked + PATIENCE {
+                self.stop_scan(now, "no answer, scan stopped");
+            }
+            return;
+        }
+        let ecu = scan.ecu;
+        let Some(next) = scan.left.next() else {
+            self.stop_scan(now, "scan finished");
+            return;
+        };
+        scan.asked = Some(now);
+        if let Err(why) = self.send(Target::Ecu(ecu), &read_request(next), now) {
+            self.stop_scan(now, &format!("scan stopped: {why}"));
+        }
+    }
+
+    /// Any other request ends a running scan.
     pub fn request(&mut self, target: Target, payload: &[u8], now: SimTime) {
+        self.stop_scan(now, "scan stopped");
         self.note(now, target.id(), Entry::Request(payload.to_vec()));
         if let Err(why) = self.send(target, payload, now) {
             self.note(now, target.id(), Entry::Problem(why));
@@ -169,6 +225,15 @@ impl Tester {
         if self.waiting.is_some_and(|(t, _)| t == Target::Everyone || t == Target::Ecu(n as u8)) {
             self.waiting = None;
         }
+        if let Some(scan) = self.scan.as_mut().filter(|s| u32::from(s.ecu) == n)
+            && result.is_some()
+        {
+            scan.asked = None;
+            if matches!(&result, Some(Ok(p)) if p.first() == Some(&sid::NEGATIVE)) {
+                return; // no such ID
+            }
+            scan.found += 1;
+        }
         match result {
             Some(Ok(payload)) => self.note(now, frame.id(), Entry::Response(payload)),
             Some(Err(e)) => self.note(now, frame.id(), Entry::Problem(e.to_string())),
@@ -185,6 +250,7 @@ impl Tester {
             let _ = self.send(target, &[sid::TESTER_PRESENT, SUPPRESS_RESPONSE], now);
             self.keepalive = Some((target, now + KEEPALIVE));
         }
+        self.poll_scan(now);
         for i in 0..self.channels.len() {
             let link = &mut self.channels[i].link;
             let id = link.config().tx_id;
@@ -281,6 +347,29 @@ mod tests {
         tester(&mut w).set_keepalive(None, now);
         run(&mut w, 7_500);
         assert_eq!(session(&w), can_core::uds::Session::Default);
+    }
+
+    #[test]
+    fn a_scan_stops_for_silence_and_for_other_requests() {
+        let mut w = world();
+        let now = w.now();
+        tester(&mut w).scan(6, 0..=10, now);
+        run(&mut w, 1100);
+        assert!(tester(&mut w).idle());
+        assert_eq!(answers(&mut w), [(0x7E6, Entry::Note("no answer, scan stopped, 0 found".into()))]);
+
+        tester(&mut w).clear_log();
+        let now = w.now();
+        tester(&mut w).scan(0, 0x0100..=0x01FF, now);
+        run(&mut w, 100);
+        assert!(!tester(&mut w).idle());
+        let found = |w: &mut World| answers(w).iter().filter(|(_, e)| matches!(e, Entry::Response(_))).count();
+        assert_eq!(found(&mut w), 2, "{:?}", answers(&mut w));
+        let now = w.now();
+        tester(&mut w).request(Target::Ecu(1), &[0x22, 0xF1, 0x87], now);
+        run(&mut w, 100);
+        assert!(tester(&mut w).idle());
+        assert_eq!(found(&mut w), 3);
     }
 
     /// `isotpsend` on the bridge is someone else's conversation.

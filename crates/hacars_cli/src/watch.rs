@@ -68,6 +68,7 @@ fn reason_text(reason: RejectReason) -> &'static str {
     match reason {
         RejectReason::BadChecksum => "bad checksum",
         RejectReason::StaleCounter => "stale rolling counter",
+        RejectReason::BadMac => "wrong authentication code",
         RejectReason::WrongLength => "wrong length",
     }
 }

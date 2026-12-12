@@ -7,7 +7,7 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 
 | Crate | What it is |
 |---|---|
-| `crates/can_core` | CAN / CAN FD frames, DBC-style signals, checksums & counters, a solver that recovers a message's counter and checksum from observed frames, timed bus with arbitration, DBC read/write, candump/cansend formats. No dependencies, no Bevy. |
+| `crates/can_core` | CAN / CAN FD frames, DBC-style signals, checksums & counters, a solver that recovers a message's counter and checksum from observed frames, message authentication (AES-CMAC with a freshness value), timed bus with arbitration, DBC read/write, candump/cansend formats. No dependencies, no Bevy. |
 | `crates/vehicle_sim` | Simulated cars: driving model, ECUs that send *and react to* frames, one or more buses joined by a gateway, three reference cars (the single-bus Kestrel Sparrow, the three-bus Kestrel Merlin and the CAN FD Kestrel Lanner), a generator for other makes, scripted demo driver. |
 | `crates/can_bridge` | Connects a simulated bus to a SocketCAN interface (Linux) in both directions, with echo suppression. |
 | `crates/hacars_cli` | `hacars-cli`: headless simulator. Prints traffic like `candump`, or bridges it to `vcan`. |
@@ -47,6 +47,8 @@ In parked missions you're in the driver's seat:
 
 **Buses and gateways.** Hatchbacks and wagons have everything on one bus. Sedans and vans have two or three, joined by a gateway. The Kestrels are the Sparrow, with one, and the Merlin, with Powertrain, Body and Infotainment buses joined by a gateway that forwards only some IDs, one way. Tap one and a **Bus** row appears under the taps: the tools, and Transmit, work on the bus you pick. A spoofed frame only matters where the ECU you want to fool can hear it. The Merlin's gateway also has an intrusion detection system that notices floods and unknown IDs; the HUD shows what it has seen. To give real tools all three at once, use `--vcan vcan0,vcan1,vcan2`.
 
+**Authenticated messages.** The Kestrel Lanner (`--car lanner`) signs the messages that matter, so knowing the checksum isn't enough to forge them: you need the car's secret key, and it's somewhere in the car. To build such a frame with your own script, compute AES-128-CMAC over the CAN ID (4 bytes), the data between the CRC and the MAC, and the 32-bit freshness value, all big-endian; the first 4 bytes of the result go at the end of the frame, and the CRC is worked out last. The rolling counter is the lowest byte of the freshness value. With the key, you can find the rest by trying values against a captured frame.
+
 **Missions** (top bar) holds the campaign: Act 0, a five-lesson primer (the CAN bus, hex and binary, frames, byte order, scale/offset/sign); Act 1, "Listen": find the brake, headlights, speed, RPM, steering angle, gear and odometer in live traffic; Act 2, "Speak": inject frames and watch the car react — flash the indicators and hazards, then beat the rolling counter and checksum that guard the safety messages to make the speedometer and tachometer lie; and Act 3, "Through the Gateway": a three-bus car with a gateway, where you question ECUs, overhear a workshop unlocking one, and slip past intrusion detection; and Act 4, "The Fleet": tell five anonymous taps apart by what their cars do, search a fleet for one odometer, mark a getaway car before it reaches the expressway, and take on a make that's different for every player. Every objective has three hints, and every mission ends with a debrief that shows the real signal definition. The **Codex** collects what you've learned, each entry with its real-world command. The HUD shows the instrument cluster next to the radar gun, so a spoofed gauge reads red against the truth.
 
 The **tap panel**'s tools unlock as you go:
@@ -59,9 +61,9 @@ The **tap panel**'s tools unlock as you go:
 | Bits | SavvyCAN bit view | One ID as a bit grid; flips glow; click and shift-click to place your signal |
 | Signals | a DBC editor | Define a signal (bits, byte order, sign, scale, offset); live decoded value; submit it as an answer; your own database, exportable as DBC |
 | Plot | SavvyCAN graphing | Your signal over time next to a known quantity (radar speed, your steering, pedals) |
-| Transmit | `cansend` / `cangen` / `canplayer` | Send a frame once or repeating; a frame builder that encodes a signal value into the bits; auto counter and auto checksum to get past a receiver's checks; replay a capture |
-| UDS | `isotpsend` / `isotprecv` | Ask an ECU questions over ISO-TP: read and write data by ID, change session, unlock it with a seed and key. Answers are explained |
-| Crack | manual RE / scripts | Recover a message's rolling counter and checksum (including a hidden data ID) from captured frames, and drop them straight into Transmit |
+| Transmit | `cansend` / `cangen` / `canplayer` | Send a frame once or repeating; a frame builder that encodes a signal value into the bits; auto counter and auto checksum to get past a receiver's checks, and an auto MAC once you have the car's key; replay a capture |
+| UDS | `isotpsend` / `isotprecv` | Ask an ECU questions over ISO-TP: read and write data by ID, scan for IDs nobody documented, change session, unlock it with a seed and key. Answers are explained |
+| Crack | manual RE / scripts | Recover a message's rolling counter and checksum (including a hidden data ID) from captured frames, and drop them straight into Transmit. On cars that authenticate messages, check a key against the capture |
 
 Progress and your signals are saved in `~/.local/share/hacars/` (`$HACARS_DATA_DIR` overrides it).
 With vcan0 up, `candump vcan0` shows exactly what the game shows, and `cansend vcan0 25F#0000090000000000` (sent repeatedly) makes the car indicate left.

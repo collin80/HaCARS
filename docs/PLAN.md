@@ -307,6 +307,14 @@ hacars/
   - Tools: long frames wrap in the ID view and scroll sideways in the raw log, Transmit can copy the latest frame of the selected ID, and the DBC export gives long messages a CAN FD length.
   - `--car lanner` in the game (free play) and in `hacars-cli`. None are in the city's traffic, so existing cities don't change.
   - Not checked: FD over a live vcan (the interface wasn't up), and the exported DBC in cantools.
+- **2026-12-12: M6: authenticated messages.** After the idea of AUTOSAR SecOC. Next: deeper diagnostics.
+  - `can_core::auth`: AES-128-CMAC, written here because `can_core` has no dependencies, and checked against the FIPS 197 and RFC 4493 vectors. The MAC covers the CAN ID, the data after the CRC, and a 32-bit freshness value. Four bytes of it are sent at the end of the frame.
+  - The freshness value's lowest 8 bits are the existing counter. Both sides keep track of the rest, so a replay fails even when its counter comes round again (that still works against the CRC-only messages).
+  - On the Lanner, `ABS_Motion` and `SCM_Switches` are authenticated. `PCM_State` isn't, so the rev counter can still be forged with the CRC alone, and the two kinds of protection can be compared in one car.
+  - The key is per car (from its seed) and shared by all its ECUs. **The weakness:** the cluster's diagnostics give it out on data ID 0410, with no session or unlocking. An ECU that only displays things can hold the secret that protects the brakes.
+  - After a forger with the key stops, the receivers are ahead of the real sender and refuse it until it catches up. Transmit remembers how far it got, so a second attempt continues from there.
+  - Tools: Crack points out a tail that looks like a MAC and checks a key against the capture, which also finds the freshness value. Transmit has Auto MAC. UDS can scan 256 data IDs, which the car's intrusion detection notices.
+  - Left for the missions: hints towards the cluster, a Codex entry, and what the player can do about the leak (the fix belongs to the last missions).
 - **2026-12-12: Steady brake lights.** The AI driver of a tapped car pressed and released the brake up to 100 times a second, because it aimed for an exact deceleration and one cut-off decided between braking and coasting. Its brake signal on the bus did the same. Drivers now have a `Foot` (`sim/autopilot.rs`) that stays on the brake, or off it, for at least half a second except in an emergency. Untapped cars use it for their lights. A test watches 40 cars for flicker. Six tapped cars over ten minutes kept the same mean speed, smallest gap and number of red lights run as before, with 0.4 s of harsh braking in all (there was none).
 
 ## 7. Risks & Mitigations

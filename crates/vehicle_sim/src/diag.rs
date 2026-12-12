@@ -50,6 +50,8 @@ pub enum DidSource {
         scale: f64,
         offset: f64,
     },
+    /// The key the car's ECUs authenticate messages with. Meant for the factory.
+    NetworkKey,
     /// One byte, writable.
     Setting(Setting),
 }
@@ -85,6 +87,7 @@ pub(crate) struct Context<'a> {
     pub ecu: &'a mut dyn Ecu,
     pub state: &'a VehicleState,
     pub vin: &'a str,
+    pub key: &'a [u8; 16],
     pub rng: &'a mut SimRng,
 }
 
@@ -276,6 +279,7 @@ impl DiagServer {
 fn value_of(source: &DidSource, ctx: &Context) -> Vec<u8> {
     match source {
         DidSource::Vin => ctx.vin.as_bytes().to_vec(),
+        DidSource::NetworkKey => ctx.key.to_vec(),
         DidSource::Text(text) => text.as_bytes().to_vec(),
         &DidSource::Live { semantic, bytes, scale, offset } => {
             let max = ((1u64 << (8 * bytes)) - 1) as f64;
