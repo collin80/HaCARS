@@ -7,18 +7,21 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use can_core::{BusEvent, BusId};
 
 use crate::sim::roads::RoadNetwork;
 use crate::sim::runner::{BridgeStatus, SimControl, SimHandle};
 use crate::sim::tester::{Exchange, Target};
-use crate::sim::traffic::{CanLog, Diff, HISTORY, IdTable};
+use crate::sim::traffic::{BusMeter, CanLog, Diff, HISTORY, IdTable};
 use crate::sim::transmit::TxJobView;
 use crate::sim::world::{CarId, CarSnapshot, CarView};
 
 /// Frames kept in the raw log.
 pub const LOG_CAPACITY: usize = 50_000;
+/// How often the rates on screen change, in real seconds.
+const RATE_REFRESH_SECS: f32 = 0.5;
 
 #[derive(Resource)]
 pub struct Sim(pub SimHandle);
@@ -53,10 +56,13 @@ pub struct Latest {
     pub control: SimControl,
     pub bridges: Vec<BridgeStatus>,
     pub events_dropped: u64,
-    /// Smoothed fraction of time the viewed bus is busy.
+    /// Fraction of time the viewed bus is busy. This and the rates below are
+    /// averages that change only twice a second, so they can be read.
     pub bus_load: f64,
-    /// Smoothed frames per simulated second.
+    /// Frames per simulated second on the viewed bus.
     pub frame_rate: f64,
+    /// The game's own frames per second.
+    pub fps: f64,
     /// What really happened, sampled once per rendered frame, for plot overlays.
     pub trace: VecDeque<TraceSample>,
     /// The periodic transmit jobs running on the viewed bus.
@@ -138,6 +144,7 @@ impl Plugin for SyncPlugin {
             events_dropped: 0,
             bus_load: 0.0,
             frame_rate: 0.0,
+            fps: 0.0,
             trace: VecDeque::new(),
             tx_jobs: Vec::new(),
             diag_log: Vec::new(),
@@ -150,7 +157,17 @@ impl Plugin for SyncPlugin {
     }
 }
 
-fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>, mut others: ResMut<OtherTaps>) {
+#[allow(clippy::too_many_arguments)]
+fn pull(
+    sim: Res<Sim>,
+    time: Res<Time<Real>>,
+    diagnostics: Res<DiagnosticsStore>,
+    mut latest: ResMut<Latest>,
+    mut capture: ResMut<Capture>,
+    mut others: ResMut<OtherTaps>,
+    mut meter: Local<BusMeter>,
+    mut next_refresh: Local<f32>,
+) {
     let (car, cars, taps, active, control, bridges, events, dropped, tx_jobs, (diag_log, keeping_alive)) = {
         let mut g = sim.0.lock();
         let tx_jobs = g.world.active_full().map(|f| f.viewed_tx().views()).unwrap_or_default();
@@ -194,13 +211,14 @@ fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>,
     }
     others.0.retain(|(id, _), _| taps.iter().any(|t| t.id == *id));
 
-    let dt = (car.now - latest.car.now).as_secs_f64();
-    if dt > 0.0 && !switched {
-        let busy = (car.bus_busy.saturating_sub(latest.car.bus_busy)).as_secs_f64();
-        let k = (dt / 0.5).min(1.0); // about 0.5 s of smoothing in sim time
-        latest.bus_load += (busy / dt - latest.bus_load) * k;
+    // Another bus, or a new mission's clock: start the averages over.
+    let restarted = switched || car.now < latest.car.now;
+    if restarted {
+        *meter = BusMeter::default();
+    }
+    if restarted || car.now > latest.car.now {
         let seen = events.iter().filter(|(id, e)| Some((*id, e.bus)) == viewed).count();
-        latest.frame_rate += (seen as f64 / dt - latest.frame_rate) * k;
+        meter.push(car.now, car.bus_busy, seen);
     }
 
     for (id, event) in &events {
@@ -209,6 +227,12 @@ fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>,
         } else if taps.iter().any(|t| t.id == *id) {
             others.0.entry((*id, event.bus)).or_default().push(event);
         }
+    }
+    if time.elapsed_secs() >= *next_refresh {
+        *next_refresh = time.elapsed_secs() + RATE_REFRESH_SECS;
+        capture.ids.refresh_rates();
+        (latest.bus_load, latest.frame_rate) = meter.read().unwrap_or_default();
+        latest.fps = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.average()).unwrap_or(0.0);
     }
     if car.now < latest.car.now {
         latest.trace.clear(); // a new mission restarted the clock

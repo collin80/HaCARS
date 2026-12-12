@@ -44,8 +44,8 @@ pub struct IdStats {
     pub last: CanFrame,
     pub count: u64,
     pub last_seen: SimTime,
-    /// Smoothed time between frames, in seconds.
-    pub period: Option<f64>,
+    /// The [mean period](Self::mean_period) as last [refreshed](IdTable::refresh_rates).
+    shown_period: Option<f64>,
     /// When each byte last changed value.
     pub changed_at: [Option<SimTime>; 64],
     /// How many times each bit (DBC numbering) has flipped.
@@ -59,6 +59,37 @@ pub struct IdStats {
 /// How far back per-ID history goes (for the plotter).
 pub const HISTORY: Duration = Duration::from_secs(60);
 
+/// Rates and bus load are averages over this long, or they'd be a blur.
+pub const RATE_WINDOW: Duration = Duration::from_secs(2);
+/// But a message's rate is taken over at least this many gaps between frames.
+const RATE_MIN_GAPS: usize = 4;
+
+/// Averages a bus's load and frame rate over the last [`RATE_WINDOW`].
+#[derive(Clone, Debug, Default)]
+pub struct BusMeter {
+    /// Time, total time busy, and total frames, oldest first.
+    samples: VecDeque<(SimTime, Duration, u64)>,
+}
+
+impl BusMeter {
+    /// `busy` is the bus's running total; `frames` is how many are new.
+    pub fn push(&mut self, now: SimTime, busy: Duration, frames: usize) {
+        let total = self.samples.back().map_or(0, |s| s.2) + frames as u64;
+        self.samples.push_back((now, busy, total));
+        // Keep one sample from before the window, so it's always covered.
+        while self.samples.get(1).is_some_and(|s| now - s.0 >= RATE_WINDOW) {
+            self.samples.pop_front();
+        }
+    }
+
+    /// The fraction of time the bus was busy, and frames per second.
+    pub fn read(&self) -> Option<(f64, f64)> {
+        let (first, last) = (self.samples.front()?, self.samples.back()?);
+        let secs = (last.0 - first.0).as_secs_f64();
+        (secs > 0.0).then(|| (last.1.saturating_sub(first.1).as_secs_f64() / secs, (last.2 - first.2) as f64 / secs))
+    }
+}
+
 impl IdStats {
     fn new(event: &BusEvent) -> Self {
         let bits = event.frame.len() * 8;
@@ -66,7 +97,7 @@ impl IdStats {
             last: event.frame,
             count: 1,
             last_seen: event.timestamp,
-            period: None,
+            shown_period: None,
             changed_at: [None; 64],
             bit_flips: vec![0; bits],
             bit_changed_at: vec![None; bits],
@@ -75,12 +106,6 @@ impl IdStats {
     }
 
     fn update(&mut self, event: &BusEvent) {
-        let gap = (event.timestamp - self.last_seen).as_secs_f64();
-        // Smooth enough to read, quick enough to follow rate changes.
-        self.period = Some(match self.period {
-            None => gap,
-            Some(p) => p + (gap - p) * 0.1,
-        });
         let old = self.last.data();
         let new = event.frame.data();
         let bits = new.len() * 8;
@@ -110,9 +135,24 @@ impl IdStats {
         self.count += 1;
     }
 
-    /// Frames per second, from the smoothed period.
+    /// The average time between frames over the last [`RATE_WINDOW`], in
+    /// seconds. Slow messages are averaged over a few frames instead.
+    fn mean_period(&self) -> Option<f64> {
+        let (newest, _) = self.history.back()?;
+        let in_window = self.history.partition_point(|(t, _)| *newest - *t > RATE_WINDOW);
+        let first = in_window.min(self.history.len().saturating_sub(1 + RATE_MIN_GAPS));
+        let gaps = self.history.len() - 1 - first;
+        (gaps > 0).then(|| (*newest - self.history[first].0).as_secs_f64() / gaps as f64)
+    }
+
+    /// Seconds between frames, steady enough to read.
+    pub fn period(&self) -> Option<f64> {
+        self.shown_period.or_else(|| self.mean_period())
+    }
+
+    /// Frames per second, steady enough to read.
     pub fn rate_hz(&self) -> Option<f64> {
-        self.period.filter(|p| *p > 0.0).map(|p| 1.0 / p)
+        self.period().filter(|p| *p > 0.0).map(|p| 1.0 / p)
     }
 
     /// How long ago bit `pos` (DBC numbering) flipped, or `None` if it never has.
@@ -135,6 +175,14 @@ pub struct IdTable {
 impl IdTable {
     pub fn push(&mut self, event: &BusEvent) {
         self.rows.entry(event.frame.id()).and_modify(|s| s.update(event)).or_insert_with(|| IdStats::new(event));
+    }
+
+    /// Brings the rates on show up to date. Call it now and then, not every
+    /// frame: digits that never stand still can't be read.
+    pub fn refresh_rates(&mut self) {
+        for s in self.rows.values_mut() {
+            s.shown_period = s.mean_period();
+        }
     }
 
     pub fn rows(&self) -> impl Iterator<Item = (&CanId, &IdStats)> {
@@ -335,6 +383,49 @@ mod tests {
         assert_eq!(s.bit_flips[8], 49);
         assert_eq!(s.bit_flips[0], 0);
         assert_eq!(s.bit_age(8, now), Some(Duration::from_millis(20)));
+    }
+
+    #[test]
+    fn rates_hold_still_between_refreshes_and_follow_changes() {
+        let mut t = IdTable::default();
+        let id = CanId::Standard(0x1A4);
+        let rate = |t: &IdTable| t.get(id).unwrap().rate_hz().unwrap();
+        // Every 20 ms, give or take 3.
+        for i in 0..200u64 {
+            t.push(&ev(i * 20 + (i * 7) % 4, 0x1A4, &[0]));
+            if i > 20 {
+                assert!((rate(&t) - 50.0).abs() < 0.5, "{} at {i}", rate(&t));
+            }
+        }
+        t.refresh_rates();
+        let shown = rate(&t);
+        // Somebody floods it at four times the rate.
+        for i in 0..500u64 {
+            t.push(&ev(4000 + i * 5, 0x1A4, &[0]));
+            assert_eq!(rate(&t), shown);
+        }
+        t.refresh_rates();
+        assert!((rate(&t) - 200.0).abs() < 1.0, "{}", rate(&t));
+        // A message slower than the window still has a rate.
+        for i in 0..4u64 {
+            t.push(&ev(i * 5000, 0x4F0, &[0]));
+        }
+        assert_eq!(t.get(CanId::Standard(0x4F0)).unwrap().rate_hz(), Some(0.2));
+    }
+
+    #[test]
+    fn the_bus_meter_averages_over_its_window() {
+        let mut m = BusMeter::default();
+        assert_eq!(m.read(), None);
+        // 16 ms steps, with 10 or 12 frames in turn and 4 ms busy in each.
+        for i in 0..500u64 {
+            m.push(SimTime::from_millis(i * 16), Duration::from_millis(i * 4), 10 + (i % 2) as usize * 2);
+            if i > 10 {
+                let (load, rate) = m.read().unwrap();
+                assert!((load - 0.25).abs() < 1e-9 && (rate - 687.5).abs() < 10.0, "{load} {rate}");
+            }
+        }
+        assert!(m.samples.len() < 130);
     }
 
     #[test]

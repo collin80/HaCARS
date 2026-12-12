@@ -21,7 +21,7 @@ mod tools;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraOutputMode, Viewport};
-use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
+use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
 use bevy::render::render_resource::BlendState;
 use bevy::window::PrimaryWindow;
@@ -202,7 +202,6 @@ fn draw_ui(
     sim: Res<Sim>,
     mut state: ResMut<UiState>,
     rig: Res<CameraRig>,
-    diagnostics: Res<DiagnosticsStore>,
     mut game: ResMut<Game>,
     mut seat: ResMut<DriverSeat>,
     mut focus: ResMut<Focus>,
@@ -218,11 +217,9 @@ fn draw_ui(
     let state = &mut *state;
     let game = &mut *game;
 
-    let fps = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0);
     let top =
         egui::Panel::top("time").show(&mut root, |ui| top_bar(ui, &latest, game, &mut commands)).response.rect.height();
-    let bottom =
-        egui::Panel::bottom("status").show(&mut root, |ui| status_bar(ui, &latest, fps)).response.rect.height();
+    let bottom = egui::Panel::bottom("status").show(&mut root, |ui| status_bar(ui, &latest)).response.rect.height();
     let mut clear = false;
     let mut tx_commands = Vec::new();
     let mut world_commands = Vec::new();
@@ -426,7 +423,7 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, commands: &mut Vec<Tim
 }
 
 /// The tapped car's instrument cluster and door locks, as the car's own ECUs
-fn status_bar(ui: &mut Ui, latest: &Latest, fps: f64) {
+fn status_bar(ui: &mut Ui, latest: &Latest) {
     ui.horizontal_wrapped(|ui| {
         bridge_labels(ui, latest);
         ui.separator();
@@ -435,7 +432,7 @@ fn status_bar(ui: &mut Ui, latest: &Latest, fps: f64) {
         ui.separator();
         ui.label(format!("{} cars · {} tapped", latest.cars.len(), latest.taps.len()));
         ui.separator();
-        ui.label(format!("{fps:.0} fps"));
+        ui.label(format!("{:.0} fps", latest.fps));
         if latest.events_dropped > 0 {
             ui.colored_label(WARN, format!("{} frames dropped by UI", latest.events_dropped));
         }

@@ -75,7 +75,7 @@ fn id_row(ui: &mut Ui, id: CanId, s: &IdStats, now: SimTime, selected: bool, pro
         click = Some(RowClick::Id);
     }
     let rate = s.rate_hz().map_or_else(|| "–".into(), |hz| format!("{hz:6.1} Hz"));
-    ui.monospace(rate).on_hover_text(s.period.map_or("".into(), |p| format!("every {:.1} ms", p * 1000.0)));
+    ui.monospace(rate).on_hover_text(s.period().map_or("".into(), |p| format!("every {:.1} ms", p * 1000.0)));
     ui.monospace(s.count.to_string());
     let len = ui.monospace(format!("[{}]{}", s.last.len(), if s.last.is_fd() { " FD" } else { "" }));
     if s.last.is_fd() {
