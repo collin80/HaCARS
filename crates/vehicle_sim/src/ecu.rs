@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use can_core::{CanFrame, SimTime};
 
+use crate::diag::Setting;
 use crate::layout::{EcuKind, MessageSpec, Semantic};
 use crate::state::{Gear, TurnStalk, VehicleState};
 
@@ -52,6 +53,14 @@ pub trait Ecu: Send {
     /// Called once per simulation substep.
     fn update(&mut self, _now: SimTime, _dt: Duration, _state: &VehicleState) {}
 
+    /// The value of a setting, if this ECU has it.
+    fn setting(&self, _setting: Setting) -> Option<u8> {
+        None
+    }
+
+    /// Changes a setting (diagnostics has already checked the value).
+    fn set_setting(&mut self, _setting: Setting, _value: u8) {}
+
     /// Writes this ECU's contribution to the visible outputs.
     fn report(&self, _out: &mut VehicleOutputs) {}
 }
@@ -85,12 +94,12 @@ pub const BLINK_HALF_PERIOD: Duration = Duration::from_millis(333);
 /// (which made the lamp status in 3D1 contradict the lamps), while an injector
 /// slower than the real module still loses.
 pub const BLINK_CANCEL_DELAY: Duration = Duration::from_millis(15);
-/// The body controller locks the doors above this speed.
-pub const AUTO_LOCK_KPH: f64 = 15.0;
+/// The body controller locks the doors above this speed, unless reconfigured.
+pub const AUTO_LOCK_KPH: u8 = 15;
 
 /// Body control module: lights, indicators and door locks, all driven by
 /// what it *receives* on the bus.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct BodyControlModule {
     /// The stalk and hazard switch as last received.
     stalk: TurnStalk,
@@ -108,11 +117,31 @@ pub struct BodyControlModule {
     blink_on: bool,
     blink_timer: Duration,
     doors_locked: bool,
+    auto_lock_kph: u8,
+}
+
+impl Default for BodyControlModule {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BodyControlModule {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            stalk: TurnStalk::Off,
+            hazard: false,
+            held_stalk: TurnStalk::Off,
+            held_hazard: false,
+            off_since: None,
+            headlight_switch: false,
+            last_switches: None,
+            blink_active: false,
+            blink_on: false,
+            blink_timer: Duration::ZERO,
+            doors_locked: false,
+            auto_lock_kph: AUTO_LOCK_KPH,
+        }
     }
 
     fn blinking(&self) -> bool {
@@ -165,7 +194,7 @@ impl Ecu for BodyControlModule {
             self.headlight_switch = h != 0.0;
         }
         if let Some(speed) = spec.read(frame, Semantic::VehicleSpeed) {
-            if speed > AUTO_LOCK_KPH {
+            if speed > f64::from(self.auto_lock_kph) {
                 self.doors_locked = true;
             }
         }
@@ -209,6 +238,18 @@ impl Ecu for BodyControlModule {
         } else {
             self.blink_active = false;
             self.blink_on = false;
+        }
+    }
+
+    fn setting(&self, setting: Setting) -> Option<u8> {
+        match setting {
+            Setting::AutoLockKph => Some(self.auto_lock_kph),
+        }
+    }
+
+    fn set_setting(&mut self, setting: Setting, value: u8) {
+        match setting {
+            Setting::AutoLockKph => self.auto_lock_kph = value,
         }
     }
 

@@ -1,0 +1,287 @@
+//! The diagnostic side of an ECU: a UDS server.
+//!
+//! It answers requests and otherwise stays silent, so a car nobody is
+//! diagnosing has exactly the traffic it had before. Reading is open to
+//! anyone. Writing takes an **extended session** and an **unlocked** ECU: ask
+//! for a seed, answer with the right key. Three wrong keys shut the door for
+//! ten seconds, and a session nobody keeps alive ends after five.
+
+use std::time::Duration;
+
+use can_core::isotp::{IsoTpConfig, IsoTpLink, Pdu};
+use can_core::uds::{self, FUNCTIONAL_ID, Nrc, SUPPRESS_RESPONSE, Session, did, sid};
+use can_core::{CanFrame, CanId, SimTime};
+
+use crate::ecu::Ecu;
+use crate::layout::{EcuKind, Semantic};
+use crate::rng::SimRng;
+use crate::state::VehicleState;
+
+/// An extended session ends after this long without a request.
+pub const SESSION_TIMEOUT: Duration = Duration::from_secs(5);
+pub const MAX_KEY_ATTEMPTS: u8 = 3;
+/// How long an ECU refuses seeds after too many wrong keys.
+pub const LOCKOUT: Duration = Duration::from_secs(10);
+
+/// Something diagnostics can change in an ECU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    /// The speed at which the body module locks the doors (km/h).
+    AutoLockKph,
+}
+
+impl Setting {
+    fn allows(self, value: u8) -> bool {
+        match self {
+            Self::AutoLockKph => (5..=120).contains(&value),
+        }
+    }
+}
+
+/// Where the value behind a data identifier comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DidSource {
+    Vin,
+    Text(&'static str),
+    /// A live reading, as `bytes` big-endian bytes of `(value - offset) / scale`.
+    Live {
+        semantic: Semantic,
+        bytes: usize,
+        scale: f64,
+        offset: f64,
+    },
+    /// One byte, writable.
+    Setting(Setting),
+}
+
+/// How a key follows from a seed. Deliberately weak, like many early ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyAlgorithm {
+    /// Rotate the seed left this far...
+    pub rotate: u32,
+    /// ...then XOR it with this.
+    pub xor: u16,
+}
+
+impl KeyAlgorithm {
+    pub fn key(self, seed: u16) -> u16 {
+        seed.rotate_left(self.rotate) ^ self.xor
+    }
+}
+
+/// One ECU's diagnostic interface in a make's layout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiagSpec {
+    pub ecu: EcuKind,
+    pub request: CanId,
+    pub response: CanId,
+    pub dids: Vec<(u16, DidSource)>,
+    pub key: KeyAlgorithm,
+}
+
+/// What an ECU's handling of a request can see and touch.
+pub(crate) struct Context<'a> {
+    pub spec: &'a DiagSpec,
+    pub ecu: &'a mut dyn Ecu,
+    pub state: &'a VehicleState,
+    pub vin: &'a str,
+    pub rng: &'a mut SimRng,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiagServer {
+    link: IsoTpLink,
+    session: Session,
+    unlocked: bool,
+    seed: Option<u16>,
+    failures: u8,
+    locked_out_until: Option<SimTime>,
+    last_request: SimTime,
+}
+
+impl DiagServer {
+    pub(crate) fn new(spec: &DiagSpec) -> Self {
+        let config = IsoTpConfig { padding: Some(0xAA), ..IsoTpConfig::new(spec.response, spec.request) };
+        Self {
+            link: IsoTpLink::new(config),
+            session: Session::Default,
+            unlocked: false,
+            seed: None,
+            failures: 0,
+            locked_out_until: None,
+            last_request: SimTime::ZERO,
+        }
+    }
+
+    pub fn session(&self) -> Session {
+        self.session
+    }
+
+    pub fn unlocked(&self) -> bool {
+        self.unlocked
+    }
+
+    fn enter(&mut self, session: Session) {
+        self.session = session;
+        self.unlocked = false;
+        self.seed = None;
+    }
+
+    /// Takes a frame from the ECU's bus.
+    pub(crate) fn on_frame(&mut self, frame: &CanFrame, now: SimTime, ctx: &mut Context) {
+        let functional = frame.id() == CanId::Standard(FUNCTIONAL_ID);
+        let request = if functional {
+            // Only a single frame can go to everyone: who'd send the flow control?
+            match Pdu::parse(frame.data()) {
+                Some(Pdu::Single(data)) => data.to_vec(),
+                _ => return,
+            }
+        } else {
+            match self.link.on_frame(frame, now) {
+                Some(Ok(request)) => request,
+                _ => return,
+            }
+        };
+        self.last_request = now;
+        let service = request[0];
+        let response = match self.handle(&request, now, ctx) {
+            Ok(response) => response,
+            Err(nrc) if functional && nrc.silent_if_functional() => None,
+            Err(nrc) => Some(uds::negative(service, nrc)),
+        };
+        if let Some(response) = response {
+            // Busy means the tester didn't wait for the last answer: drop this one.
+            let _ = self.link.send(&response, now);
+        }
+    }
+
+    /// Runs timers, and appends the frames that are due to `out`.
+    pub(crate) fn poll(&mut self, now: SimTime, out: &mut Vec<CanFrame>) {
+        if self.session != Session::Default && now - self.last_request > SESSION_TIMEOUT {
+            self.enter(Session::Default);
+        }
+        let _ = self.link.poll(now, out); // a tester that went away is no concern of ours
+    }
+
+    /// `Ok(None)` means "worked, and the tester asked for silence".
+    fn handle(&mut self, request: &[u8], now: SimTime, ctx: &mut Context) -> Result<Option<Vec<u8>>, Nrc> {
+        let (service, body) = (request[0], &request[1..]);
+        match service {
+            sid::SESSION_CONTROL => {
+                let &[sub] = body else { return Err(Nrc::IncorrectLength) };
+                let code = sub & !SUPPRESS_RESPONSE;
+                let session = Session::from_code(code).ok_or(Nrc::SubFunctionNotSupported)?;
+                self.enter(session);
+                // How long to wait for answers: 50 ms, or 5 s if told "pending".
+                Ok((sub == code).then(|| vec![0x50, code, 0x00, 0x32, 0x01, 0xF4]))
+            }
+            sid::TESTER_PRESENT => match body {
+                [0] => Ok(Some(vec![0x7E, 0])),
+                [SUPPRESS_RESPONSE] => Ok(None),
+                [_] => Err(Nrc::SubFunctionNotSupported),
+                _ => Err(Nrc::IncorrectLength),
+            },
+            sid::READ_DATA => self.read(body, ctx).map(Some),
+            sid::SECURITY_ACCESS => self.security(body, now, ctx).map(Some),
+            sid::WRITE_DATA => self.write(body, ctx).map(Some),
+            _ => Err(Nrc::ServiceNotSupported),
+        }
+    }
+
+    fn read(&self, body: &[u8], ctx: &Context) -> Result<Vec<u8>, Nrc> {
+        if body.is_empty() || body.len() % 2 != 0 {
+            return Err(Nrc::IncorrectLength);
+        }
+        let mut out = vec![sid::READ_DATA + sid::RESPONSE];
+        for id in body.chunks_exact(2) {
+            let number = u16::from_be_bytes([id[0], id[1]]);
+            let value = if number == did::ACTIVE_SESSION {
+                vec![self.session as u8]
+            } else {
+                let Some((_, source)) = ctx.spec.dids.iter().find(|(d, _)| *d == number) else { continue };
+                value_of(source, ctx)
+            };
+            out.extend(id);
+            out.extend(value);
+        }
+        // Asking for several is fine as long as one of them exists.
+        if out.len() > 1 { Ok(out) } else { Err(Nrc::RequestOutOfRange) }
+    }
+
+    fn security(&mut self, body: &[u8], now: SimTime, ctx: &mut Context) -> Result<Vec<u8>, Nrc> {
+        if self.session != Session::Extended {
+            return Err(Nrc::ServiceNotSupportedInSession);
+        }
+        let ok = sid::SECURITY_ACCESS + sid::RESPONSE;
+        let (&sub, data) = body.split_first().ok_or(Nrc::IncorrectLength)?;
+        if !matches!(sub, 1 | 2) {
+            return Err(Nrc::SubFunctionNotSupported);
+        }
+        if self.locked_out_until.is_some_and(|t| now < t) {
+            return Err(Nrc::TimeDelayNotExpired);
+        }
+        self.locked_out_until = None;
+        if sub == 1 {
+            if !data.is_empty() {
+                return Err(Nrc::IncorrectLength);
+            }
+            if self.unlocked {
+                return Ok(vec![ok, 1, 0, 0]);
+            }
+            let seed = 1 + ctx.rng.below(0xFFFF) as u16; // zero would mean "already unlocked"
+            self.seed = Some(seed);
+            let [hi, lo] = seed.to_be_bytes();
+            return Ok(vec![ok, 1, hi, lo]);
+        }
+        let &[hi, lo] = data else { return Err(Nrc::IncorrectLength) };
+        // A seed is good for one try.
+        let seed = self.seed.take().ok_or(Nrc::RequestSequenceError)?;
+        if u16::from_be_bytes([hi, lo]) == ctx.spec.key.key(seed) {
+            self.unlocked = true;
+            self.failures = 0;
+            return Ok(vec![ok, 2]);
+        }
+        self.failures += 1;
+        if self.failures >= MAX_KEY_ATTEMPTS {
+            self.failures = 0;
+            self.locked_out_until = Some(now + LOCKOUT);
+            return Err(Nrc::ExceededAttempts);
+        }
+        Err(Nrc::InvalidKey)
+    }
+
+    fn write(&self, body: &[u8], ctx: &mut Context) -> Result<Vec<u8>, Nrc> {
+        if self.session != Session::Extended {
+            return Err(Nrc::ServiceNotSupportedInSession);
+        }
+        let &[hi, lo, ref data @ ..] = body else { return Err(Nrc::IncorrectLength) };
+        if data.is_empty() {
+            return Err(Nrc::IncorrectLength);
+        }
+        let number = u16::from_be_bytes([hi, lo]);
+        let source = ctx.spec.dids.iter().find(|(d, _)| *d == number).map(|(_, s)| *s);
+        let Some(DidSource::Setting(setting)) = source else { return Err(Nrc::RequestOutOfRange) };
+        if !self.unlocked {
+            return Err(Nrc::SecurityAccessDenied);
+        }
+        let &[value] = data else { return Err(Nrc::IncorrectLength) };
+        if !setting.allows(value) {
+            return Err(Nrc::RequestOutOfRange);
+        }
+        ctx.ecu.set_setting(setting, value);
+        Ok(vec![sid::WRITE_DATA + sid::RESPONSE, hi, lo])
+    }
+}
+
+fn value_of(source: &DidSource, ctx: &Context) -> Vec<u8> {
+    match *source {
+        DidSource::Vin => ctx.vin.as_bytes().to_vec(),
+        DidSource::Text(text) => text.as_bytes().to_vec(),
+        DidSource::Live { semantic, bytes, scale, offset } => {
+            let max = ((1u64 << (8 * bytes)) - 1) as f64;
+            let raw = ((ctx.ecu.signal_value(semantic, ctx.state) - offset) / scale).round().clamp(0.0, max);
+            (raw as u64).to_be_bytes()[8 - bytes..].to_vec()
+        }
+        DidSource::Setting(s) => vec![ctx.ecu.setting(s).unwrap_or(0)],
+    }
+}

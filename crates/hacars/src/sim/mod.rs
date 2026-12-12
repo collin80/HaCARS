@@ -6,6 +6,7 @@ pub mod geom;
 pub mod roads;
 pub mod runner;
 pub mod scenario;
+pub mod tester;
 pub mod traffic;
 pub mod transmit;
 pub mod world;

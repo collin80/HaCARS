@@ -11,8 +11,10 @@
 
 use std::time::Duration;
 
+use can_core::uds::{FUNCTIONAL_ID, REQUEST_BASE, RESPONSE_BASE, did};
 use can_core::{BusId, CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
 
+use crate::diag::{DiagSpec, DidSource, KeyAlgorithm, Setting};
 use crate::layout::{BusSpec, EcuKind, MessageSpec, Route, Semantic, SignalRole, VehicleLayout};
 
 fn id(raw: u16) -> CanId {
@@ -35,6 +37,7 @@ pub fn kestrel_sparrow() -> VehicleLayout {
         buses: vec![BusSpec::new("CAN", 500_000, &EcuKind::ALL)],
         messages: kestrel_messages(),
         routes: Vec::new(),
+        diag: kestrel_diag(),
     }
 }
 
@@ -48,7 +51,7 @@ pub const INFOTAINMENT: BusId = BusId(2);
 /// where a spoofed one has any effect.
 pub fn kestrel_merlin() -> VehicleLayout {
     let route = |raw, from, to| Route { id: id(raw), from, to };
-    VehicleLayout {
+    let mut layout = VehicleLayout {
         make: "Kestrel Motors".into(),
         model: "Merlin".into(),
         buses: vec![
@@ -70,7 +73,84 @@ pub fn kestrel_merlin() -> VehicleLayout {
             // The cluster shows that the radio is alive. Nothing else gets out.
             route(0x6B0, INFOTAINMENT, BODY),
         ],
+        diag: kestrel_diag(),
+    };
+    open_to_diagnostics(&mut layout);
+    layout
+}
+
+/// Adds routes so every ECU can be diagnosed from any bus. Convenient for the
+/// workshop, and a way past the gateway for everyone else.
+fn open_to_diagnostics(layout: &mut VehicleLayout) {
+    let buses: Vec<BusId> = (0..layout.buses.len() as u8).map(BusId).collect();
+    for &from in &buses {
+        for &to in buses.iter().filter(|&&to| to != from) {
+            layout.routes.push(Route { id: id(FUNCTIONAL_ID), from, to });
+            for d in &layout.diag {
+                if layout.bus_of(d.ecu) == Some(to) {
+                    layout.routes.push(Route { id: d.request, from, to });
+                }
+                if layout.bus_of(d.ecu) == Some(from) {
+                    layout.routes.push(Route { id: d.response, from, to });
+                }
+            }
+        }
     }
+}
+
+/// Four ECUs answer diagnostics. The maker's own data starts at 0100.
+fn kestrel_diag() -> Vec<DiagSpec> {
+    use DidSource::{Live, Text, Vin};
+    let live = |semantic, bytes, scale, offset| Live { semantic, bytes, scale, offset };
+    let spec = |n: u16, ecu, part, software, own: &[(u16, DidSource)], rotate, xor| DiagSpec {
+        ecu,
+        request: id(REQUEST_BASE + n),
+        response: id(RESPONSE_BASE + n),
+        dids: [&[(did::PART_NUMBER, Text(part)), (did::SOFTWARE_VERSION, Text(software))], own].concat(),
+        key: KeyAlgorithm { rotate, xor },
+    };
+    vec![
+        spec(
+            0,
+            EcuKind::Engine,
+            "KM-06-9117-C",
+            "ENG 4.12",
+            &[
+                (did::VIN, Vin),
+                (0x0100, live(Semantic::EngineRpm, 2, 0.25, 0.0)),
+                (0x0101, live(Semantic::CoolantTemp, 1, 1.0, -40.0)),
+            ],
+            0,
+            0x5AC3,
+        ),
+        spec(
+            1,
+            EcuKind::Abs,
+            "KM-14-2203-A",
+            "ABS 2.07",
+            &[(0x0200, live(Semantic::VehicleSpeed, 2, 0.01, 0.0))],
+            3,
+            0x1D0F,
+        ),
+        spec(
+            2,
+            EcuKind::Body,
+            "KM-21-5540-F",
+            "BCM 3.30",
+            &[(0x0300, DidSource::Setting(Setting::AutoLockKph)), (0x0301, live(Semantic::DoorsLocked, 1, 1.0, 0.0))],
+            0,
+            0x4B4D,
+        ),
+        spec(
+            3,
+            EcuKind::Cluster,
+            "KM-30-1008-B",
+            "IC 1.19",
+            &[(did::VIN, Vin), (0x0400, live(Semantic::Odometer, 3, 0.1, 0.0))],
+            5,
+            0x7E21,
+        ),
+    ]
 }
 
 fn kestrel_messages() -> Vec<MessageSpec> {
@@ -179,6 +259,16 @@ mod tests {
             l.routes.push(bad);
             assert_eq!(l.validate(), Err(LayoutError::BadRoute(bad)));
         }
+    }
+
+    #[test]
+    fn diagnostic_ids_must_be_free_and_the_ecu_wired() {
+        let mut l = kestrel_sparrow();
+        l.diag[1].request = l.diag[0].response;
+        assert_eq!(l.validate(), Err(LayoutError::BadDiag { ecu: EcuKind::Abs }));
+        let mut l = kestrel_sparrow();
+        l.diag[0].response = id(0x1A4);
+        assert_eq!(l.validate(), Err(LayoutError::BadDiag { ecu: EcuKind::Engine }));
     }
 
     #[test]

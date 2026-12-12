@@ -253,7 +253,14 @@ hacars/
   - Game: a tap covers all of a car's buses. A "Bus" row under the taps picks the one the tools show; each bus has its own capture and its own transmitter. One Codex entry added ("Buses & gateways").
   - Bridge: `--vcan vcan0` still carries the bus in the console; `--vcan vcan0,vcan1,vcan2` maps one interface to each bus. `hacars-cli --car merlin` does the same.
   - Checked live on vcan: a `cangen` flood of 25F lights the indicator from the Body bus and does nothing from Infotainment. This also covers the vcan0 check skipped in M4.
-  - Next: ISO-TP and UDS. For Act 3, missions still need a way to limit a tap to one bus ("Segmented" puts the player on Infotainment only).
+- **2026-12-11: M5: ISO-TP and UDS.**
+  - `can_core::isotp`: one end of an ISO-TP conversation as a state machine with no I/O or clock (segmentation, flow control, block size, minimum gap, timeouts). Classic CAN only; FD waits for M6. `can_core::uds`: service, data and refusal codes, and `describe`, which puts a request or response in words.
+  - `vehicle_sim::diag`: the engine, ABS, body and cluster ECUs answer on 7E0–7E3 (responses 7E8–7EB) and on 7DF. Services: 10, 22, 27, 2E, 3E. Reading is open. Writing needs an extended session (5 s timeout) and a seed/key unlock (16-bit, rotate and XOR, different per ECU; three wrong keys mean a 10 s lockout). The one writable value so far is the body module's auto-lock speed (0300), which visibly changes when the doors lock. Every car has its own made-up VIN.
+  - ECUs stay silent until asked, so ordinary traffic is still byte-identical.
+  - The Merlin's gateway passes diagnostics between all buses, so the engine can be questioned from Infotainment. That is the way in for Act 3.
+  - Game: a **UDS** tab (ECU picker, sessions, seed and key, read and write by data ID, raw requests, keep-alive, the conversation explained). It's open in free play; no mission unlocks it yet. Three Codex entries.
+  - Checked live: the kernel's own ISO-TP (`isotpsend`/`isotprecv`) reads the VIN from the simulated car.
+  - Next: the IDS, then the Act 3 missions. Those still need: a way to limit a tap to one bus ("Segmented" puts the player on Infotainment only), and a workshop tester in the car whose seed/key exchanges can be captured ("Security access").
 
 ## 7. Risks & Mitigations
 

@@ -13,8 +13,10 @@
 use std::fmt;
 use std::time::Duration;
 
+use can_core::uds::FUNCTIONAL_ID;
 use can_core::{BusConfig, BusId, CanFrame, CanId, ChecksumSpec, DbError, MessageDef, NodeId, SignalDb, SignalDef};
 
+use crate::diag::DiagSpec;
 use crate::state::VehicleState;
 
 /// The gateway, as the origin of the frames it forwards.
@@ -246,6 +248,10 @@ pub enum LayoutError {
     },
     /// A route names a bus the car doesn't have, goes nowhere, or is listed twice.
     BadRoute(Route),
+    /// A diagnostic ECU isn't wired up, or its IDs are already taken.
+    BadDiag {
+        ecu: EcuKind,
+    },
     RoleCountMismatch {
         message: String,
     },
@@ -266,6 +272,7 @@ impl fmt::Display for LayoutError {
         match self {
             Self::Db(e) => e.fmt(f),
             Self::BadWiring { ecu } => write!(f, "{}: must be wired to exactly one bus", ecu.code()),
+            Self::BadDiag { ecu } => write!(f, "{}: bad diagnostic interface", ecu.code()),
             Self::BadRoute(r) => write!(f, "bad route for {} from bus {} to bus {}", r.id, r.from.0, r.to.0),
             Self::RoleCountMismatch { message } => write!(f, "{message}: signal and role counts differ"),
             Self::ChecksumMismatch { message } => {
@@ -295,6 +302,8 @@ pub struct VehicleLayout {
     pub messages: Vec<MessageSpec>,
     /// What the gateway forwards. Empty in a car with one bus.
     pub routes: Vec<Route>,
+    /// The ECUs that answer diagnostic requests.
+    pub diag: Vec<DiagSpec>,
 }
 
 impl VehicleLayout {
@@ -342,6 +351,16 @@ impl VehicleLayout {
             let missing = r.from.index().max(r.to.index()) >= self.buses.len();
             if missing || r.from == r.to || self.routes[..i].contains(r) {
                 return Err(LayoutError::BadRoute(*r));
+            }
+        }
+        let mut taken: Vec<CanId> = self.messages.iter().map(|m| m.def.id).collect();
+        taken.push(CanId::Standard(FUNCTIONAL_ID));
+        for d in &self.diag {
+            for id in [d.request, d.response] {
+                if self.bus_of(d.ecu).is_none() || taken.contains(&id) {
+                    return Err(LayoutError::BadDiag { ecu: d.ecu });
+                }
+                taken.push(id);
             }
         }
         for m in &self.messages {

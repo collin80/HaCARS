@@ -1,0 +1,232 @@
+//! UDS (ISO 14229), the diagnostic protocol carried over [`isotp`](crate::isotp).
+//!
+//! A tester sends a request that starts with a **service ID**. The ECU answers
+//! with the service ID + 0x40, or with `7F <service> <code>` to refuse. Only
+//! the services the simulated ECUs support are named here.
+
+use std::fmt::Write as _;
+
+/// Service IDs.
+pub mod sid {
+    pub const SESSION_CONTROL: u8 = 0x10;
+    pub const READ_DATA: u8 = 0x22;
+    pub const SECURITY_ACCESS: u8 = 0x27;
+    pub const WRITE_DATA: u8 = 0x2E;
+    pub const TESTER_PRESENT: u8 = 0x3E;
+    pub const NEGATIVE: u8 = 0x7F;
+    /// Added to a request's service ID in its positive response.
+    pub const RESPONSE: u8 = 0x40;
+}
+
+/// Standard data identifiers.
+pub mod did {
+    pub const ACTIVE_SESSION: u16 = 0xF186;
+    pub const PART_NUMBER: u16 = 0xF187;
+    pub const SOFTWARE_VERSION: u16 = 0xF189;
+    pub const VIN: u16 = 0xF190;
+}
+
+/// In a sub-function byte: "don't answer if it worked".
+pub const SUPPRESS_RESPONSE: u8 = 0x80;
+
+/// The ID every ECU listens to, to ask them all at once.
+pub const FUNCTIONAL_ID: u16 = 0x7DF;
+/// The first of the eight usual request IDs (0x7E0 to 0x7E7).
+pub const REQUEST_BASE: u16 = 0x7E0;
+/// The matching responses come from 0x7E8 to 0x7EF.
+pub const RESPONSE_BASE: u16 = 0x7E8;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Session {
+    #[default]
+    Default = 1,
+    Extended = 3,
+}
+
+impl Session {
+    pub fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::Default),
+            3 => Some(Self::Extended),
+            _ => None,
+        }
+    }
+}
+
+/// Why an ECU refused: the negative response code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Nrc {
+    ServiceNotSupported = 0x11,
+    SubFunctionNotSupported = 0x12,
+    IncorrectLength = 0x13,
+    RequestSequenceError = 0x24,
+    RequestOutOfRange = 0x31,
+    SecurityAccessDenied = 0x33,
+    InvalidKey = 0x35,
+    ExceededAttempts = 0x36,
+    TimeDelayNotExpired = 0x37,
+    ServiceNotSupportedInSession = 0x7F,
+}
+
+impl Nrc {
+    const ALL: [Self; 10] = [
+        Self::ServiceNotSupported,
+        Self::SubFunctionNotSupported,
+        Self::IncorrectLength,
+        Self::RequestSequenceError,
+        Self::RequestOutOfRange,
+        Self::SecurityAccessDenied,
+        Self::InvalidKey,
+        Self::ExceededAttempts,
+        Self::TimeDelayNotExpired,
+        Self::ServiceNotSupportedInSession,
+    ];
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|&n| n as u8 == code)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ServiceNotSupported => "service not supported",
+            Self::SubFunctionNotSupported => "sub-function not supported",
+            Self::IncorrectLength => "incorrect message length",
+            Self::RequestSequenceError => "request sequence error",
+            Self::RequestOutOfRange => "request out of range",
+            Self::SecurityAccessDenied => "security access denied",
+            Self::InvalidKey => "invalid key",
+            Self::ExceededAttempts => "exceeded number of attempts",
+            Self::TimeDelayNotExpired => "required time delay not expired",
+            Self::ServiceNotSupportedInSession => "service not supported in this session",
+        }
+    }
+
+    /// Whether an ECU keeps quiet about this when the request went to every
+    /// ECU: it's no news that most of them can't help.
+    pub fn silent_if_functional(self) -> bool {
+        matches!(
+            self,
+            Self::ServiceNotSupported
+                | Self::SubFunctionNotSupported
+                | Self::RequestOutOfRange
+                | Self::ServiceNotSupportedInSession
+        )
+    }
+}
+
+pub fn negative(service: u8, nrc: Nrc) -> Vec<u8> {
+    vec![sid::NEGATIVE, service, nrc as u8]
+}
+
+pub fn read_request(did: u16) -> Vec<u8> {
+    let [hi, lo] = did.to_be_bytes();
+    vec![sid::READ_DATA, hi, lo]
+}
+
+pub fn write_request(did: u16, value: &[u8]) -> Vec<u8> {
+    [&[sid::WRITE_DATA], &did.to_be_bytes()[..], value].concat()
+}
+
+fn service_name(service: u8) -> Option<&'static str> {
+    Some(match service {
+        sid::SESSION_CONTROL => "Session control",
+        sid::READ_DATA => "Read data",
+        sid::SECURITY_ACCESS => "Security access",
+        sid::WRITE_DATA => "Write data",
+        sid::TESTER_PRESENT => "Tester present",
+        _ => return None,
+    })
+}
+
+fn did_name(did: u16) -> Option<&'static str> {
+    Some(match did {
+        did::ACTIVE_SESSION => "active session",
+        did::PART_NUMBER => "part number",
+        did::SOFTWARE_VERSION => "software version",
+        did::VIN => "VIN",
+        _ => return None,
+    })
+}
+
+/// A request or response in words: `Read data F190 (VIN): "0KM..."`.
+/// Works out what the standard says, never what a maker's own data means.
+pub fn describe(payload: &[u8]) -> String {
+    let Some((&first, rest)) = payload.split_first() else { return "empty".into() };
+    if first == sid::NEGATIVE {
+        let &[service, code, ..] = rest else { return "Refused (malformed)".into() };
+        let what = service_name(service).map_or_else(|| format!("service {service:02X}"), str::to_lowercase);
+        let why = Nrc::from_code(code).map_or("unknown reason", Nrc::label);
+        return format!("Refused {what}: {why} ({code:02X})");
+    }
+    let positive = first & sid::RESPONSE != 0;
+    let service = first & !sid::RESPONSE;
+    let Some(name) = service_name(service) else { return format!("Service {first:02X}") };
+    let mut out = String::from(name);
+    match (service, rest) {
+        (sid::SESSION_CONTROL, [sub, ..]) => {
+            match Session::from_code(sub & !SUPPRESS_RESPONSE) {
+                Some(Session::Default) => out += ": default",
+                Some(Session::Extended) => out += ": extended",
+                None => _ = write!(out, ": {sub:02X}"),
+            };
+        }
+        (sid::SECURITY_ACCESS, [sub, data @ ..]) => {
+            match (sub % 2 == 1, positive) {
+                (true, false) => out += ": ask for a seed",
+                (true, true) if data.iter().all(|&b| b == 0) => out += ": already unlocked",
+                (true, true) => _ = write!(out, ": the seed is {}", hex(data)),
+                (false, false) => _ = write!(out, ": try key {}", hex(data)),
+                (false, true) => out += ": unlocked",
+            };
+        }
+        (sid::READ_DATA | sid::WRITE_DATA, [hi, lo, data @ ..]) => {
+            let did = u16::from_be_bytes([*hi, *lo]);
+            let _ = write!(out, " {did:04X}");
+            if let Some(n) = did_name(did) {
+                let _ = write!(out, " ({n})");
+            }
+            if !data.is_empty() {
+                let text = data.len() > 3 && data.iter().all(|b| (0x20..0x7F).contains(b));
+                let shown = if text { format!("\"{}\"", String::from_utf8_lossy(data)) } else { hex(data) };
+                let _ = write!(out, ": {shown}");
+            } else if positive {
+                out += ": done";
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describes_both_sides() {
+        for (bytes, text) in [
+            (&[0x10, 0x03][..], "Session control: extended"),
+            (&[0x22, 0xF1, 0x90], "Read data F190 (VIN)"),
+            (&[0x62, 0xF1, 0x90, b'0', b'K', b'M', b'S'], "Read data F190 (VIN): \"0KMS\""),
+            (&[0x62, 0x03, 0x00, 0x0F], "Read data 0300: 0F"),
+            (&[0x6E, 0x03, 0x00], "Write data 0300: done"),
+            (&[0x27, 0x01], "Security access: ask for a seed"),
+            (&[0x67, 0x01, 0x12, 0x34], "Security access: the seed is 12 34"),
+            (&[0x27, 0x02, 0xAB, 0xCD], "Security access: try key AB CD"),
+            (&[0x67, 0x02], "Security access: unlocked"),
+            (&[0x7F, 0x27, 0x35], "Refused security access: invalid key (35)"),
+            (&[0x7F, 0x31, 0x99], "Refused service 31: unknown reason (99)"),
+            (&[0x7E, 0x00], "Tester present"),
+            (&[0x31, 0x01], "Service 31"),
+            (&[], "empty"),
+        ] {
+            assert_eq!(describe(bytes), text);
+        }
+        assert_eq!(read_request(did::VIN), [0x22, 0xF1, 0x90]);
+        assert_eq!(write_request(0x0300, &[30]), [0x2E, 3, 0, 30]);
+    }
+}

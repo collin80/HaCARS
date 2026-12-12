@@ -1,0 +1,193 @@
+//! The UDS console: pick an ECU, send it diagnostic requests, read the
+//! answers (`isotpsend` and `isotprecv` with the bytes explained).
+
+use bevy_egui::egui::{self, RichText, Ui};
+use can_core::uds::{self, did, hex, read_request, sid, write_request};
+
+use super::tools::TxCommand;
+use super::{ATTACKER, BAD, DIM, GOOD, UiState, WARN};
+use crate::sim::tester::{ADDRESSES, Entry, Target};
+use crate::sync::Latest;
+
+/// A change the UDS console makes to the sim's tester.
+pub(super) enum DiagCommand {
+    Request(Target, Vec<u8>),
+    KeepAlive(Option<Target>),
+    ClearLog,
+}
+
+#[derive(Clone)]
+pub(super) struct DiagDraft {
+    target: Target,
+    did: String,
+    value: String,
+    key: String,
+    raw: String,
+}
+
+impl Default for DiagDraft {
+    fn default() -> Self {
+        Self {
+            target: Target::Ecu(0),
+            did: "F190".into(),
+            value: String::new(),
+            key: String::new(),
+            raw: "22 F1 90".into(),
+        }
+    }
+}
+
+/// "22 F1 90" or "22F190".
+fn parse_hex(text: &str) -> Option<Vec<u8>> {
+    let digits: Vec<u8> =
+        text.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_digit(16).map(|d| d as u8)).collect::<Option<_>>()?;
+    let (pairs, rest) = digits.as_chunks::<2>();
+    (!pairs.is_empty() && rest.is_empty()).then(|| pairs.iter().map(|[h, l]| h << 4 | l).collect())
+}
+
+fn parse_did(text: &str) -> Option<u16> {
+    u16::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok()
+}
+
+fn target_label(t: Target) -> String {
+    match t {
+        Target::Ecu(n) => format!("{}, answers on {:03X}", t.id(), uds::RESPONSE_BASE + u16::from(n)),
+        Target::Everyone => format!("{}, every ECU", t.id()),
+    }
+}
+
+fn hex_field(ui: &mut Ui, text: &mut String, width: f32, hint: &str) {
+    ui.add(egui::TextEdit::singleline(text).desired_width(width).hint_text(hint).font(egui::TextStyle::Monospace));
+}
+
+pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, cmds: &mut Vec<TxCommand>) {
+    ui.label("Ask an ECU questions. It only speaks when spoken to, and long answers arrive in pieces (ISO-TP).");
+    let d = &mut state.diag;
+    let mut ask = |request: Vec<u8>| cmds.push(TxCommand::Diag(DiagCommand::Request(d.target, request)));
+    let mut target = d.target;
+    ui.horizontal(|ui| {
+        ui.label("Ask");
+        egui::ComboBox::from_id_salt("uds-target").width(210.0).selected_text(target_label(target)).show_ui(ui, |ui| {
+            for t in (0..ADDRESSES).map(Target::Ecu).chain([Target::Everyone]) {
+                ui.selectable_value(&mut target, t, target_label(t));
+            }
+        });
+        if ui.button("Anyone there?").on_hover_text("3E 00: tester present").clicked() {
+            ask(vec![sid::TESTER_PRESENT, 0]);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Session");
+        if ui.button("Default").on_hover_text("10 01").clicked() {
+            ask(vec![sid::SESSION_CONTROL, 1]);
+        }
+        if ui.button("Extended").on_hover_text("10 03. Ends after 5 s without a request").clicked() {
+            ask(vec![sid::SESSION_CONTROL, 3]);
+        }
+        ui.separator();
+        ui.label("Unlock");
+        if ui.button("Get seed").on_hover_text("27 01, in an extended session").clicked() {
+            ask(vec![sid::SECURITY_ACCESS, 1]);
+        }
+        hex_field(ui, &mut d.key, 60.0, "key");
+        let key = parse_hex(&d.key);
+        if ui.add_enabled(key.is_some(), egui::Button::new("Send key")).on_hover_text("27 02 and the key").clicked()
+            && let Some(key) = key
+        {
+            ask([&[sid::SECURITY_ACCESS, 2], &key[..]].concat());
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Data ID");
+        hex_field(ui, &mut d.did, 50.0, "F190");
+        egui::ComboBox::from_id_salt("uds-did").selected_text("standard").show_ui(ui, |ui| {
+            for (name, id) in [
+                ("VIN", did::VIN),
+                ("Part number", did::PART_NUMBER),
+                ("Software version", did::SOFTWARE_VERSION),
+                ("Active session", did::ACTIVE_SESSION),
+            ] {
+                if ui.selectable_label(false, format!("{id:04X}  {name}")).clicked() {
+                    d.did = format!("{id:04X}");
+                }
+            }
+        });
+        let id = parse_did(&d.did);
+        if ui.add_enabled(id.is_some(), egui::Button::new("Read")).on_hover_text("22 and the data ID").clicked()
+            && let Some(id) = id
+        {
+            ask(read_request(id));
+        }
+        hex_field(ui, &mut d.value, 80.0, "value");
+        let write = id.zip(parse_hex(&d.value));
+        let button = ui.add_enabled(write.is_some(), egui::Button::new("Write"));
+        if button.on_hover_text("2E, the data ID and the value (hex)").clicked()
+            && let Some((id, value)) = write
+        {
+            ask(write_request(id, &value));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Or raw");
+        hex_field(ui, &mut d.raw, 200.0, "22 F1 90");
+        let raw = parse_hex(&d.raw);
+        if ui.add_enabled(raw.is_some(), egui::Button::new("Send")).clicked()
+            && let Some(raw) = raw
+        {
+            ask(raw);
+        }
+    });
+    d.target = target;
+    ui.horizontal(|ui| {
+        let keeping = latest.keeping_alive;
+        let mut on = keeping.is_some();
+        let label = match keeping {
+            Some(t) => format!("Keeping {}'s session alive", t.id()),
+            None => "Keep the session alive".into(),
+        };
+        if ui.checkbox(&mut on, label).on_hover_text("Sends 3E 80 every 2 s").changed() {
+            cmds.push(TxCommand::Diag(DiagCommand::KeepAlive(on.then_some(target))));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.small_button("Clear conversation").clicked() {
+                cmds.push(TxCommand::Diag(DiagCommand::ClearLog));
+            }
+        });
+    });
+    ui.separator();
+    egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+        if latest.diag_log.is_empty() {
+            ui.weak("Nothing said yet. Reading the VIN (F190) is a good first question.");
+        }
+        for e in &latest.diag_log {
+            let (color, bytes, meaning) = match &e.entry {
+                Entry::Request(b) => (ATTACKER, hex(b), uds::describe(b)),
+                Entry::Response(b) if b.first() == Some(&sid::NEGATIVE) => (WARN, hex(b), uds::describe(b)),
+                Entry::Response(b) => (GOOD, hex(b), uds::describe(b)),
+                Entry::Problem(why) => (BAD, String::new(), why.clone()),
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(RichText::new(format!("{:9.3}", e.at.as_secs_f64())).color(DIM));
+                ui.monospace(RichText::new(e.id.to_string()).color(color));
+                ui.colored_label(color, meaning);
+                ui.monospace(RichText::new(bytes).color(DIM));
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_input() {
+        assert_eq!(parse_hex("22 F1 90"), Some(vec![0x22, 0xF1, 0x90]));
+        assert_eq!(parse_hex("22f190"), Some(vec![0x22, 0xF1, 0x90]));
+        for bad in ["", " ", "2", "22 F", "xy", "+1"] {
+            assert_eq!(parse_hex(bad), None, "{bad:?}");
+        }
+        assert_eq!(parse_did("0xF190"), Some(0xF190));
+        assert_eq!(parse_did("1F190"), None);
+    }
+}

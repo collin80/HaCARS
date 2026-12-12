@@ -18,10 +18,12 @@ pub enum Tool {
     Transmit,
     /// Recover a message's rolling counter and checksum from observed frames.
     Solver,
+    /// Talk to ECUs over UDS.
+    Diagnostics,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 8] = [
+    pub const ALL: [Tool; 9] = [
         Tool::IdView,
         Tool::RawLog,
         Tool::Diff,
@@ -30,6 +32,7 @@ impl Tool {
         Tool::Plotter,
         Tool::Transmit,
         Tool::Solver,
+        Tool::Diagnostics,
     ];
 
     pub fn label(self) -> &'static str {
@@ -42,6 +45,7 @@ impl Tool {
             Self::Plotter => "Plot",
             Self::Transmit => "Transmit",
             Self::Solver => "Crack",
+            Self::Diagnostics => "UDS",
         }
     }
 }

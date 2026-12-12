@@ -12,6 +12,7 @@ use can_core::{BusEvent, BusId};
 
 use crate::sim::roads::RoadNetwork;
 use crate::sim::runner::{BridgeStatus, SimControl, SimHandle};
+use crate::sim::tester::{Exchange, Target};
 use crate::sim::traffic::{CanLog, Diff, HISTORY, IdTable};
 use crate::sim::transmit::TxJobView;
 use crate::sim::world::{CarId, CarSnapshot, CarView};
@@ -54,6 +55,9 @@ pub struct Latest {
     pub trace: VecDeque<TraceSample>,
     /// The periodic transmit jobs running on the viewed bus.
     pub tx_jobs: Vec<TxJobView>,
+    /// The UDS conversation on the viewed bus, and whose session is kept alive.
+    pub diag_log: Vec<Exchange>,
+    pub keeping_alive: Option<Target>,
 }
 
 /// The car's true state at one moment (things the player can observe from
@@ -128,6 +132,8 @@ impl Plugin for SyncPlugin {
             frame_rate: 0.0,
             trace: VecDeque::new(),
             tx_jobs: Vec::new(),
+            diag_log: Vec::new(),
+            keeping_alive: None,
         })
         .insert_resource(Capture::default())
         .insert_resource(OtherTaps::default())
@@ -137,9 +143,11 @@ impl Plugin for SyncPlugin {
 }
 
 fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>, mut others: ResMut<OtherTaps>) {
-    let (car, cars, taps, active, control, bridges, events, dropped, tx_jobs) = {
+    let (car, cars, taps, active, control, bridges, events, dropped, tx_jobs, (diag_log, keeping_alive)) = {
         let mut g = sim.0.lock();
         let tx_jobs = g.world.active_full().map(|f| f.viewed_tx().views()).unwrap_or_default();
+        let tester = g.world.active_full().map(|f| &f.viewed_tx().tester);
+        let diag = tester.map(|t| (t.log().cloned().collect(), t.keeping_alive())).unwrap_or_default();
         let taps: Vec<TapInfo> =
             g.world.cars().iter().filter(|c| c.tapped()).map(|c| TapInfo { id: c.id, locked: c.locked }).collect();
         (
@@ -152,6 +160,7 @@ fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>,
             std::mem::take(&mut g.events),
             g.events_dropped,
             tx_jobs,
+            diag,
         )
     };
 
@@ -211,4 +220,6 @@ fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>,
     latest.bridges = bridges;
     latest.events_dropped = dropped;
     latest.tx_jobs = tx_jobs;
+    latest.diag_log = diag_log;
+    latest.keeping_alive = keeping_alive;
 }

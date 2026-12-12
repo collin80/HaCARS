@@ -57,6 +57,7 @@ The **tap panel**'s tools unlock as you go:
 | Signals | a DBC editor | Define a signal (bits, byte order, sign, scale, offset); live decoded value; submit it as an answer; your own database, exportable as DBC |
 | Plot | SavvyCAN graphing | Your signal over time next to a known quantity (radar speed, your steering, pedals) |
 | Transmit | `cansend` / `cangen` / `canplayer` | Send a frame once or repeating; a frame builder that encodes a signal value into the bits; auto counter and auto checksum to get past a receiver's checks; replay a capture |
+| UDS | `isotpsend` / `isotprecv` | Ask an ECU questions over ISO-TP: read and write data by ID, change session, unlock it with a seed and key. Answers are explained |
 | Crack | manual RE / scripts | Recover a message's rolling counter and checksum (including a hidden data ID) from captured frames, and drop them straight into Transmit |
 
 Progress and your signals are saved in `~/.local/share/hacars/` (`$HACARS_DATA_DIR` overrides it).
@@ -87,6 +88,13 @@ cansend vcan0 25F#0000010000000000                             # terminal 3: fli
 ```
 
 For the three-bus Merlin, create three interfaces (`scripts/setup-vcan.sh vcan0 vcan1 vcan2`) and use `--car merlin --vcan vcan0,vcan1,vcan2`.
+
+The ECUs also answer UDS diagnostics over ISO-TP (requests on 7E0 to 7E3 and 7DF):
+
+```sh
+isotprecv -s 7E0 -d 7E8 vcan0 &                                # waits for the answer
+echo "22 F1 90" | isotpsend -s 7E0 -d 7E8 vcan0                # engine, what's your VIN?
+```
 
 The car only reacts briefly to a single `cansend`, because the real steering-column ECU overwrites it 20 ms later.
 Making it stick is the first injection puzzle.

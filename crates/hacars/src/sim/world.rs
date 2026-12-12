@@ -1035,7 +1035,11 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
                 }
                 Driver::Player(input) => input.clone(),
             };
+            let first = events.len();
             full.vehicle.advance(dt, &input, events);
+            for e in &events[first..] {
+                full.tx[e.bus.index()].tester.listen(&e.frame, e.timestamp);
+            }
             let v = full.vehicle.state().speed_mps;
             car.accel = (v - car.v) / dts;
             car.v = v;

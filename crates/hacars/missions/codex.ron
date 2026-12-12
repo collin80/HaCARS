@@ -142,4 +142,22 @@
         body: "Many cars split their ECUs over several buses: a fast one for the engine and brakes, a slower one for lights and switches, another for the radio. A gateway joins them. It copies a message to another bus only if its routing table says so, and each route goes one way. So which IDs you see depends on where you tap, and a spoofed frame only matters if a route leads from your bus to the ECU you want to fool. The copy a gateway sends carries no trace of who sent the original.",
         real_world: Some("candump vcan0 vcan1 vcan2      # compare the buses side by side"),
     ),
+    (
+        id: "isotp",
+        title: "ISO-TP: long messages",
+        body: "A classic frame holds 8 bytes; a VIN has 17. ISO-TP carries longer messages in pieces. The first byte says which kind: 0x is a single frame (x bytes), 1x a first frame that announces the length, 3x flow control, 2x a consecutive frame with a running number. After the first frame the sender waits: the receiver must answer with flow control (30 00 00 means \"send it all\") or nothing more comes.",
+        real_world: Some("isotprecv -s 7E0 -d 7E8 vcan0 &       # waits for the answer, sends flow control\necho \"22 F1 90\" | isotpsend -s 7E0 -d 7E8 vcan0"),
+    ),
+    (
+        id: "uds",
+        title: "UDS: asking an ECU",
+        body: "The diagnostic protocol workshops use. Requests usually go to 7E0 to 7E7, one ID per ECU, and answers come back 8 higher; 7DF asks every ECU at once. The first byte is the service: 22 reads data by its ID, 2E writes it, 10 changes session, 3E says you're still there. A yes repeats the service plus 40 (22 becomes 62). A no is 7F, the service, and the reason. An extended session allows more, and ends after a few seconds of silence.",
+        real_world: Some("caringcaribou uds discovery      # which ECUs answer, and where"),
+    ),
+    (
+        id: "security-access",
+        title: "Security access",
+        body: "Before an ECU lets you change anything, you ask for a seed (27 01): a random number. You send back the key that belongs to it (27 02), and if it's right the ECU unlocks until the session ends. The secret is how the key follows from the seed. If that's something simple, like an XOR with a constant, one captured seed and key give it away. After a few wrong keys the ECU refuses to play for a while.",
+        real_world: Some("candump vcan0,7E0:7F0      # watch a tester's seed and key go by"),
+    ),
 ]

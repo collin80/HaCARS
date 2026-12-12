@@ -8,8 +8,10 @@
 
 use std::time::Duration;
 
+use can_core::uds::FUNCTIONAL_ID;
 use can_core::{Bus, BusEvent, BusId, CanFrame, CanId, NodeId, RollingCounter, SimTime};
 
+use crate::diag::{Context, DiagServer};
 use crate::dynamics::{self, VehicleParams};
 use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
 use crate::layout::{EcuKind, GATEWAY_NODE, LayoutError, MessageSpec, SignalRole, VehicleLayout};
@@ -93,7 +95,12 @@ pub struct Vehicle {
     /// Receiver state per bus, then per message. Each bus has its own, because
     /// its receivers may have seen different frames.
     rx: Vec<Vec<RxCheck>>,
+    /// Indexed like `layout.diag`.
+    diag: Vec<DiagServer>,
+    vin: String,
     rng: SimRng,
+    /// Separate, so diagnostics don't change the timing of everything else.
+    diag_rng: SimRng,
     now: SimTime,
     outputs: VehicleOutputs,
     stats: VehicleStats,
@@ -122,7 +129,10 @@ impl Vehicle {
             buses,
             tx,
             rx,
+            diag: layout.diag.iter().map(DiagServer::new).collect(),
+            vin: make_vin(&layout.model, config.seed),
             rng,
+            diag_rng: SimRng::new(config.seed ^ 0xD1A6),
             now: config.start,
             outputs: VehicleOutputs::default(),
             stats: VehicleStats::default(),
@@ -165,6 +175,16 @@ impl Vehicle {
 
     pub fn stats(&self) -> &VehicleStats {
         &self.stats
+    }
+
+    /// The vehicle identification number, as the ECUs report it.
+    pub fn vin(&self) -> &str {
+        &self.vin
+    }
+
+    /// The diagnostic state of each ECU that has any.
+    pub fn diagnostics(&self) -> impl Iterator<Item = (EcuKind, &DiagServer)> {
+        self.layout.diag.iter().map(|d| d.ecu).zip(&self.diag)
     }
 
     /// One of the car's buses, if it has that many.
@@ -222,8 +242,10 @@ impl Vehicle {
             for event in &out[first_new..] {
                 self.forward(event);
                 self.deliver(event);
+                self.diagnose(event);
             }
         }
+        self.send_diagnostics();
 
         let mut outputs = VehicleOutputs::default();
         for ecu in &self.ecus {
@@ -260,6 +282,37 @@ impl Vehicle {
         }
     }
 
+    /// Hands a frame to the diagnostic servers it's addressed to.
+    fn diagnose(&mut self, event: &BusEvent) {
+        let id = event.frame.id();
+        for (spec, server) in self.layout.diag.iter().zip(&mut self.diag) {
+            let addressed = id == spec.request || id == CanId::Standard(FUNCTIONAL_ID);
+            if !addressed || self.layout.bus_of(spec.ecu) != Some(event.bus) {
+                continue;
+            }
+            let mut ctx = Context {
+                spec,
+                ecu: self.ecus[spec.ecu.index()].as_mut(),
+                state: &self.state,
+                vin: &self.vin,
+                rng: &mut self.diag_rng,
+            };
+            server.on_frame(&event.frame, event.timestamp, &mut ctx);
+        }
+    }
+
+    fn send_diagnostics(&mut self) {
+        let mut frames = Vec::new();
+        for (spec, server) in self.layout.diag.iter().zip(&mut self.diag) {
+            server.poll(self.now, &mut frames);
+            let bus = self.layout.bus_of(spec.ecu).expect("layout was validated");
+            for frame in frames.drain(..) {
+                self.buses[bus.index()].submit(frame, self.now, spec.ecu.node_id());
+                self.stats.frames_sent_by_ecus += 1;
+            }
+        }
+    }
+
     /// Validates a frame from the receivers' point of view and hands it to
     /// every ECU on its bus except the sender.
     fn deliver(&mut self, event: &BusEvent) {
@@ -290,6 +343,15 @@ impl Vehicle {
             }
         }
     }
+}
+
+/// A made-up VIN: 17 characters without I, O or Q. No real maker's starts with 0KM.
+fn make_vin(model: &str, seed: u64) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHJKLMNPRSTUVWXYZ0123456789";
+    let mut rng = SimRng::new(seed ^ 0x0056_494E);
+    let code: String = model.chars().take(2).map(|c| c.to_ascii_uppercase()).collect();
+    let middle: String = (0..4).map(|_| LETTERS[rng.below(LETTERS.len() as u64) as usize] as char).collect();
+    format!("0KM{code}{middle}TH{:06}", rng.below(1_000_000))
 }
 
 /// Fills a frame for `spec`: values first, then counter and constants, and

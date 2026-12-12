@@ -5,6 +5,7 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
+use can_core::uds::Session;
 use can_core::{NodeId, SimTime};
 use vehicle_sim::{EcuKind, GATEWAY_NODE, RejectReason, Vehicle};
 
@@ -43,6 +44,8 @@ pub struct Watcher {
     headlights: bool,
     locked: bool,
     cluster_lying: bool,
+    /// Session and unlocked, per diagnostic ECU.
+    diag: Vec<(Session, bool)>,
     rejections_reported: u64,
     last_reject_report: Option<SimTime>,
 }
@@ -87,6 +90,22 @@ impl Watcher {
         if o.doors_locked != self.locked {
             self.locked = o.doors_locked;
             writeln!(out, "{stamp} doors {}", if o.doors_locked { "locked" } else { "unlocked" })?;
+        }
+
+        for (i, (ecu, server)) in v.diagnostics().enumerate() {
+            let is = (server.session(), server.unlocked());
+            if self.diag.len() <= i {
+                self.diag.push((Session::Default, false));
+            }
+            if self.diag[i] != is {
+                self.diag[i] = is;
+                let state = match is {
+                    (Session::Default, _) => "back in the default session",
+                    (Session::Extended, false) => "in an extended session",
+                    (Session::Extended, true) => "unlocked",
+                };
+                writeln!(out, "{stamp} diagnostics: {} {state}", ecu.code())?;
+            }
         }
 
         let actual = v.state().speed_kph();

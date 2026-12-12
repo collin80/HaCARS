@@ -19,7 +19,11 @@
 //! - `HACARS_TAP=3` (free play) taps the three cars nearest yours after two
 //!   seconds and selects the last; a shot with tab `taps` opens the tap manager;
 //! - `HACARS_BUS=2` then shows the third bus of that car, if it has one;
+//! - `HACARS_UDS="0:22F190;2:1003"` then sends those requests from the viewed
+//!   bus (ECU number, or `*` for all, then hex), half a second apart;
 //! - `HACARS_ORBIT="2.4,0.25,7"` aims the orbit camera (yaw, pitch, distance).
+
+use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
@@ -28,6 +32,7 @@ use crate::camera::{CameraMode, CameraRig, Focus};
 use crate::game::Game;
 use crate::mission::grade::Verdict;
 use crate::mission::progress::PlayerSignal;
+use crate::sim::tester::Target;
 use crate::sync::{Latest, Sim};
 use crate::ui::fleet::TapNotes;
 use crate::ui::{Tab, UiState};
@@ -47,6 +52,9 @@ impl Plugin for DevToolsPlugin {
         }
         if let Some(n) = std::env::var("HACARS_TAP").ok().and_then(|n| n.parse::<usize>().ok()) {
             app.insert_resource(AutoTap(n)).add_systems(Update, auto_tap);
+        }
+        if let Some(plan) = std::env::var("HACARS_UDS").ok().and_then(|s| parse_uds(&s)) {
+            app.insert_resource(AutoUds(plan, 3.0)).add_systems(Update, auto_uds);
         }
         if let Some([yaw, pitch, distance]) = std::env::var("HACARS_ORBIT").ok().and_then(|o| {
             let v: Vec<f32> = o.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -107,6 +115,34 @@ fn auto_tap(
     commands.remove_resource::<AutoTap>();
 }
 
+/// Requests still to send, and when the next one is due.
+#[derive(Resource)]
+struct AutoUds(VecDeque<(Target, Vec<u8>)>, f32);
+
+fn parse_uds(spec: &str) -> Option<VecDeque<(Target, Vec<u8>)>> {
+    spec.split(';')
+        .map(|s| {
+            let (to, bytes) = s.split_once(':')?;
+            let target = if to == "*" { Target::Everyone } else { Target::Ecu(to.parse().ok()?) };
+            let bytes = (0..bytes.len()).step_by(2).map(|i| u8::from_str_radix(bytes.get(i..i + 2)?, 16).ok());
+            Some((target, bytes.collect::<Option<_>>()?))
+        })
+        .collect()
+}
+
+fn auto_uds(time: Res<Time>, mut plan: ResMut<AutoUds>, sim: Res<Sim>) {
+    if time.elapsed_secs() < plan.1 {
+        return;
+    }
+    plan.1 = time.elapsed_secs() + 0.5;
+    let Some((target, request)) = plan.0.pop_front() else { return };
+    let mut g = sim.0.lock();
+    let now = g.world.now();
+    if let Some(full) = g.world.active_full_mut() {
+        full.viewed_tx_mut().tester.request(target, &request, now);
+    }
+}
+
 #[derive(Resource)]
 struct ShotPlan {
     shots: Vec<Shot>,
@@ -138,6 +174,7 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "plot" => View::Tab(Tab::Plot),
                     "tx" => View::Tab(Tab::Tx),
                     "solve" => View::Tab(Tab::Solve),
+                    "uds" => View::Tab(Tab::Uds),
                     "codex" => View::Codex,
                     "debrief" => View::Debrief,
                     "taps" => View::Taps,

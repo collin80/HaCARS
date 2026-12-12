@@ -5,11 +5,13 @@
 //! - **Right panel**: the current mission (briefing, objectives, hints, the
 //!   primer's lesson widgets), then the tap's tools:
 //!   - **ID view** (`cansniffer`) and **Raw log** (`candump`), in `tap.rs`;
-//!   - **Diff**, **Bits**, **Signals** and **Plot**, in `tools.rs`.
+//!   - **Diff**, **Bits**, **Signals**, **Plot**, **Transmit** and **Crack**, in `tools.rs`;
+//!   - **UDS**, in `diag.rs`.
 //! - **Over the 3-D view**: the HUD, the selected car's card (`fleet.rs`), and
 //!   the driver's seat in parked missions.
 //! - **Windows**: mission list, debrief, Codex (`mission.rs`).
 
+mod diag;
 pub mod fleet;
 mod lessons;
 mod mission;
@@ -57,10 +59,12 @@ pub enum Tab {
     Plot,
     Tx,
     Solve,
+    Uds,
 }
 
 impl Tab {
-    const ALL: [Tab; 8] = [Tab::Ids, Tab::Log, Tab::Diff, Tab::Bits, Tab::Signals, Tab::Plot, Tab::Tx, Tab::Solve];
+    const ALL: [Tab; 9] =
+        [Tab::Ids, Tab::Log, Tab::Diff, Tab::Bits, Tab::Signals, Tab::Plot, Tab::Tx, Tab::Solve, Tab::Uds];
 
     pub fn tool(self) -> Tool {
         match self {
@@ -72,6 +76,7 @@ impl Tab {
             Self::Plot => Tool::Plotter,
             Self::Tx => Tool::Transmit,
             Self::Solve => Tool::Solver,
+            Self::Uds => Tool::Diagnostics,
         }
     }
 }
@@ -103,6 +108,8 @@ pub struct UiState {
     tx: tools::TxDraft,
     /// The last result from the checksum/counter solver.
     solve: tools::SolveState,
+    /// What the UDS console has typed into it.
+    diag: diag::DiagDraft,
     lesson: lessons::LessonState,
     /// Share of the right panel's height given to the mission card.
     pub card_fraction: f32,
@@ -121,6 +128,7 @@ impl Default for UiState {
             plot_ref: PlotRef::RadarSpeed,
             tx: tools::TxDraft::default(),
             solve: tools::SolveState::default(),
+            diag: diag::DiagDraft::default(),
             lesson: lessons::LessonState::default(),
             card_fraction: 0.42,
         }
@@ -369,6 +377,7 @@ fn tap_panel(
         Tab::Plot => tools::plot_view(ui, latest, capture, state),
         Tab::Tx => tools::transmit_view(ui, latest, capture, state, game, tx_commands),
         Tab::Solve => tools::solver_view(ui, capture, state),
+        Tab::Uds => diag::diag_view(ui, latest, state, tx_commands),
     }
 }
 

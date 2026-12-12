@@ -12,6 +12,7 @@ use can_core::log::parse_frame;
 use can_core::{CanFrame, CanId, ChecksumAlgorithm, ChecksumGuess, ChecksumSpec, CounterGuess, SignalDef, SimTime};
 use vehicle_sim::RejectReason;
 
+use super::diag::DiagCommand;
 use super::tap::lerp;
 use super::{ATTACKER, BAD, DIM, GOOD, HOT, MINE, NORMAL, PlotRef, Tab, UiState, WARN};
 use crate::game::Game;
@@ -620,6 +621,7 @@ pub(super) enum TxCommand {
     Stop(usize),
     StopAll,
     Replay(Vec<(Duration, CanFrame)>),
+    Diag(DiagCommand),
 }
 
 /// Applies a transmit command to the sim's transmitter, under its lock.
@@ -638,6 +640,9 @@ pub(super) fn apply_tx(tx: &mut Transmitter, now: SimTime, cmd: TxCommand) {
             tx.once.clear();
         }
         TxCommand::Replay(frames) => tx.replay(frames, now),
+        TxCommand::Diag(DiagCommand::Request(target, request)) => tx.tester.request(target, &request, now),
+        TxCommand::Diag(DiagCommand::KeepAlive(target)) => tx.tester.set_keepalive(target, now),
+        TxCommand::Diag(DiagCommand::ClearLog) => tx.tester.clear_log(),
     }
 }
 

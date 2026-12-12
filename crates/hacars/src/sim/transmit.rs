@@ -16,6 +16,8 @@ use std::time::Duration;
 use can_core::{BusId, CanFrame, ChecksumSpec, SignalDef, SimTime};
 use vehicle_sim::Vehicle;
 
+use super::tester::Tester;
+
 /// A field that counts up on every send, to satisfy a rolling-counter check.
 #[derive(Clone, Debug)]
 pub struct AutoCounter {
@@ -88,17 +90,20 @@ pub struct Transmitter {
     pub once: Vec<CanFrame>,
     pub jobs: Vec<TxJob>,
     pub replay: Option<Replay>,
+    /// Diagnostic requests and their answers.
+    pub tester: Tester,
 }
 
 impl Transmitter {
     /// Whether there's nothing to send, now or later.
     pub fn idle(&self) -> bool {
-        self.once.is_empty() && self.jobs.is_empty() && self.replay.is_none()
+        self.once.is_empty() && self.jobs.is_empty() && self.replay.is_none() && self.tester.keeping_alive().is_none()
     }
 
     /// Injects everything due at or before the car's current time onto `bus`.
     pub fn pump(&mut self, vehicle: &mut Vehicle, bus: BusId) {
         let now = vehicle.now();
+        self.tester.poll(now, &mut self.once);
         for frame in self.once.drain(..) {
             vehicle.inject(bus, frame);
         }
