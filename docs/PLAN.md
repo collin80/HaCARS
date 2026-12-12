@@ -374,6 +374,13 @@ hacars/
   - `audio::assets_dir` looks next to the program first, then in the source tree. Missing files or no sound device only mean silence.
   - A volume setting. Scripted screenshots are silent unless `HACARS_SOUND` is set.
   - On Linux, building now needs the ALSA headers.
+- **2026-12-12: M7: show-ready check, the part a machine can do** (step 6 of §14).
+  - `HACARS_FPS` measures the frame rate without waiting for the screen. On an M1 MacBook Air (integrated graphics), release build, 1920x1080, 41 cars, chase camera: about 180 fps by day and 123 to 140 at night on Normal, 176 to 208 at night on Low, 110 at night on High. The night overview ran at 128.
+  - At night the picture itself takes 3 to 4 ms of a frame on Normal and about 1 ms on Low. The rest, 4 to 5 ms, doesn't depend on the size. So Low should help a much weaker chip, but nothing older than the M1 has been measured.
+  - All 32 missions were opened on a fresh save. In about half of them the task was below the fold, with nothing to show it. The card now has half the panel (it had 42%) and a visible scroll bar, and "Your task: …" stays at its foot while the task is out of sight. A click scrolls to it.
+  - Screenshots in the README (`docs/images/`).
+  - **Open:** one run in 95 didn't exit after its window had closed, and was stopped after 30 seconds. It was while a release build was filling the memory. It never happened again, not in 45 runs with every core busy, so the cause is unknown. If it returns, take a stack sample (`sample <pid>` on macOS) before killing it.
+  - **Still to do by a person:** one full run on a fresh save (with step 1), and a frame rate from an older laptop.
 
 ## 7. Risks & Mitigations
 
@@ -522,7 +529,7 @@ Each step can be built and committed on its own.
 3. **Finish the story.** *Done 2026-12-12.* The two decisions below, a log where messages can be read again, and an ending screen.
 4. **Night.** *Done 2026-12-12.* Each mission has a fixed time of day; free play lets the player choose. Headlight beams, street lamps, lit windows, with few dynamic lights. **Visual only:** traffic must not switch its headlights on because it's dark, or the bus data of existing missions changes.
 5. **Sound.** *Done 2026-12-12.* With a volume setting. The first asset files (see below): an engine loop whose pitch follows the real revs, indicator clicks, tyres and interface sounds. Needs Bevy's `audio` feature. Sound follows the **car on camera**, never the selected tap, or it gives away the fleet missions.
-6. **Show-ready check.** 1080p at 60 fps on integrated graphics, one full run on a fresh save, and screenshots in the README.
+6. **Show-ready check.** *Measured and screenshots taken 2026-12-12. The full run by hand is still to do.* 1080p at 60 fps on integrated graphics, one full run on a fresh save, and screenshots in the README.
 
 **Asset files** (decided 2026-12-12). Until now the scene had none. Now it may:
 - **While developing: loose files** in `crates/hacars/assets/`, loaded by path through Bevy's `AssetServer`. The folder comes with step 5, the first that needs it.

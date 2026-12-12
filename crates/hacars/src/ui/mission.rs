@@ -54,7 +54,13 @@ pub(super) fn mission_card(
     let mut actions = Vec::new();
 
     let title = ui.heading(&mission.title).rect.height();
-    egui::ScrollArea::vertical().max_height(height - title - 8.0).auto_shrink(false).show(ui, |ui| {
+    // The objective to do next, and whether it's below what can be seen.
+    let next = active.done.iter().position(|d| !d);
+    let mut below = false;
+    let scroll_to_task = std::mem::take(&mut state.show_task);
+    // A scroll bar that's always there shows that there's more to read.
+    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+    let card = egui::ScrollArea::vertical().max_height(height - title - 8.0).auto_shrink(false).show(ui, |ui| {
         if !mission.intro.is_empty() {
             egui::CollapsingHeader::new("Story").id_salt(("story", &mission.id)).default_open(true).show(ui, |ui| {
                 story(ui, &game.progress, &mission.intro);
@@ -102,7 +108,7 @@ pub(super) fn mission_card(
         }
         for (i, objective) in mission.objectives.iter().enumerate() {
             let done = active.done[i];
-            ui.horizontal_wrapped(|ui| {
+            let task = ui.horizontal_wrapped(|ui| {
                 if done {
                     ui.colored_label(good(), RichText::new("Done").strong());
                 } else {
@@ -110,6 +116,13 @@ pub(super) fn mission_card(
                 }
                 ui.label(RichText::new(&objective.prompt).strong());
             });
+            if next == Some(i) {
+                // The answer goes on the line after it.
+                below = task.response.rect.bottom() + 20.0 > ui.clip_rect().bottom();
+                if scroll_to_task {
+                    task.response.scroll_to_me(Some(egui::Align::Center));
+                }
+            }
             if !done {
                 match &objective.check {
                     Check::FindId(_)
@@ -258,6 +271,17 @@ pub(super) fn mission_card(
             });
         }
     });
+    if let Some(i) = next.filter(|_| below && active.failed.is_none()) {
+        // Over the bottom of the briefing, so the layout stays the same when it goes.
+        let mut strip = card.inner_rect;
+        strip.set_top(strip.bottom() - 24.0);
+        ui.painter().rect_filled(strip, 0.0, ui.visuals().panel_fill);
+        let task = RichText::new(format!("Your task: {}", mission.objectives[i].prompt)).color(warn());
+        let button = egui::Button::new(task).truncate();
+        if ui.put(strip, button).on_hover_text("Scroll down to it").clicked() {
+            state.show_task = true;
+        }
+    }
 
     if let Some(a) = game.active.as_mut() {
         a.answers = answers;

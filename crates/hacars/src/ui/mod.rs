@@ -124,6 +124,8 @@ pub struct UiState {
     lesson: lessons::LessonState,
     /// Share of the right panel's height given to the mission card.
     pub card_fraction: f32,
+    /// Scroll the mission card to the current task on the next draw.
+    show_task: bool,
     pub settings: settings::SettingsDraft,
 }
 
@@ -142,7 +144,8 @@ impl Default for UiState {
             solve: tools::SolveState::default(),
             diag: diag::DiagDraft::default(),
             lesson: lessons::LessonState::default(),
-            card_fraction: 0.42,
+            card_fraction: 0.5,
+            show_task: false,
             settings: settings::SettingsDraft::default(),
         }
     }
@@ -239,7 +242,9 @@ fn draw_ui(
         .show(&mut root, |ui| {
             // Mission above, tools below, with a draggable split.
             let height = ui.available_height();
-            let card = (height * state.card_fraction).max(40.0);
+            // Free play has little to say.
+            let share = if game.free_play() { state.card_fraction.min(0.2) } else { state.card_fraction };
+            let card = (height * share).max(40.0);
             ui.allocate_ui(egui::Vec2::new(ui.available_width(), card), |ui| {
                 ui.set_height(card);
                 mission::mission_card(ui, card, game, state, &capture, &latest, &mut focus, &notes);

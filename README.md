@@ -3,7 +3,16 @@
 An educational 3D game (Rust + Bevy) about reverse engineering and manipulating automotive CAN bus traffic.
 See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 
-## Status: M5 ("Fleet & Gateway") done: Acts 0 to 4 are playable, with their story. M6 (Act 5, modern cars) is playable to its end: a CAN FD car with end-to-end protection and authenticated messages, diagnostics over CAN FD (reach the ECUs even from the classic bus), and reading memory by address. In Act 5 you read a 64-byte frame, forge the one message that still trusts a tidy frame, and find the leaked key that forges the signed ones. Then you change sides: close the leak, give the car a new key, flash the maker's signed update, and watch your own attacks fail
+![A tapped car at night, with its CAN traffic in the console](docs/images/night.png)
+
+| | |
+|---|---|
+| ![Plotting a signal next to the radar gun's speed](docs/images/plot.png) | ![The generated city from above, with six tapped cars](docs/images/city.png) |
+| ![Talking to an ECU over UDS](docs/images/diagnostics.png) | 32 missions take you from "what is a CAN bus?" to forging signed messages and then closing the hole. The tools work like `candump`, `cansniffer` and SavvyCAN, and on Linux the real ones can join in. |
+
+## Status
+
+The campaign, Acts 0 to 5, can be played to its end. What's being worked on now is the polish before a first release (M7 in [the plan](docs/PLAN.md)).
 
 | Crate | What it is |
 |---|---|
@@ -23,6 +32,8 @@ cargo run -p hacars -- --car lanner             # free play in the CAN FD car
 ```
 
 Builds and runs on Linux and on macOS (Apple Silicon, M1 and later). The SocketCAN bridge is Linux-only; on macOS the game and CLI run fine without it (the bridge simply reports it's unsupported, so `--no-bridge` and the `scripts/setup-vcan.sh` steps below don't apply).
+
+For smooth play, use a release build: `cargo run --release -p hacars`. On an M1 MacBook Air it runs at over 120 fps in full HD with Normal graphics. On a weaker machine, try Low in the settings. `HACARS_FPS="20,chase"` measures yours.
 
 On Linux, sound needs the ALSA development files to build: `libasound2-dev` on Debian and Ubuntu, `alsa-lib-devel` on Fedora, `alsa-lib` on Arch.
 
@@ -53,7 +64,7 @@ In parked missions you're in the driver's seat:
 
 **Authenticated messages.** The Kestrel Lanner (`--car lanner`) signs the messages that matter, so knowing the checksum isn't enough to forge them: you need the car's secret key, and it's somewhere in the car. To build such a frame with your own script, compute AES-128-CMAC over the CAN ID (4 bytes), the data between the CRC and the MAC, and the 32-bit freshness value, all big-endian; the first 4 bytes of the result go at the end of the frame, and the CRC is worked out last. The rolling counter is the lowest byte of the freshness value. With the key, you can find the rest by trying values against a captured frame.
 
-**Missions** (top bar) holds the campaign: Act 0, a five-lesson primer (the CAN bus, hex and binary, frames, byte order, scale/offset/sign); Act 1, "Listen": find the brake, headlights, speed, RPM, steering angle, gear and odometer in live traffic; Act 2, "Speak": inject frames and watch the car react — flash the indicators and hazards, then beat the rolling counter and checksum that guard the safety messages to make the speedometer and tachometer lie; and Act 3, "Through the Gateway": a three-bus car with a gateway, where you question ECUs, overhear a workshop unlocking one, and slip past intrusion detection; and Act 4, "The Fleet": tell five anonymous taps apart by what their cars do, search a fleet for one odometer, mark a getaway car before it reaches the expressway, and take on a make that's different for every player. Every objective has three hints, and every mission ends with a debrief that shows the real signal definition. The **Codex** collects what you've learned, each entry with its real-world command. The HUD shows the instrument cluster next to the radar gun, so a spoofed gauge reads red against the truth.
+**Missions** (top bar) holds the campaign: Act 0, a five-lesson primer (the CAN bus, hex and binary, frames, byte order, scale/offset/sign); Act 1, "Listen": find the brake, headlights, speed, RPM, steering angle, gear and odometer in live traffic; Act 2, "Speak": inject frames and watch the car react — flash the indicators and hazards, then beat the rolling counter and checksum that guard the safety messages to make the speedometer and tachometer lie; and Act 3, "Through the Gateway": a three-bus car with a gateway, where you question ECUs, overhear a workshop unlocking one, and slip past intrusion detection; Act 4, "The Fleet": tell five anonymous taps apart by what their cars do, search a fleet for one odometer, mark a getaway car before it reaches the expressway, and take on a make that's different for every player; and Act 5, "Modern Architecture": a CAN FD car that signs its messages, where you find the leaked key that forges them, then change sides, close the leak and watch your own attacks fail. Every objective has three hints, and every mission ends with a debrief that shows the real signal definition. The **Codex** collects what you've learned, each entry with its real-world command. The HUD shows the instrument cluster next to the radar gun, so a spoofed gauge reads red against the truth.
 
 The **tap panel**'s tools unlock as you go:
 

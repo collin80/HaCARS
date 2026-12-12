@@ -10,6 +10,11 @@
 //! plot, or `codex`, `settings`, `story` or `ending` (opens that window) or `debrief` (completes the mission).
 //! The game exits one second after the last shot.
 //!
+//! `HACARS_FPS="20,chase"` measures the frame rate from that camera instead: at
+//! 1920x1080, without waiting for the screen, for 20 seconds after it has
+//! settled. Use a release build, and leave the window uncovered. `20,chase,480x270`
+//! has another size: what a tiny picture still takes isn't the graphics chip's doing.
+//!
 //! Also handy for checks:
 //! - `HACARS_MISSION=a1-speed` starts that mission (see `game.rs`);
 //! - `HACARS_DRAFT="1A4,7,16,be,u,0.01,0"` fills the signal editor with
@@ -34,6 +39,7 @@ use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::window::{PresentMode, PrimaryWindow};
 
 use can_core::log::parse_frame;
 
@@ -51,6 +57,23 @@ pub struct DevToolsPlugin;
 
 impl Plugin for DevToolsPlugin {
     fn build(&self, app: &mut App) {
+        if let Ok(spec) = std::env::var("HACARS_FPS") {
+            let mut parts = spec.split(',');
+            let secs = parts.next().and_then(|s| s.trim().parse().ok());
+            let camera = parse_camera(parts.next().unwrap_or("chase")).ok();
+            let size = parts.next().map_or(Some((1920, 1080)), |s| {
+                let (w, h) = s.split_once('x')?;
+                Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+            });
+            match (secs, camera, size) {
+                (Some(secs), Some(camera), Some(size)) => {
+                    app.insert_resource(FrameTimes { secs, camera, size, taken: Vec::new() })
+                        .add_systems(Startup, unleash)
+                        .add_systems(Update, measure);
+                }
+                _ => eprintln!("HACARS_FPS ignored: expected seconds,camera,size, got {spec:?}"),
+            }
+        }
         let Ok(spec) = std::env::var("HACARS_SHOTS") else {
             return;
         };
@@ -82,6 +105,56 @@ impl Plugin for DevToolsPlugin {
             Err(e) => eprintln!("HACARS_SHOTS ignored: {e}"),
         }
     }
+}
+
+#[derive(Resource)]
+struct FrameTimes {
+    secs: f32,
+    camera: CameraMode,
+    size: (u32, u32),
+    /// Milliseconds each.
+    taken: Vec<f32>,
+}
+
+/// The same size whatever the screen's scale, and as many frames as the machine can do.
+fn unleash(times: Res<FrameTimes>, mut window: Single<&mut Window, With<PrimaryWindow>>) {
+    window.present_mode = PresentMode::AutoNoVsync;
+    window.resolution.set_scale_factor_override(Some(1.0));
+    let (w, h) = times.size;
+    window.resolution.set_physical_resolution(w, h);
+}
+
+fn measure(
+    time: Res<Time<Real>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut times: ResMut<FrameTimes>,
+    mut rig: ResMut<CameraRig>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    const SETTLE: f32 = 6.0;
+    rig.mode = times.camera;
+    let t = time.elapsed_secs();
+    if t < SETTLE {
+        return;
+    }
+    times.taken.push(time.delta_secs() * 1000.0);
+    if t < SETTLE + times.secs {
+        return;
+    }
+    let mut ms = std::mem::take(&mut times.taken);
+    ms.sort_by(f32::total_cmp);
+    let mean = ms.iter().sum::<f32>() / ms.len() as f32;
+    let at = |part: f32| ms[((ms.len() - 1) as f32 * part) as usize];
+    println!(
+        "{}x{}: {:.0} fps, {mean:.2} ms a frame (median {:.2}, 99% under {:.2}, worst {:.2})",
+        window.physical_width(),
+        window.physical_height(),
+        1000.0 / mean,
+        at(0.5),
+        at(0.99),
+        at(1.0)
+    );
+    exit.write(AppExit::Success);
 }
 
 struct Shot {
@@ -201,12 +274,7 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
             };
             Ok(Shot {
                 at_secs: at.parse().map_err(|_| format!("bad seconds {at:?}"))?,
-                camera: match camera {
-                    "chase" => CameraMode::Chase,
-                    "orbit" => CameraMode::Orbit,
-                    "overview" => CameraMode::Overview,
-                    _ => return Err(format!("bad camera {camera:?}")),
-                },
+                camera: parse_camera(camera)?,
                 view: match tab {
                     "ids" => View::Tab(Tab::Ids),
                     "log" => View::Tab(Tab::Log),
@@ -229,6 +297,15 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
             })
         })
         .collect()
+}
+
+fn parse_camera(name: &str) -> Result<CameraMode, String> {
+    Ok(match name.trim() {
+        "chase" => CameraMode::Chase,
+        "orbit" => CameraMode::Orbit,
+        "overview" => CameraMode::Overview,
+        _ => return Err(format!("bad camera {name:?}")),
+    })
 }
 
 fn parse_draft(spec: &str) -> Option<PlayerSignal> {
