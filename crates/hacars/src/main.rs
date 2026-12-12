@@ -2,8 +2,8 @@
 //!
 //! A generated city full of traffic. The player taps cars' CAN buses and
 //! works on them in the console: pause, slow down or step time, decode,
-//! inject. The viewed tap's traffic is bridged to a SocketCAN interface
-//! (vcan0 by default), so real tools see exactly what the game shows.
+//! inject. The viewed bus is bridged to a SocketCAN interface (vcan0 by
+//! default), so real tools see exactly what the game shows.
 
 mod camera;
 mod car_view;
@@ -31,7 +31,10 @@ USAGE:
     hacars [OPTIONS]
 
 OPTIONS:
-        --vcan <IFACE>  Bridge the car's bus to this SocketCAN interface (default vcan0)
+        --vcan <IFACES> Bridge to these SocketCAN interfaces (default vcan0). One
+                        interface carries the bus shown in the console. Several,
+                        separated by commas, carry the car's first, second...
+                        bus: --vcan vcan0,vcan1,vcan2
         --no-bridge     Don't bridge to SocketCAN
         --seed <N>      Random seed for traffic and bus timing (default 1)
         --city <N>      Which generated city to play in (default 1)
@@ -43,14 +46,14 @@ SavvyCAN and friends can see and talk to the car while you play.
 ";
 
 struct Args {
-    vcan: Option<String>,
+    vcan: Vec<String>,
     seed: u64,
     city: u64,
     traffic: usize,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
-    let mut args = Args { vcan: Some("vcan0".into()), seed: 1, city: 1, traffic: TRAFFIC };
+    let mut args = Args { vcan: vec!["vcan0".into()], seed: 1, city: 1, traffic: TRAFFIC };
     fn number<T: std::str::FromStr>(flag: &str, v: Option<String>) -> Result<T, String> {
         let v = v.ok_or(format!("{flag} needs a value"))?;
         v.parse().map_err(|_| format!("invalid {flag} value {v:?}"))
@@ -59,8 +62,14 @@ fn parse_args() -> Result<Option<Args>, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
-            "--vcan" => args.vcan = Some(it.next().ok_or("--vcan needs an interface name")?),
-            "--no-bridge" => args.vcan = None,
+            "--vcan" => {
+                let v = it.next().ok_or("--vcan needs an interface name")?;
+                args.vcan = v.split(',').map(|s| s.trim().to_string()).collect();
+                if args.vcan.iter().any(String::is_empty) {
+                    return Err(format!("empty interface name in {v:?}"));
+                }
+            }
+            "--no-bridge" => args.vcan = Vec::new(),
             "--seed" => args.seed = number("--seed", it.next())?,
             "--city" => args.city = number("--city", it.next())?,
             "--traffic" => args.traffic = number("--traffic", it.next())?,

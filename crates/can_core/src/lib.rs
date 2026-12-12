@@ -23,7 +23,7 @@ pub mod signal;
 pub mod solve;
 pub mod time;
 
-pub use bus::{Bus, BusConfig, BusEvent, BusStats, NodeId};
+pub use bus::{Bus, BusConfig, BusEvent, BusId, BusStats, NodeId};
 pub use database::{DbError, DecodedSignal, MessageDef, SignalDb};
 pub use frame::{CanFrame, CanId, FrameError, FrameKind};
 pub use integrity::{ChecksumAlgorithm, ChecksumSpec, RollingCounter};

@@ -1,18 +1,26 @@
-//! A complete simulated car: physical state, ECUs and one CAN bus.
+//! A complete simulated car: physical state, ECUs, its CAN buses, and the
+//! gateway that joins them.
+//!
+//! An ECU hears only the bus it's wired to. Whatever reaches it from another
+//! bus came through the gateway, which forwards the IDs in its routing table
+//! and nothing else. It copies frames without checking them, so a spoofed frame
+//! is forwarded just like a real one, and arrives looking like the gateway sent it.
 
 use std::time::Duration;
 
-use can_core::{Bus, BusConfig, BusEvent, CanFrame, CanId, NodeId, RollingCounter, SimTime};
+use can_core::{Bus, BusEvent, BusId, CanFrame, CanId, NodeId, RollingCounter, SimTime};
 
 use crate::dynamics::{self, VehicleParams};
 use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
-use crate::layout::{EcuKind, LayoutError, MessageSpec, SignalRole, VehicleLayout};
+use crate::layout::{EcuKind, GATEWAY_NODE, LayoutError, MessageSpec, SignalRole, VehicleLayout};
 use crate::rng::SimRng;
 use crate::state::{DriverInput, Gear, VehicleState};
 
 /// Simulation resolution. Physics, ECU timers and the bus all advance in
 /// steps of this size.
 pub const SUBSTEP: Duration = Duration::from_millis(1);
+/// How long the gateway takes to copy a frame to another bus.
+pub const GATEWAY_DELAY: Duration = Duration::from_micros(250);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VehicleConfig {
@@ -20,7 +28,6 @@ pub struct VehicleConfig {
     pub seed: u64,
     pub odometer_km: f64,
     pub params: VehicleParams,
-    pub bus: BusConfig,
     /// The simulation time the car's clock starts at. A car tapped part-way
     /// through a drive joins the world's clock rather than starting at zero.
     pub start: SimTime,
@@ -28,13 +35,7 @@ pub struct VehicleConfig {
 
 impl Default for VehicleConfig {
     fn default() -> Self {
-        Self {
-            seed: 0,
-            odometer_km: 48_213.7,
-            params: VehicleParams::default(),
-            bus: BusConfig::default(),
-            start: SimTime::ZERO,
-        }
+        Self { seed: 0, odometer_km: 48_213.7, params: VehicleParams::default(), start: SimTime::ZERO }
     }
 }
 
@@ -49,6 +50,7 @@ pub enum RejectReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rejection {
     pub timestamp: SimTime,
+    pub bus: BusId,
     pub id: CanId,
     pub origin: NodeId,
     pub reason: RejectReason,
@@ -58,6 +60,9 @@ pub struct Rejection {
 pub struct VehicleStats {
     pub frames_sent_by_ecus: u64,
     pub frames_injected: u64,
+    /// Copies the gateway made onto other buses.
+    pub frames_forwarded: u64,
+    /// Counted per bus: a bad frame the gateway forwards is rejected on both sides.
     pub frames_rejected: u64,
     pub last_rejection: Option<Rejection>,
 }
@@ -82,9 +87,12 @@ pub struct Vehicle {
     state: VehicleState,
     /// Indexed by [`EcuKind::index`].
     ecus: Vec<Box<dyn Ecu>>,
-    bus: Bus,
+    /// Indexed by [`BusId`].
+    buses: Vec<Bus>,
     tx: Vec<TxSchedule>,
-    rx: Vec<RxCheck>,
+    /// Receiver state per bus, then per message. Each bus has its own, because
+    /// its receivers may have seen different frames.
+    rx: Vec<Vec<RxCheck>>,
     rng: SimRng,
     now: SimTime,
     outputs: VehicleOutputs,
@@ -105,12 +113,13 @@ impl Vehicle {
                 TxSchedule { nominal: phase, due: phase, counter: rng.below(16) }
             })
             .collect();
-        let rx = vec![RxCheck::default(); layout.messages.len()];
+        let rx = vec![vec![RxCheck::default(); layout.messages.len()]; layout.buses.len()];
+        let buses = layout.buses.iter().enumerate().map(|(i, b)| Bus::with_id(BusId(i as u8), b.config)).collect();
         Ok(Self {
             params: config.params,
             state: VehicleState::parked(config.odometer_km),
             ecus,
-            bus: Bus::new(config.bus),
+            buses,
             tx,
             rx,
             rng,
@@ -158,25 +167,29 @@ impl Vehicle {
         &self.stats
     }
 
-    pub fn bus(&self) -> &Bus {
-        &self.bus
+    /// One of the car's buses, if it has that many.
+    pub fn bus(&self, id: BusId) -> Option<&Bus> {
+        self.buses.get(id.index())
     }
 
-    /// Queues a frame from the player's tap. It goes on the bus at the
-    /// current time and has to win arbitration like any other frame.
-    pub fn inject(&mut self, frame: CanFrame) {
-        self.inject_from(frame, NodeId::ATTACKER);
+    /// Queues a frame from the player's tap on one bus. It goes out at the
+    /// current time and has to win arbitration like any other frame. Does
+    /// nothing if the car has no such bus.
+    pub fn inject(&mut self, bus: BusId, frame: CanFrame) {
+        self.inject_from(bus, frame, NodeId::ATTACKER);
     }
 
     /// Like [`inject`](Self::inject), with an explicit origin (e.g.
     /// [`NodeId::EXTERNAL`] for frames from real tools).
-    pub fn inject_from(&mut self, frame: CanFrame, origin: NodeId) {
-        self.bus.submit(frame, self.now, origin);
-        self.stats.frames_injected += 1;
+    pub fn inject_from(&mut self, bus: BusId, frame: CanFrame, origin: NodeId) {
+        if let Some(bus) = self.buses.get_mut(bus.index()) {
+            bus.submit(frame, self.now, origin);
+            self.stats.frames_injected += 1;
+        }
     }
 
     /// Advances the simulation by `dt` with constant driver input, and appends
-    /// every frame seen on the bus to `out`.
+    /// every frame seen on any of its buses to `out`, in time order.
     pub fn advance(&mut self, dt: Duration, input: &DriverInput, out: &mut Vec<BusEvent>) {
         let end = self.now + dt;
         while self.now < end {
@@ -186,6 +199,7 @@ impl Vehicle {
     }
 
     fn substep(&mut self, step: Duration, input: &DriverInput, out: &mut Vec<BusEvent>) {
+        let start = self.now;
         self.now += step;
         dynamics::step(&mut self.state, input, &self.params, step.as_secs_f64());
         for ecu in &mut self.ecus {
@@ -193,10 +207,22 @@ impl Vehicle {
         }
         self.transmit_due_messages();
 
-        let first_new = out.len();
-        self.bus.advance_to(self.now, out);
-        for event in &out[first_new..] {
-            self.deliver(event);
+        // With several buses, run them together in slices no longer than the
+        // gateway's delay. A frame forwarded during one slice is then due in a
+        // later one, so it competes for its new bus at exactly the right time.
+        let slice = if self.buses.len() > 1 { GATEWAY_DELAY } else { step };
+        let mut t = start;
+        while t < self.now {
+            t = (t + slice).min(self.now);
+            let first_new = out.len();
+            for bus in &mut self.buses {
+                bus.advance_to(t, out);
+            }
+            out[first_new..].sort_by_key(|e| e.timestamp);
+            for event in &out[first_new..] {
+                self.forward(event);
+                self.deliver(event);
+            }
         }
 
         let mut outputs = VehicleOutputs::default();
@@ -211,7 +237,8 @@ impl Vehicle {
             while tx.due <= self.now {
                 let ecu = &self.ecus[spec.sender.index()];
                 let frame = build_frame(spec, ecu.as_ref(), &self.state, tx.counter);
-                self.bus.submit(frame, tx.due, spec.sender.node_id());
+                let bus = self.layout.bus_of(spec.sender).expect("layout was validated");
+                self.buses[bus.index()].submit(frame, tx.due, spec.sender.node_id());
                 self.stats.frames_sent_by_ecus += 1;
                 tx.counter = tx.counter.wrapping_add(1);
                 tx.nominal += spec.period;
@@ -221,23 +248,44 @@ impl Vehicle {
         }
     }
 
+    /// The gateway: copies a frame to the buses its routes name. It doesn't
+    /// hear its own frames, so routes in both directions can't loop.
+    fn forward(&mut self, event: &BusEvent) {
+        if event.origin == GATEWAY_NODE {
+            return;
+        }
+        for r in self.layout.routes.iter().filter(|r| r.from == event.bus && r.id == event.frame.id()) {
+            self.buses[r.to.index()].submit(event.frame, event.timestamp + GATEWAY_DELAY, GATEWAY_NODE);
+            self.stats.frames_forwarded += 1;
+        }
+    }
+
     /// Validates a frame from the receivers' point of view and hands it to
-    /// every ECU except the sender.
+    /// every ECU on its bus except the sender.
     fn deliver(&mut self, event: &BusEvent) {
         let Some(index) = self.layout.message_index(event.frame.id()) else {
             return; // Nobody listens to this ID.
         };
         let spec = &self.layout.messages[index];
+        if !self.layout.carried_on(spec, event.bus) {
+            return; // Nobody on this bus expects it.
+        }
         if spec.receiver_checks {
-            if let Err(reason) = check_frame(spec, &event.frame, &mut self.rx[index]) {
+            if let Err(reason) = check_frame(spec, &event.frame, &mut self.rx[event.bus.index()][index]) {
                 self.stats.frames_rejected += 1;
-                self.stats.last_rejection =
-                    Some(Rejection { timestamp: event.timestamp, id: event.frame.id(), origin: event.origin, reason });
+                self.stats.last_rejection = Some(Rejection {
+                    timestamp: event.timestamp,
+                    bus: event.bus,
+                    id: event.frame.id(),
+                    origin: event.origin,
+                    reason,
+                });
                 return;
             }
         }
+        let wired = &self.layout.buses[event.bus.index()].ecus;
         for ecu in &mut self.ecus {
-            if ecu.kind() != spec.sender {
+            if ecu.kind() != spec.sender && wired.contains(&ecu.kind()) {
                 ecu.on_message(event.timestamp, spec, &event.frame);
             }
         }

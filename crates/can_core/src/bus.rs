@@ -28,6 +28,17 @@ impl NodeId {
     pub const EXTERNAL: NodeId = NodeId(u16::MAX - 1);
 }
 
+/// Which of a car's buses a frame was seen on, counted from 0. The same idea
+/// as the interface name in a candump log, or SavvyCAN's "Bus" column.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BusId(pub u8);
+
+impl BusId {
+    pub fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BusConfig {
     /// Arbitration-phase bitrate in bit/s (500 kbit/s is typical).
@@ -49,6 +60,7 @@ pub struct BusEvent {
     pub timestamp: SimTime,
     pub frame: CanFrame,
     pub origin: NodeId,
+    pub bus: BusId,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,6 +81,7 @@ struct Pending {
 
 #[derive(Clone, Debug)]
 pub struct Bus {
+    id: BusId,
     config: BusConfig,
     pending: Vec<Pending>,
     next_seq: u64,
@@ -80,7 +93,13 @@ pub struct Bus {
 
 impl Bus {
     pub fn new(config: BusConfig) -> Self {
+        Self::with_id(BusId::default(), config)
+    }
+
+    /// One of several buses. Its events carry `id`.
+    pub fn with_id(id: BusId, config: BusConfig) -> Self {
         Self {
+            id,
             config,
             pending: Vec::new(),
             next_seq: 0,
@@ -156,7 +175,7 @@ impl Bus {
             self.free_at = start + duration;
             self.stats.frames += 1;
             self.stats.busy += duration;
-            self.in_flight = Some(BusEvent { timestamp: self.free_at, frame: p.frame, origin: p.origin });
+            self.in_flight = Some(BusEvent { timestamp: self.free_at, frame: p.frame, origin: p.origin, bus: self.id });
         }
     }
 }

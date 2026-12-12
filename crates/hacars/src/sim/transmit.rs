@@ -1,4 +1,4 @@
-//! The player's transmitter: frames injected onto the tapped car's bus from
+//! The player's transmitter: frames injected onto one of a tapped car's buses from
 //! the Transmit tool, the way `cansend`, a periodic `cangen` and `canplayer`
 //! work against a real bus.
 //!
@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use can_core::{CanFrame, ChecksumSpec, SignalDef, SimTime};
+use can_core::{BusId, CanFrame, ChecksumSpec, SignalDef, SimTime};
 use vehicle_sim::Vehicle;
 
 /// A field that counts up on every send, to satisfy a rolling-counter check.
@@ -80,7 +80,7 @@ pub struct TxJobView {
     pub has_checksum: bool,
 }
 
-/// Everything the player is sending. Owned by the sim thread; the UI edits it
+/// Everything the player is sending on one bus. Owned by the sim thread; the UI edits it
 /// through the shared lock.
 #[derive(Default)]
 pub struct Transmitter {
@@ -91,22 +91,27 @@ pub struct Transmitter {
 }
 
 impl Transmitter {
-    /// Injects everything due at or before the car's current time.
-    pub fn pump(&mut self, vehicle: &mut Vehicle) {
+    /// Whether there's nothing to send, now or later.
+    pub fn idle(&self) -> bool {
+        self.once.is_empty() && self.jobs.is_empty() && self.replay.is_none()
+    }
+
+    /// Injects everything due at or before the car's current time onto `bus`.
+    pub fn pump(&mut self, vehicle: &mut Vehicle, bus: BusId) {
         let now = vehicle.now();
         for frame in self.once.drain(..) {
-            vehicle.inject(frame);
+            vehicle.inject(bus, frame);
         }
         for job in &mut self.jobs {
             // Guard against a zero period (treat it as a single send).
             if job.period.is_zero() {
-                vehicle.inject(job.finalize());
+                vehicle.inject(bus, job.finalize());
                 job.next_due = now + Duration::from_secs(3600);
                 continue;
             }
             while job.next_due <= now {
                 let frame = job.finalize();
-                vehicle.inject(frame);
+                vehicle.inject(bus, frame);
                 job.next_due += job.period;
             }
         }
@@ -115,7 +120,7 @@ impl Transmitter {
                 if replay.start + offset > now {
                     break;
                 }
-                vehicle.inject(frame);
+                vehicle.inject(bus, frame);
                 replay.index += 1;
             }
             if replay.index >= replay.frames.len() {
@@ -197,7 +202,7 @@ mod tests {
         // several of our frames between each of its.
         let mut world = world(Scenario::Driving, 0);
         let now = world.now();
-        world.active_full_mut().unwrap().tx.start(
+        world.active_full_mut().unwrap().viewed_tx_mut().start(
             TxJob {
                 frame: frame(0x25F, &[0, 0, 0x01, 0, 0, 0, 0, 0]),
                 period: Duration::from_millis(5),
@@ -213,7 +218,7 @@ mod tests {
             world.step(Duration::from_millis(1), &mut events);
         }
         let full = world.active_full().unwrap();
-        assert!(full.tx.jobs[0].sent >= 30, "sent {} frames in 200 ms", full.tx.jobs[0].sent);
+        assert!(full.viewed_tx().jobs[0].sent >= 30, "sent {} frames in 200 ms", full.viewed_tx().jobs[0].sent);
         // The spoofed left-stalk request reaches the body module.
         assert!(full.vehicle.outputs().left_blinking, "left indicator should be commanded on");
     }
@@ -256,7 +261,7 @@ mod tests {
         let mut speed = [0u8; 8];
         SignalDef::big_endian("speed", 7, 16).scale_offset(0.01, 0.0).encode(&mut speed, 80.0).unwrap();
         let now = world.now();
-        world.active_full_mut().unwrap().tx.start(
+        world.active_full_mut().unwrap().viewed_tx_mut().start(
             TxJob {
                 frame: frame(0x1A4, &speed),
                 period: Duration::from_millis(5),

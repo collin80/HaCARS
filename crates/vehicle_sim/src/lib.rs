@@ -1,6 +1,6 @@
 //! # vehicle_sim
 //!
-//! Simulated cars whose ECUs talk over a simulated CAN bus.
+//! Simulated cars whose ECUs talk over one or more simulated CAN buses.
 //!
 //! The central idea is that **the bus is the source of truth for what
 //! receivers believe**. The instrument cluster shows the speed it *receives*
@@ -10,11 +10,12 @@
 //!
 //! - [`state`]: the car's physical state and the driver's inputs
 //! - [`dynamics`]: a simple longitudinal driving model
-//! - [`layout`]: a make's CAN layout, which messages carry what (ground truth)
+//! - [`layout`]: a make's CAN layout: its buses, which messages carry what, and
+//!   what the gateway forwards (ground truth)
 //! - [`ecu`]: the ECUs that read the physical state, send frames and react to frames
-//! - [`vehicle`]: ties it together on a [`can_core::Bus`]
+//! - [`vehicle`]: ties it together on its [`can_core::Bus`]es, gateway included
 //! - [`driver`]: a scripted demo driver
-//! - [`reference`](mod@reference): the hand-made reference make used for early missions
+//! - [`reference`](mod@reference): the hand-made reference cars used for early missions
 
 pub mod driver;
 pub mod dynamics;
@@ -27,6 +28,8 @@ pub mod vehicle;
 
 pub use driver::DemoDriver;
 pub use ecu::{Ecu, VehicleOutputs};
-pub use layout::{EcuKind, LayoutError, MessageSpec, Semantic, SignalRole, VehicleLayout};
+pub use layout::{
+    BusSpec, EcuKind, GATEWAY_NODE, LayoutError, MessageSpec, Route, Semantic, SignalRole, VehicleLayout,
+};
 pub use state::{DriverInput, Gear, GearSelector, TurnStalk, VehicleState};
 pub use vehicle::{RejectReason, Rejection, Vehicle, VehicleConfig, VehicleStats};

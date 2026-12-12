@@ -32,7 +32,7 @@ use crate::controls::{self, TimeCommand};
 use crate::game::{DriverSeat, Game};
 use crate::mission::data::Tool;
 use crate::mission::progress::PlayerSignal;
-use crate::sim::runner::{BridgeStatus, SPEEDS};
+use crate::sim::runner::{BridgeStatus, SPEEDS, bridged_bus};
 use crate::sync::{Capture, Latest, Sim};
 
 pub struct UiPlugin;
@@ -270,15 +270,20 @@ fn draw_ui(
         let now = g.world.now();
         if let Some(full) = g.world.active_full_mut() {
             for c in tx_commands {
-                tools::apply_tx(&mut full.tx, now, c);
+                tools::apply_tx(full.viewed_tx_mut(), now, c);
             }
         }
         for c in world_commands {
+            state.frozen = None; // it belongs to the bus being left
             let result = match c {
                 fleet::WorldCommand::Tap(id) => g.world.tap(id).map(|()| {
                     g.world.set_active(id);
                 }),
                 fleet::WorldCommand::Untap(id) => g.world.untap(id),
+                fleet::WorldCommand::ViewBus(bus) => {
+                    g.world.view_bus(bus);
+                    Ok(())
+                }
                 fleet::WorldCommand::View(id) => {
                     g.world.set_active(id);
                     Ok(())
@@ -413,7 +418,7 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, commands: &mut Vec<Tim
 /// The tapped car's instrument cluster and door locks, as the car's own ECUs
 fn status_bar(ui: &mut Ui, latest: &Latest, fps: f64) {
     ui.horizontal_wrapped(|ui| {
-        bridge_label(ui, latest);
+        bridge_labels(ui, latest);
         ui.separator();
         ui.label(format!("Bus load {:.0}%", latest.bus_load * 100.0));
         ui.label(format!("{:.0} frames/s", latest.frame_rate));
@@ -427,23 +432,37 @@ fn status_bar(ui: &mut Ui, latest: &Latest, fps: f64) {
     });
 }
 
-fn bridge_label(ui: &mut Ui, latest: &Latest) {
-    match &latest.bridge {
-        BridgeStatus::Disabled => {
-            ui.colored_label(DIM, "Bridge off");
-        }
+fn bridge_labels(ui: &mut Ui, latest: &Latest) {
+    if latest.bridges.is_empty() {
+        ui.colored_label(DIM, "Bridge off");
+    }
+    let count = latest.bridges.len();
+    for (i, status) in latest.bridges.iter().enumerate() {
+        let bus = latest.car.buses.get(bridged_bus(i, count, latest.car.bus).index());
+        bridge_label(ui, status, bus.map(|b| b.name.as_str()));
+    }
+    let connected = latest.bridges.iter().any(|b| matches!(b, BridgeStatus::Connected { .. }));
+    if connected && (latest.control.effective_speed() != 1.0 || latest.control.paused) {
+        ui.colored_label(WARN, "(real tools see sim time)").on_hover_text(
+            "While paused or at speeds other than 1×, real tools see the traffic stretched or squeezed.",
+        );
+    }
+}
+
+/// One interface and the bus it carries (`None`: this car doesn't have that many).
+fn bridge_label(ui: &mut Ui, status: &BridgeStatus, bus: Option<&str>) {
+    match status {
         BridgeStatus::Connected { iface, stats } => {
-            ui.colored_label(GOOD, format!("Bridged: {iface}")).on_hover_text(format!(
+            let (color, what) = match bus {
+                Some(name) => (GOOD, format!("{name}: {iface}")),
+                None => (DIM, format!("{iface}: no such bus")),
+            };
+            ui.colored_label(color, what).on_hover_text(format!(
                 "Bridged to SocketCAN {iface}.\nSent {} · received {} · dropped {}\n\
                      Try: candump -ta {iface}\n     cansend {iface} 25F#0000010000000000",
                 stats.sent, stats.received, stats.dropped
             ));
             ui.label(format!("{} in", stats.received));
-            if latest.control.effective_speed() != 1.0 || latest.control.paused {
-                ui.colored_label(WARN, "(real tools see sim time)").on_hover_text(
-                    "While paused or at speeds other than 1×, real tools see the traffic stretched or squeezed.",
-                );
-            }
         }
         BridgeStatus::Unavailable { iface, error } => {
             ui.colored_label(WARN, format!("No bridge ({iface})")).on_hover_text(format!(
@@ -470,6 +489,7 @@ fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &G
                 ui.small(format!("{} camera", rig.mode.label().split(' ').next().unwrap_or("")))
                     .on_hover_text(format!("{}\n\n{keys}", rig.mode.label()));
             });
+            ui.small(&car.model);
             ui.label(RichText::new(format!("Radar gun: {:5.1} km/h", car.speed_kph)).monospace().size(17.0))
                 .on_hover_text("The car's true speed, measured from outside");
             cluster_readout(ui, latest);

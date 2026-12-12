@@ -900,7 +900,11 @@ pub(super) fn transmit_view(
                 RejectReason::StaleCounter => "stale counter",
                 RejectReason::WrongLength => "wrong length",
             };
-            ui.colored_label(BAD, format!("Last rejected: {} — {reason}", r.id))
+            let on = match &latest.car.buses[..] {
+                [_] => String::new(),
+                buses => buses.get(r.bus.index()).map_or(String::new(), |b| format!(" on {}", b.name)),
+            };
+            ui.colored_label(BAD, format!("Last rejected: {}{on} — {reason}", r.id))
                 .on_hover_text("A receiver dropped your frame. Fix the counter or checksum and try again.");
         }
     });

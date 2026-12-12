@@ -12,7 +12,7 @@
 use std::time::{Duration, Instant};
 
 use can_bridge::SocketCanBridge;
-use can_core::{BusEvent, CanFrame, CanId, NodeId, SimTime};
+use can_core::{BusEvent, BusId, CanFrame, CanId, NodeId, SimTime};
 
 fn iface() -> String {
     std::env::var("HACARS_VCAN").unwrap_or_else(|_| "vcan0".into())
@@ -34,7 +34,7 @@ fn collect(bridge: &mut SocketCanBridge, n: usize) -> Vec<CanFrame> {
 }
 
 fn event(frame: CanFrame, origin: NodeId) -> BusEvent {
-    BusEvent { timestamp: SimTime::ZERO, frame, origin }
+    BusEvent { timestamp: SimTime::ZERO, frame, origin, bus: BusId(0) }
 }
 
 #[test]

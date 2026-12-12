@@ -3,12 +3,12 @@
 An educational 3D game (Rust + Bevy) about reverse engineering and manipulating automotive CAN bus traffic.
 See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 
-## Status: M4 ("The World": a generated city full of traffic; tap any car) done
+## Status: M4 ("The World": a generated city full of traffic; tap any car) done; M5 ("Fleet & Gateway") started
 
 | Crate | What it is |
 |---|---|
 | `crates/can_core` | CAN / CAN FD frames, DBC-style signals, checksums & counters, a solver that recovers a message's counter and checksum from observed frames, timed bus with arbitration, DBC read/write, candump/cansend formats. No dependencies, no Bevy. |
-| `crates/vehicle_sim` | Simulated cars: driving model, ECUs that send *and react to* frames, the reference make (Kestrel Motors Sparrow), scripted demo driver. |
+| `crates/vehicle_sim` | Simulated cars: driving model, ECUs that send *and react to* frames, one or more buses joined by a gateway, two reference cars (the single-bus Kestrel Sparrow and the three-bus Kestrel Merlin), scripted demo driver. |
 | `crates/can_bridge` | Connects a simulated bus to a SocketCAN interface (Linux) in both directions, with echo suppression. |
 | `crates/hacars_cli` | `hacars-cli`: headless simulator. Prints traffic like `candump`, or bridges it to `vcan`. |
 | `crates/hacars` | **The game** (Bevy 0.20 + egui): a generated city with an expressway and 40 cars in traffic; tap up to six of them and work on their buses in the console. |
@@ -40,7 +40,9 @@ In parked missions you're in the driver's seat:
 | H | Headlights |
 | Q / E, Z | Left / right indicator, hazards |
 
-**The world.** Each city is generated from a seed: a grid of streets (one lane each way, parking strips, pavements, zebra crossings) with fixed-time traffic lights at every junction, and the Harbor Expressway along the waterfront, two lanes each way, reached by ramps from the city's southern corners. Forty cars drive it with a car-following model: they keep their distance, slow for turns, stop at red, decide at amber whether they can stop in comfort, wait for the junction to clear and for room on the far side, and merge where the expressway's right lane ends. A few drivers run fresh reds. Untapped cars are cheap kinematic models; a **tapped** car gets the full simulation (ECUs and a CAN bus, driven through pedals), joining the world's clock in gear and at speed. Its lamps then come from its own body module, so a spoofed frame lights *that* car's indicators. Each tap keeps recording while you look at another; switch with the row of taps above the tools, and name and annotate them in **Manage…**. The SocketCAN bridge carries the tap you're viewing.
+**The world.** Each city is generated from a seed: a grid of streets (one lane each way, parking strips, pavements, zebra crossings) with fixed-time traffic lights at every junction, and the Harbor Expressway along the waterfront, two lanes each way, reached by ramps from the city's southern corners. Forty cars drive it with a car-following model: they keep their distance, slow for turns, stop at red, decide at amber whether they can stop in comfort, wait for the junction to clear and for room on the far side, and merge where the expressway's right lane ends. A few drivers run fresh reds. Untapped cars are cheap kinematic models; a **tapped** car gets the full simulation (ECUs and a CAN bus, driven through pedals), joining the world's clock in gear and at speed. Its lamps then come from its own body module, so a spoofed frame lights *that* car's indicators. Each tap keeps recording while you look at another; switch with the row of taps above the tools, and name and annotate them in **Manage…**. The SocketCAN bridge carries the bus you're viewing.
+
+**Buses and gateways.** Hatchbacks and wagons are Kestrel Sparrows, with everything on one bus. Sedans and vans are Kestrel Merlins, with Powertrain, Body and Infotainment buses joined by a gateway that forwards only some IDs, one way. Tap one and a **Bus** row appears under the taps: the tools, and Transmit, work on the bus you pick. A spoofed frame only matters where the ECU you want to fool can hear it. To give real tools all three at once, use `--vcan vcan0,vcan1,vcan2`.
 
 **Missions** (top bar) holds the campaign: Act 0, a five-lesson primer (the CAN bus, hex and binary, frames, byte order, scale/offset/sign); Act 1, "Listen": find the brake, headlights, speed, RPM, steering angle, gear and odometer in live traffic; and Act 2, "Speak": inject frames and watch the car react — flash the indicators and hazards, then beat the rolling counter and checksum that guard the safety messages to make the speedometer and tachometer lie. Every objective has three hints, and every mission ends with a debrief that shows the real signal definition. The **Codex** collects what you've learned, each entry with its real-world command. The HUD shows the instrument cluster next to the radar gun, so a spoofed gauge reads red against the truth.
 
@@ -70,6 +72,7 @@ cargo run --release -p hacars_cli -- -r --filter 1A4,25F  # live, two IDs only
 cargo run --release -p hacars_cli -- -f log -d 60 > sparrow.log   # candump -l log
 cargo run --release -p hacars_cli -- -f decoded           # with ground-truth decoding (spoilers!)
 cargo run --release -p hacars_cli -- --export-dbc sparrow.dbc     # ground-truth DBC for SavvyCAN/cantools
+cargo run --release -p hacars_cli -- --car merlin         # three buses, as vcan0, vcan1 and vcan2
 ```
 
 The logs work with real can-utils (`log2asc`, `canplayer`), and the DBC opens in SavvyCAN and cantools.
@@ -82,6 +85,8 @@ cargo run --release -p hacars_cli -- --vcan vcan0 --driver parked
 candump -ta vcan0                                              # terminal 2: watch the car
 cansend vcan0 25F#0000010000000000                             # terminal 3: flick the left stalk
 ```
+
+For the three-bus Merlin, create three interfaces (`scripts/setup-vcan.sh vcan0 vcan1 vcan2`) and use `--car merlin --vcan vcan0,vcan1,vcan2`.
 
 The car only reacts briefly to a single `cansend`, because the real steering-column ECU overwrites it 20 ms later.
 Making it stick is the first injection puzzle.

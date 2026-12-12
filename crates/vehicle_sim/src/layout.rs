@@ -1,5 +1,10 @@
-//! A vehicle make's CAN layout: which messages exist, who sends them, how
-//! often, and what each signal means.
+//! A vehicle make's CAN layout: which buses the car has and which ECUs sit on
+//! them, which messages exist, who sends them, how often, and what each signal
+//! means.
+//!
+//! A car with more than one bus has a **gateway** that joins them. It copies a
+//! message from one bus to another only if a [`Route`] says so, and routes are
+//! one-way: that's what keeps the infotainment system from talking to the engine.
 //!
 //! This is the **ground truth** the player is trying to reverse engineer.
 //! [`VehicleLayout::signal_db`] exports it as a plain [`SignalDb`] (and from
@@ -8,9 +13,12 @@
 use std::fmt;
 use std::time::Duration;
 
-use can_core::{CanFrame, CanId, ChecksumSpec, DbError, MessageDef, NodeId, SignalDb, SignalDef};
+use can_core::{BusConfig, BusId, CanFrame, CanId, ChecksumSpec, DbError, MessageDef, NodeId, SignalDb, SignalDef};
 
 use crate::state::VehicleState;
+
+/// The gateway, as the origin of the frames it forwards.
+pub const GATEWAY_NODE: NodeId = NodeId(0x100);
 
 /// The ECUs a car can have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -202,9 +210,42 @@ impl MessageSpec {
     }
 }
 
+/// One of a car's buses.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BusSpec {
+    pub name: String,
+    pub config: BusConfig,
+    /// The ECUs wired to it. (The gateway is on every bus.)
+    pub ecus: Vec<EcuKind>,
+}
+
+impl BusSpec {
+    pub fn new(name: &str, bitrate: u32, ecus: &[EcuKind]) -> Self {
+        Self {
+            name: name.into(),
+            config: BusConfig { nominal_bitrate: bitrate, ..Default::default() },
+            ecus: ecus.to_vec(),
+        }
+    }
+}
+
+/// A gateway rule: copy `id` from one bus to another. One-way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub id: CanId,
+    pub from: BusId,
+    pub to: BusId,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum LayoutError {
     Db(DbError),
+    /// An ECU that sends messages isn't wired to any bus, or an ECU is wired to several.
+    BadWiring {
+        ecu: EcuKind,
+    },
+    /// A route names a bus the car doesn't have, goes nowhere, or is listed twice.
+    BadRoute(Route),
     RoleCountMismatch {
         message: String,
     },
@@ -224,6 +265,8 @@ impl fmt::Display for LayoutError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Db(e) => e.fmt(f),
+            Self::BadWiring { ecu } => write!(f, "{}: must be wired to exactly one bus", ecu.code()),
+            Self::BadRoute(r) => write!(f, "bad route for {} from bus {} to bus {}", r.id, r.from.0, r.to.0),
             Self::RoleCountMismatch { message } => write!(f, "{message}: signal and role counts differ"),
             Self::ChecksumMismatch { message } => {
                 write!(f, "{message}: checksum signal and checksum spec disagree")
@@ -247,7 +290,11 @@ impl From<DbError> for LayoutError {
 pub struct VehicleLayout {
     pub make: String,
     pub model: String,
+    /// Indexed by [`BusId`].
+    pub buses: Vec<BusSpec>,
     pub messages: Vec<MessageSpec>,
+    /// What the gateway forwards. Empty in a car with one bus.
+    pub routes: Vec<Route>,
 }
 
 impl VehicleLayout {
@@ -266,6 +313,17 @@ impl VehicleLayout {
         self.messages.iter().position(|m| m.def.id == id)
     }
 
+    /// The bus an ECU is wired to.
+    pub fn bus_of(&self, ecu: EcuKind) -> Option<BusId> {
+        self.buses.iter().position(|b| b.ecus.contains(&ecu)).map(|i| BusId(i as u8))
+    }
+
+    /// Whether a message normally appears on `bus`: its sender is there, or
+    /// the gateway forwards it there. ECUs ignore it on any other bus.
+    pub fn carried_on(&self, message: &MessageSpec, bus: BusId) -> bool {
+        self.bus_of(message.sender) == Some(bus) || self.routes.iter().any(|r| r.id == message.def.id && r.to == bus)
+    }
+
     /// The message and signal carrying `semantic`.
     pub fn find(&self, semantic: Semantic) -> Option<(&MessageSpec, &SignalDef)> {
         self.messages.iter().find_map(|m| m.find(semantic).map(|s| (m, s)))
@@ -273,6 +331,19 @@ impl VehicleLayout {
 
     pub fn validate(&self) -> Result<(), LayoutError> {
         self.signal_db().validate()?;
+        for ecu in EcuKind::ALL {
+            let buses = self.buses.iter().flat_map(|b| &b.ecus).filter(|&&e| e == ecu).count();
+            let sends = self.messages.iter().any(|m| m.sender == ecu);
+            if buses > 1 || (sends && buses == 0) {
+                return Err(LayoutError::BadWiring { ecu });
+            }
+        }
+        for (i, r) in self.routes.iter().enumerate() {
+            let missing = r.from.index().max(r.to.index()) >= self.buses.len();
+            if missing || r.from == r.to || self.routes[..i].contains(r) {
+                return Err(LayoutError::BadRoute(*r));
+            }
+        }
         for m in &self.messages {
             let message = m.def.name.clone();
             if m.roles.len() != m.def.signals.len() {

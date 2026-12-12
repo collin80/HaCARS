@@ -3,14 +3,16 @@
 //!
 //! Click any car in the 3-D view to select it. Its card says what it is and
 //! where, and offers to tap its bus. Each tap keeps recording while you look
-//! at another; the switcher above the tools changes which one they show.
+//! at another; the switcher above the tools changes which one they show. A car
+//! with several buses gets a second row, to pick the bus.
 
 use std::collections::HashMap;
 
 use bevy::prelude::*;
 use bevy_egui::egui::{self, RichText, Ui};
+use can_core::BusId;
 
-use super::{DIM, GOOD, MINE, NORMAL};
+use super::{ATTACKER, DIM, GOOD, MINE, NORMAL};
 use crate::camera::Focus;
 use crate::sim::world::{CarId, CarView, MAX_TAPS};
 use crate::sync::Latest;
@@ -57,6 +59,8 @@ pub enum WorldCommand {
     Tap(CarId),
     Untap(CarId),
     View(CarId),
+    /// Show another bus of the car in the console.
+    ViewBus(BusId),
 }
 
 fn describe(v: &CarView) -> String {
@@ -151,6 +155,31 @@ pub fn tap_switcher(ui: &mut Ui, latest: &Latest, notes: &mut TapNotes, commands
             notes.show_manager = !notes.show_manager;
         }
     });
+    let car = &latest.car;
+    if car.buses.len() > 1 {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Bus:").on_hover_text(format!(
+                "This {} has {} buses, joined by a gateway that forwards only some messages, one way.",
+                car.model,
+                car.buses.len()
+            ));
+            for (i, bus) in car.buses.iter().enumerate() {
+                let id = BusId(i as u8);
+                let active = car.bus == id;
+                let text = RichText::new(&bus.name).color(if active { MINE } else { NORMAL });
+                let r = ui.selectable_label(active, text).on_hover_text(format!(
+                    "{} kbit/s\nClick to show this bus in the tools. Transmit sends on the bus shown.",
+                    bus.bitrate / 1000
+                ));
+                if r.clicked() && !active {
+                    commands.push(WorldCommand::ViewBus(id));
+                }
+                if bus.sending && !active {
+                    ui.colored_label(ATTACKER, "sending").on_hover_text("You're still transmitting on this bus");
+                }
+            }
+        });
+    }
 }
 
 /// The tap manager window.

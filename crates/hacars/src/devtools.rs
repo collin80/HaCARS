@@ -18,6 +18,7 @@
 //! - `HACARS_CARD=0.8` gives the mission card that share of the panel;
 //! - `HACARS_TAP=3` (free play) taps the three cars nearest yours after two
 //!   seconds and selects the last; a shot with tab `taps` opens the tap manager;
+//! - `HACARS_BUS=2` then shows the third bus of that car, if it has one;
 //! - `HACARS_ORBIT="2.4,0.25,7"` aims the orbit camera (yaw, pitch, distance).
 
 use bevy::prelude::*;
@@ -98,6 +99,10 @@ fn auto_tap(
     for car in near.iter().take(tap.0) {
         let _ = g.world.tap(car.id);
         focus.selected = Some(car.id);
+    }
+    if let (Some(bus), Some(id)) = (std::env::var("HACARS_BUS").ok().and_then(|b| b.parse().ok()), focus.selected) {
+        g.world.set_active(id);
+        g.world.view_bus(can_core::BusId(bus));
     }
     commands.remove_resource::<AutoTap>();
 }

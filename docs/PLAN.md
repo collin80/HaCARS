@@ -247,6 +247,13 @@ hacars/
   - **UI**: click a car to select and follow it; its card offers "Tap its bus"; a row of taps above the tools switches the console (each tap keeps its own capture, so switching back loses nothing); a tap manager renames, annotates, follows and removes taps; the overview fits the viewport and pans and zooms. The bridge carries the viewed tap.
   - 61 cars with 6 taps run at ~60 fps in a debug build on the Vega 11 target. A ten-minute traffic run: mean speed 20 km/h, stopped 35% of the time, no collisions (checked pairwise), no law-abiding car enters on red. 128 tests pass across the workspace (50 in the game), clippy clean.
   - Not checked this time: the live vcan0 bridge (the interface wasn't up). Still deferred: Codex examples drawn from the player's own captures.
+- **2026-12-11: M5 started: several buses per car, joined by a gateway.**
+  - `can_core`: every `BusEvent` carries a `BusId`, like the interface name in a candump log. `vehicle_sim`: a `VehicleLayout` lists its buses (bitrate and the ECUs on each) and one-way gateway routes. ECUs hear only their own bus. The gateway copies routed IDs after 250 µs without checking them, and the copies carry its own origin. The buses run together in slices of that delay, so forwarded frames arbitrate at the right moment.
+  - New reference car, the **Kestrel Merlin**: the Sparrow's messages over three buses (Powertrain 500k, Body 125k, Infotainment 250k). The **Sparrow** stays on one bus and its traffic is byte-identical to before, so Acts 0–2 are unchanged. In the city, hatchbacks and wagons are Sparrows; sedans and vans are Merlins.
+  - Game: a tap covers all of a car's buses. A "Bus" row under the taps picks the one the tools show; each bus has its own capture and its own transmitter. One Codex entry added ("Buses & gateways").
+  - Bridge: `--vcan vcan0` still carries the bus in the console; `--vcan vcan0,vcan1,vcan2` maps one interface to each bus. `hacars-cli --car merlin` does the same.
+  - Checked live on vcan: a `cangen` flood of 25F lights the indicator from the Body bus and does nothing from Infotainment. This also covers the vcan0 check skipped in M4.
+  - Next: ISO-TP and UDS. For Act 3, missions still need a way to limit a tap to one bus ("Segmented" puts the player on Infotainment only).
 
 ## 7. Risks & Mitigations
 

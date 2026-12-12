@@ -294,13 +294,14 @@ impl Diff {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use can_core::NodeId;
+    use can_core::{BusId, NodeId};
 
     fn ev(ms: u64, id: u16, data: &[u8]) -> BusEvent {
         BusEvent {
             timestamp: SimTime::from_millis(ms),
             frame: CanFrame::classic(CanId::Standard(id), data).unwrap(),
             origin: NodeId(0),
+            bus: BusId(0),
         }
     }
 

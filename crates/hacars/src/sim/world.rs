@@ -8,20 +8,22 @@
 //!
 //! **CAN level of detail.** Most cars are kinematic: a speed and a place on a
 //! lane, nothing more, so 40 of them cost next to nothing. A *tapped* car gets
-//! a full [`Vehicle`] (dynamics, ECUs and a CAN bus, stepped in 1 ms
+//! a full [`Vehicle`] (dynamics, ECUs and its CAN buses, stepped in 1 ms
 //! sub-steps), driven through pedals by an [`Autopilot`] that follows what
 //! traffic asks for. Its lamps then come from its body module, so a spoofed
 //! frame lights the indicators of that car, and only that car. Tapping a car
-//! mid-drive starts its bus on the world's clock, already in gear and at speed.
+//! mid-drive starts its buses on the world's clock, already in gear and at speed.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
-use can_core::{BusEvent, CanFrame, NodeId, SimTime};
-use vehicle_sim::reference::kestrel_sparrow;
+use can_core::{BusEvent, BusId, CanFrame, NodeId, SimTime};
+use vehicle_sim::reference::{kestrel_merlin, kestrel_sparrow};
 use vehicle_sim::rng::SimRng;
-use vehicle_sim::{DriverInput, TurnStalk, Vehicle, VehicleConfig, VehicleOutputs, VehicleState, VehicleStats};
+use vehicle_sim::{
+    DriverInput, TurnStalk, Vehicle, VehicleConfig, VehicleLayout, VehicleOutputs, VehicleState, VehicleStats,
+};
 
 use super::autopilot::{Autopilot, STEERING_RATIO, WHEELBASE_M};
 use super::geom::Pose2;
@@ -83,6 +85,15 @@ impl CarLook {
         format!("{} {}", self.color_name, self.body.label())
     }
 
+    /// Which car this is under the paint. Hatchbacks and wagons are Sparrows,
+    /// with one bus; sedans and vans are Merlins, with three behind a gateway.
+    fn layout(&self) -> VehicleLayout {
+        match self.body {
+            Body::Hatchback | Body::Wagon => kestrel_sparrow(),
+            Body::Sedan | Body::Van => kestrel_merlin(),
+        }
+    }
+
     /// The mission car: the red hatchback.
     pub fn red_hatchback() -> Self {
         Self { body: Body::Hatchback, color: [0.75, 0.16, 0.12], color_name: "red" }
@@ -130,6 +141,15 @@ pub struct CarView {
     pub place: String,
 }
 
+/// One bus of the tapped car, as the bus switcher lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BusInfo {
+    pub name: String,
+    pub bitrate: u32,
+    /// Whether the player is transmitting on it.
+    pub sending: bool,
+}
+
 /// Everything the HUD and tools need about the tapped car being viewed.
 #[derive(Clone, Debug, Default)]
 pub struct CarSnapshot {
@@ -145,7 +165,12 @@ pub struct CarSnapshot {
     pub brake: f64,
     pub outputs: VehicleOutputs,
     pub place: String,
-    /// Total time the bus has been busy, for computing load.
+    /// "Kestrel Motors Merlin".
+    pub model: String,
+    /// The car's buses, and the one being viewed.
+    pub buses: Vec<BusInfo>,
+    pub bus: BusId,
+    /// Total time the viewed bus has been busy, for computing load.
     pub bus_busy: Duration,
     /// The car's true physical state (for the HUD and plot overlays).
     pub state: Option<VehicleState>,
@@ -192,12 +217,30 @@ pub enum Driver {
     Player(DriverInput),
 }
 
-/// A car whose bus is being simulated.
+/// A car whose buses are being simulated.
 pub struct FullCar {
     pub vehicle: Vehicle,
-    /// What the player is transmitting onto this car's bus.
-    pub tx: Transmitter,
+    /// What the player is transmitting, per bus.
+    pub tx: Vec<Transmitter>,
+    /// The bus the console shows while this car is the one being viewed.
+    pub bus: BusId,
     pub driver: Driver,
+}
+
+impl FullCar {
+    fn new(vehicle: Vehicle, driver: Driver) -> Box<Self> {
+        let tx = vehicle.layout().buses.iter().map(|_| Transmitter::default()).collect();
+        Box::new(Self { vehicle, tx, bus: BusId::default(), driver })
+    }
+
+    /// The viewed bus's transmitter.
+    pub fn viewed_tx(&self) -> &Transmitter {
+        &self.tx[self.bus.index()]
+    }
+
+    pub fn viewed_tx_mut(&mut self) -> &mut Transmitter {
+        &mut self.tx[self.bus.index()]
+    }
 }
 
 pub struct Car {
@@ -338,7 +381,7 @@ pub struct World {
     now: SimTime,
     cars: Vec<Car>,
     next_id: CarId,
-    /// The tap whose bus the console shows and the bridge carries.
+    /// The tapped car the console shows and the bridge carries.
     active: Option<CarId>,
     rng: SimRng,
     seed: u64,
@@ -459,7 +502,7 @@ impl World {
                 TapDriver::Ai => Driver::Ai(Autopilot::starting(self.now.as_secs_f64())),
                 TapDriver::Player => Driver::Player(DriverInput::default()),
             };
-            car.full = Some(Box::new(FullCar { vehicle, tx: Transmitter::default(), driver }));
+            car.full = Some(FullCar::new(vehicle, driver));
             car.locked = true;
             if self.active.is_none() {
                 self.active = Some(id);
@@ -473,7 +516,7 @@ impl World {
     fn vehicle_for(&self, car: &Car) -> Vehicle {
         let config =
             VehicleConfig { seed: car.seed, odometer_km: car.odometer_km, start: self.now, ..Default::default() };
-        Vehicle::new(kestrel_sparrow(), config).expect("reference layout is valid")
+        Vehicle::new(car.look.layout(), config).expect("reference layouts are valid")
     }
 
     pub fn now(&self) -> SimTime {
@@ -516,8 +559,7 @@ impl World {
         if car.v > 0.05 {
             vehicle.warm_start(car.v);
         }
-        car.full =
-            Some(Box::new(FullCar { vehicle, tx: Transmitter::default(), driver: Driver::Ai(Autopilot::driving()) }));
+        car.full = Some(FullCar::new(vehicle, Driver::Ai(Autopilot::driving())));
         if self.active.is_none() {
             self.active = Some(id);
         }
@@ -555,6 +597,22 @@ impl World {
         ok
     }
 
+    /// Switches the console to another bus of the viewed car.
+    pub fn view_bus(&mut self, bus: BusId) -> bool {
+        match self.active_full_mut() {
+            Some(full) if bus.index() < full.tx.len() => {
+                full.bus = bus;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The car and the bus the console shows.
+    pub fn viewed(&self) -> Option<(CarId, BusId)> {
+        Some((self.active?, self.active_full()?.bus))
+    }
+
     pub fn active_full_mut(&mut self) -> Option<&mut FullCar> {
         let id = self.active?;
         self.car_mut(id)?.full.as_deref_mut()
@@ -564,10 +622,10 @@ impl World {
         self.car(self.active?)?.full()
     }
 
-    /// Puts a frame on the viewed tap's bus, as if from `origin`.
-    pub fn inject_active(&mut self, frame: CanFrame, origin: NodeId) {
+    /// Puts a frame on one of the viewed car's buses, as if from `origin`.
+    pub fn inject_active(&mut self, bus: BusId, frame: CanFrame, origin: NodeId) {
         if let Some(full) = self.active_full_mut() {
-            full.vehicle.inject_from(frame, origin);
+            full.vehicle.inject_from(bus, frame, origin);
         }
     }
 
@@ -581,7 +639,7 @@ impl World {
     }
 
     /// Advances every car by `dt` (keep it at 1 ms while anything is tapped),
-    /// appending each tapped bus's traffic to `out` with its car's id.
+    /// appending each tapped car's traffic to `out` with its car's id.
     pub fn step(&mut self, dt: Duration, out: &mut Vec<(CarId, BusEvent)>) {
         let replan = self.last_plan.is_none_or(|last| self.now - last >= REPLAN);
         if replan {
@@ -938,7 +996,16 @@ impl World {
             snap.road_wheel_angle = state.steering_deg.to_radians() / STEERING_RATIO;
             snap.brake = state.brake;
             snap.outputs = full.vehicle.outputs().clone();
-            snap.bus_busy = full.vehicle.bus().stats().busy;
+            let layout = full.vehicle.layout();
+            snap.model = format!("{} {}", layout.make, layout.model);
+            snap.buses = layout
+                .buses
+                .iter()
+                .zip(&full.tx)
+                .map(|(b, tx)| BusInfo { name: b.name.clone(), bitrate: b.config.nominal_bitrate, sending: !tx.idle() })
+                .collect();
+            snap.bus = full.bus;
+            snap.bus_busy = full.vehicle.bus(full.bus).map_or(Duration::ZERO, |b| b.stats().busy);
             snap.state = Some(state.clone());
             snap.player_driving = matches!(full.driver, Driver::Player(_));
             snap.stats = *full.vehicle.stats();
@@ -958,7 +1025,9 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
             car.v = (car.v + plan.accel * dts).max(0.0);
         }
         Some(full) => {
-            full.tx.pump(&mut full.vehicle);
+            for (i, tx) in full.tx.iter_mut().enumerate() {
+                tx.pump(&mut full.vehicle, BusId(i as u8));
+            }
             let input = match &mut full.driver {
                 Driver::Ai(autopilot) => {
                     let k = net.lane(car.lane).path.curvature_at(car.s);
@@ -1083,6 +1152,36 @@ mod tests {
         world.step(Duration::from_millis(1), &mut out);
         assert!(out.is_empty());
         assert!(world.car(id).unwrap().odometer_km() >= odo);
+    }
+
+    /// A sedan has three buses. Each has its own transmitter, and the view
+    /// stays on the bus last picked for that car.
+    #[test]
+    fn tapping_a_gatewayed_car_gives_three_buses() {
+        let mut world = World::new(city(), 2, 20);
+        let by_body = |w: &World, body| w.cars().iter().find(|c| c.look.body == body).unwrap().id;
+        let (sedan, hatch) = (by_body(&world, Body::Sedan), by_body(&world, Body::Hatchback));
+        world.tap(sedan).unwrap();
+        world.tap(hatch).unwrap();
+        assert_eq!(world.active_snapshot().buses.len(), 3);
+        assert!(world.view_bus(BusId(1)) && !world.view_bus(BusId(3)));
+        assert_eq!(world.viewed(), Some((sedan, BusId(1))));
+
+        let stalk = CanFrame::classic(can_core::CanId::Standard(0x25F), &[0, 0, 1, 0, 0, 0, 0, 0]).unwrap();
+        world.active_full_mut().unwrap().viewed_tx_mut().once.push(stalk);
+        let mut out = Vec::new();
+        for _ in 0..50 {
+            world.step(Duration::from_millis(1), &mut out);
+        }
+        let mine: Vec<_> = out.iter().filter(|(_, e)| e.origin == NodeId::ATTACKER).map(|(c, e)| (*c, e.bus)).collect();
+        assert_eq!(mine, [(sedan, BusId(1))]);
+
+        world.set_active(hatch);
+        assert_eq!(world.viewed(), Some((hatch, BusId(0))));
+        assert_eq!(world.active_snapshot().buses.len(), 1);
+        assert!(!world.view_bus(BusId(1)), "a hatchback has one bus");
+        world.set_active(sedan);
+        assert_eq!(world.viewed(), Some((sedan, BusId(1))));
     }
 
     #[test]

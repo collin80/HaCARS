@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use can_core::{NodeId, SimTime};
-use vehicle_sim::{EcuKind, RejectReason, Vehicle};
+use vehicle_sim::{EcuKind, GATEWAY_NODE, RejectReason, Vehicle};
 
 /// An indicator counts as "blinking" while it has been lit within this window,
 /// which spans the off phase.
@@ -51,6 +51,7 @@ pub fn origin_name(origin: NodeId) -> String {
     match origin {
         NodeId::EXTERNAL => "vcan (real tools)".into(),
         NodeId::ATTACKER => "in-game tap".into(),
+        GATEWAY_NODE => "the gateway".into(),
         other => EcuKind::ALL
             .into_iter()
             .find(|k| k.node_id() == other)
@@ -109,9 +110,13 @@ impl Watcher {
             if let Some(r) = stats.last_rejection {
                 let n = stats.frames_rejected - self.rejections_reported;
                 let more = if n > 1 { format!(" ({n} frames since last report)") } else { String::new() };
+                let bus = match &v.layout().buses[..] {
+                    [_] => String::new(),
+                    buses => format!(" on the {} bus", buses[r.bus.index()].name),
+                };
                 writeln!(
                     out,
-                    "{stamp} receivers rejected {} from {}: {}{more}",
+                    "{stamp} receivers{bus} rejected {} from {}: {}{more}",
                     r.id,
                     origin_name(r.origin),
                     reason_text(r.reason)

@@ -136,4 +136,10 @@
         body: "A byte computed from the others so corruption (or a clumsy injection) is caught. Common schemes: XOR of the covered bytes, their sum, or a CRC-8. Some add a hidden \"data ID\": a per-message constant fed into the checksum but never sent, so you have to recover it. The Crack tool tries a catalogue of algorithms and data IDs against your captured frames and reports the ones that fit every frame.",
         real_world: Some("Recompute after editing a frame, e.g. cantools with a DBC that declares the checksum"),
     ),
+    (
+        id: "gateway",
+        title: "Buses & gateways",
+        body: "Many cars split their ECUs over several buses: a fast one for the engine and brakes, a slower one for lights and switches, another for the radio. A gateway joins them. It copies a message to another bus only if its routing table says so, and each route goes one way. So which IDs you see depends on where you tap, and a spoofed frame only matters if a route leads from your bus to the ECU you want to fool. The copy a gateway sends carries no trace of who sent the original.",
+        real_world: Some("candump vcan0 vcan1 vcan2      # compare the buses side by side"),
+    ),
 ]

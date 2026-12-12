@@ -1,15 +1,19 @@
-//! The reference make: the **Kestrel Motors Sparrow** (fictional).
+//! The hand-made reference cars of one (fictional) make, **Kestrel Motors**.
 //!
-//! A hand-designed layout for the first missions. It covers the encodings
+//! - The **Sparrow** has everything on one bus. It's the car of Acts 0 to 2.
+//! - The **Merlin** sends the same messages, but spreads its ECUs over three
+//!   buses joined by a gateway.
+//!
+//! The messages are hand-designed for the first missions. It covers the encodings
 //! Act 1 teaches (big and little endian, scale/offset, signed values,
 //! unaligned bitfields, slow counters), plus counters and checksums for Act 2,
 //! and a few distractor messages. Later makes will be generated procedurally.
 
 use std::time::Duration;
 
-use can_core::{CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
+use can_core::{BusId, CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
 
-use crate::layout::{EcuKind, MessageSpec, Semantic, SignalRole, VehicleLayout};
+use crate::layout::{BusSpec, EcuKind, MessageSpec, Route, Semantic, SignalRole, VehicleLayout};
 
 fn id(raw: u16) -> CanId {
     CanId::standard(raw).expect("valid standard ID")
@@ -23,13 +27,59 @@ const fn us(n: u64) -> Duration {
     Duration::from_micros(n)
 }
 
+/// One 500 kbit/s bus with every ECU on it.
 pub fn kestrel_sparrow() -> VehicleLayout {
+    VehicleLayout {
+        make: "Kestrel Motors".into(),
+        model: "Sparrow".into(),
+        buses: vec![BusSpec::new("CAN", 500_000, &EcuKind::ALL)],
+        messages: kestrel_messages(),
+        routes: Vec::new(),
+    }
+}
+
+/// The Merlin's buses.
+pub const POWERTRAIN: BusId = BusId(0);
+pub const BODY: BusId = BusId(1);
+pub const INFOTAINMENT: BusId = BusId(2);
+
+/// Three buses behind a gateway. The same platform as the Sparrow, so the
+/// messages are the same; what differs is where each one can be seen, and
+/// where a spoofed one has any effect.
+pub fn kestrel_merlin() -> VehicleLayout {
+    let route = |raw, from, to| Route { id: id(raw), from, to };
+    VehicleLayout {
+        make: "Kestrel Motors".into(),
+        model: "Merlin".into(),
+        buses: vec![
+            BusSpec::new("Powertrain", 500_000, &[EcuKind::Engine, EcuKind::Abs]),
+            BusSpec::new("Body", 125_000, &[EcuKind::SteeringColumn, EcuKind::Body, EcuKind::Cluster]),
+            BusSpec::new("Infotainment", 250_000, &[EcuKind::Infotainment]),
+        ],
+        messages: kestrel_messages(),
+        routes: vec![
+            // The cluster and the door locks need speed, revs and gear.
+            route(0x0C4, POWERTRAIN, BODY),
+            route(0x1A4, POWERTRAIN, BODY),
+            // Stability control wants the steering angle.
+            route(0x25F, BODY, POWERTRAIN),
+            // The radio turns up with speed, dims with the lights, shows the trip.
+            route(0x1A4, POWERTRAIN, INFOTAINMENT),
+            route(0x3D1, BODY, INFOTAINMENT),
+            route(0x4F0, BODY, INFOTAINMENT),
+            // The cluster shows that the radio is alive. Nothing else gets out.
+            route(0x6B0, INFOTAINMENT, BODY),
+        ],
+    }
+}
+
+fn kestrel_messages() -> Vec<MessageSpec> {
     use Semantic::*;
     use SignalRole::{Checksum, Constant, Counter, Value};
     let le = SignalDef::little_endian;
     let be = SignalDef::big_endian;
 
-    let messages = vec![
+    vec![
         // Engine: fast, with a counter and an XOR checksum.
         MessageSpec::new(id(0x0C4), "ENG_Powertrain", 8, EcuKind::Engine, ms(10))
             .jitter(us(200))
@@ -101,18 +151,34 @@ pub fn kestrel_sparrow() -> VehicleLayout {
             .signal(le("INF_Counter", 0, 8), Counter)
             .signal(le("INF_Status", 8, 8), Constant(0x5A))
             .signal(be("INF_Build", 23, 16), Constant(0x2E11)),
-    ];
-
-    VehicleLayout { make: "Kestrel Motors".into(), model: "Sparrow".into(), messages }
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::LayoutError;
 
     #[test]
-    fn layout_is_valid() {
+    fn layouts_are_valid() {
         kestrel_sparrow().validate().unwrap();
+        kestrel_merlin().validate().unwrap();
+    }
+
+    #[test]
+    fn bad_wiring_and_routes_are_caught() {
+        let mut l = kestrel_merlin();
+        l.buses[1].ecus.push(EcuKind::Engine);
+        assert_eq!(l.validate(), Err(LayoutError::BadWiring { ecu: EcuKind::Engine }));
+        let mut l = kestrel_merlin();
+        l.buses[0].ecus.clear();
+        assert_eq!(l.validate(), Err(LayoutError::BadWiring { ecu: EcuKind::Engine }));
+        for (from, to) in [(BODY, BODY), (BODY, BusId(3)), (POWERTRAIN, BODY)] {
+            let mut l = kestrel_merlin();
+            let bad = Route { id: id(0x1A4), from, to };
+            l.routes.push(bad);
+            assert_eq!(l.validate(), Err(LayoutError::BadRoute(bad)));
+        }
     }
 
     #[test]
