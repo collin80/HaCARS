@@ -10,6 +10,9 @@
             lesson: Some(Bus),
             tools: [IdView],
             codex: ["can-bus", "ecu", "can-id", "id-view"],
+            intro: [
+                (speaker: John, text: "Welcome to the Range. If you know all this already, go straight to Act 1. Nobody's keeping score."),
+            ],
             briefing: "A modern car is a network of small computers called ECUs (electronic control units): one for the engine, one for the brakes, one for the lights, and so on. They talk to each other over a pair of wires called the CAN bus.
 
 Every ECU hears every message. Each message (a frame) starts with an ID that says what the message is about, not who sent it. Most frames are sent on a timer, many times a second, whether anything has changed or not.
@@ -196,6 +199,9 @@ Some values do go negative (like a steering angle). Those are signed, stored in 
             debrief: "Every signal you'll decode is: which bits, which byte order, signed or not, then scale and offset. That's exactly what a line in a DBC file says, and exactly what the Signals tab will ask you for.
 
 You're ready for Act 1.",
+            outro: [
+                (speaker: John, text: "That's the theory. There's a red car in the yard that will explain the rest."),
+            ],
         ),
     ],
 )

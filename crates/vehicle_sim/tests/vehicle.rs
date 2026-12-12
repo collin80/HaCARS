@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use can_core::dbc::{parse_dbc, to_dbc};
-use can_core::{BusEvent, CanFrame, CanId, NodeId};
+use can_core::{BusEvent, BusId, CanFrame, CanId, NodeId};
 use vehicle_sim::reference::kestrel_sparrow;
 use vehicle_sim::{DemoDriver, DriverInput, GearSelector, RejectReason, Semantic, TurnStalk, Vehicle, VehicleConfig};
 
@@ -35,7 +35,7 @@ fn message_rates_match_layout() {
     }
     // Timestamps are in order, and the bus is lightly loaded (< 40 %).
     assert!(events.windows(2).all(|w| w[0].timestamp <= w[1].timestamp));
-    let load = v.bus().stats().busy.as_secs_f64() / 10.0;
+    let load = v.bus(BusId(0)).unwrap().stats().busy.as_secs_f64() / 10.0;
     assert!(load > 0.05 && load < 0.4, "bus load {load}");
 }
 
@@ -107,7 +107,7 @@ fn injected_stalk_frame_turns_on_indicator() {
     let spoof = CanFrame::classic(id(0x25F), &[0, 0, 0x01, 0, 0, 0, 0, 0]).unwrap();
     let mut seen_on = false;
     for _ in 0..200 {
-        v.inject(spoof);
+        v.inject(BusId(0), spoof);
         v.advance(Duration::from_millis(5), &DriverInput::default(), &mut events);
         seen_on |= v.outputs().left_indicator;
     }
@@ -125,7 +125,7 @@ fn bad_checksum_is_rejected() {
     // 200 km/h with a wrong checksum byte.
     let raw = (200.0f64 / 0.01) as u16;
     let [hi, lo] = raw.to_be_bytes();
-    v.inject(CanFrame::classic(id(0x1A4), &[hi, lo, 0, 0, 0, 0, 0, 0xFF]).unwrap());
+    v.inject(BusId(0), CanFrame::classic(id(0x1A4), &[hi, lo, 0, 0, 0, 0, 0, 0xFF]).unwrap());
     v.advance(Duration::from_millis(2), &DriverInput::default(), &mut events);
 
     assert!(v.outputs().cluster_speed_kph < 1.0);
@@ -160,7 +160,7 @@ fn forged_counter_and_checksum_are_accepted() {
     abs.find(Semantic::VehicleSpeed).unwrap().encode(forged.data_mut(), 200.0).unwrap();
     counter_sig.insert_raw(forged.data_mut(), (counter + 1) % 16).unwrap();
     checksum.apply(forged.data_mut());
-    v.inject(forged);
+    v.inject(BusId(0), forged);
     v.advance(Duration::from_millis(1), &DriverInput::default(), &mut events);
 
     assert!((v.outputs().cluster_speed_kph - 200.0).abs() < 0.01);
@@ -181,7 +181,7 @@ fn same_seed_same_traffic() {
             let t = v.now();
             v.advance(Duration::from_millis(10), &DemoDriver.input_at(t), &mut events);
             if i == 100 {
-                v.inject(CanFrame::classic(id(0x25F), &[0, 0, 2]).unwrap());
+                v.inject(BusId(0), CanFrame::classic(id(0x25F), &[0, 0, 2]).unwrap());
             }
         }
         events
@@ -269,7 +269,7 @@ fn flooded_stalk_blinks_steadily_and_3d1_tells_the_truth() {
         let (mut requested, mut lamp_ms, mut run, mut longest) = (0, 0, 0, 0);
         for k in 0..4000 {
             if k % period_ms == 0 {
-                v.inject(spoof);
+                v.inject(BusId(0), spoof);
             }
             v.advance(Duration::from_millis(1), &DriverInput::default(), &mut events);
             requested += v.outputs().left_blinking as u32;

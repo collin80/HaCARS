@@ -570,6 +570,42 @@ impl RoadNetwork {
         }
     }
 
+    pub fn on_expressway(&self, lane: LaneId) -> bool {
+        self.roads[self.lanes[lane].road].kind == RoadKind::Expressway
+    }
+
+    /// For every lane, how many lanes away the expressway is. Every lane leads there.
+    pub fn steps_to_expressway(&self) -> Vec<usize> {
+        let mut steps: Vec<usize> =
+            (0..self.lanes.len()).map(|l| if self.on_expressway(l) { 0 } else { usize::MAX }).collect();
+        loop {
+            let mut changed = false;
+            for (l, lane) in self.lanes.iter().enumerate() {
+                let via = lane.next.iter().map(|&n| steps[n]).min().unwrap_or(usize::MAX).saturating_add(1);
+                if via < steps[l] {
+                    steps[l] = via;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return steps;
+            }
+        }
+    }
+
+    /// Whether a car on each lane can keep to the streets for ever.
+    pub fn can_stay_in_town(&self) -> Vec<bool> {
+        let street = |l: &Lane| !matches!(self.roads[l.road].kind, RoadKind::Expressway | RoadKind::Ramp);
+        let mut ok: Vec<bool> = self.lanes.iter().map(street).collect();
+        loop {
+            let stuck = (0..ok.len()).find(|&l| ok[l] && !self.lanes[l].next.iter().any(|&n| ok[n]));
+            match stuck {
+                Some(l) => ok[l] = false,
+                None => return ok,
+            }
+        }
+    }
+
     /// The light at the end of `lane` at time `t`, if the lane ends at lights.
     #[cfg(test)]
     pub fn light_at_end(&self, lane: LaneId, t: f64) -> Option<Light> {

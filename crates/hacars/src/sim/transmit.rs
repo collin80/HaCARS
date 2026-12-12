@@ -1,4 +1,4 @@
-//! The player's transmitter: frames injected onto the tapped car's bus from
+//! The player's transmitter: frames injected onto one of a tapped car's buses from
 //! the Transmit tool, the way `cansend`, a periodic `cangen` and `canplayer`
 //! work against a real bus.
 //!
@@ -9,49 +9,73 @@
 //!
 //! Each periodic [`TxJob`] can carry an auto-incrementing counter and an
 //! auto-applied checksum, so a frame stays valid against a message that guards
-//! itself (see [`can_core::solve`] for working those out).
+//! itself (see [`can_core::solve`] for working those out). With the car's key it
+//! can also carry a MAC (see [`can_core::auth`]).
 
+use std::collections::HashMap;
 use std::time::Duration;
 
-use can_core::{CanFrame, ChecksumSpec, SignalDef, SimTime};
+use can_core::{AuthSpec, BusId, CanFrame, CanId, ChecksumSpec, MacKey, SignalDef, SimTime};
 use vehicle_sim::Vehicle;
+
+use super::tester::Tester;
 
 /// A field that counts up on every send, to satisfy a rolling-counter check.
 #[derive(Clone, Debug)]
 pub struct AutoCounter {
     pub def: SignalDef,
     /// The next value to write. Seed it from the counter seen on the bus so the
-    /// first frame looks fresh to the receiver.
+    /// first frame looks fresh to the receiver. The frame gets as many of its
+    /// low bits as fit; with a MAC, the rest is the freshness value.
     pub value: u64,
     pub step: u64,
 }
 
 impl AutoCounter {
-    fn stamp(&mut self, data: &mut [u8]) {
-        let _ = self.def.insert_raw(data, self.value);
-        let modulus = 1u64 << self.def.length.min(63);
-        self.value = (self.value.wrapping_add(self.step)) % modulus;
+    /// Writes the next value and returns it.
+    fn stamp(&mut self, data: &mut [u8]) -> u64 {
+        let value = self.value;
+        let _ = self.def.insert_raw(data, value);
+        self.value = value.wrapping_add(self.step);
+        value
     }
+}
+
+/// Writes a MAC on every send.
+#[derive(Clone, Copy, Debug)]
+pub struct AutoAuth {
+    pub spec: AuthSpec,
+    pub key: MacKey,
 }
 
 /// A frame sent repeatedly at a fixed period.
 #[derive(Clone, Debug)]
 pub struct TxJob {
-    /// The base payload. The counter and checksum are stamped onto a copy.
+    /// The base payload. The counter, MAC and checksum are stamped onto a copy.
     pub frame: CanFrame,
     pub period: Duration,
     pub next_due: SimTime,
     pub counter: Option<AutoCounter>,
     pub checksum: Option<ChecksumSpec>,
+    /// Needs a counter.
+    pub auth: Option<AutoAuth>,
     pub sent: u64,
 }
 
 impl TxJob {
+    /// The freshness value it would send next, if it sends a MAC.
+    fn next_freshness(&self) -> Option<(CanId, u64)> {
+        self.auth?;
+        Some((self.frame.id(), self.counter.as_ref()?.value))
+    }
+
     fn finalize(&mut self) -> CanFrame {
         let mut frame = self.frame;
+        let id = frame.id();
         let data = frame.data_mut();
-        if let Some(counter) = &mut self.counter {
-            counter.stamp(data);
+        let value = self.counter.as_mut().map(|c| c.stamp(data));
+        if let (Some(auth), Some(freshness)) = (&self.auth, value) {
+            auth.spec.apply(&auth.key, id, data, freshness as u32);
         }
         if let Some(checksum) = &self.checksum {
             checksum.apply(data);
@@ -78,9 +102,10 @@ pub struct TxJobView {
     pub sent: u64,
     pub has_counter: bool,
     pub has_checksum: bool,
+    pub has_mac: bool,
 }
 
-/// Everything the player is sending. Owned by the sim thread; the UI edits it
+/// Everything the player is sending on one bus. Owned by the sim thread; the UI edits it
 /// through the shared lock.
 #[derive(Default)]
 pub struct Transmitter {
@@ -88,26 +113,47 @@ pub struct Transmitter {
     pub once: Vec<CanFrame>,
     pub jobs: Vec<TxJob>,
     pub replay: Option<Replay>,
+    /// The next freshness value of each ID sent with a MAC. The receivers have
+    /// moved on that far, even if the real sender hasn't.
+    freshness: HashMap<CanId, u64>,
+    /// Diagnostic requests and their answers.
+    pub tester: Tester,
 }
 
 impl Transmitter {
-    /// Injects everything due at or before the car's current time.
-    pub fn pump(&mut self, vehicle: &mut Vehicle) {
+    /// A transmitter for one bus. `fd` makes its diagnostic tester use CAN FD.
+    pub fn new(fd: bool) -> Self {
+        Self { tester: Tester::new(fd), ..Self::default() }
+    }
+
+    /// Whether there's nothing to send, now or later.
+    pub fn idle(&self) -> bool {
+        self.once.is_empty() && self.jobs.is_empty() && self.replay.is_none() && self.tester.idle()
+    }
+
+    /// Injects everything due at or before the car's current time onto `bus`.
+    pub fn pump(&mut self, vehicle: &mut Vehicle, bus: BusId) {
         let now = vehicle.now();
+        self.tester.poll(now, &mut self.once);
         for frame in self.once.drain(..) {
-            vehicle.inject(frame);
+            vehicle.inject(bus, frame);
         }
         for job in &mut self.jobs {
+            let due = job.next_due <= now;
             // Guard against a zero period (treat it as a single send).
             if job.period.is_zero() {
-                vehicle.inject(job.finalize());
+                vehicle.inject(bus, job.finalize());
                 job.next_due = now + Duration::from_secs(3600);
+                self.freshness.extend(job.next_freshness());
                 continue;
             }
             while job.next_due <= now {
                 let frame = job.finalize();
-                vehicle.inject(frame);
+                vehicle.inject(bus, frame);
                 job.next_due += job.period;
+            }
+            if due {
+                self.freshness.extend(job.next_freshness());
             }
         }
         if let Some(replay) = &mut self.replay {
@@ -115,7 +161,7 @@ impl Transmitter {
                 if replay.start + offset > now {
                     break;
                 }
-                vehicle.inject(frame);
+                vehicle.inject(bus, frame);
                 replay.index += 1;
             }
             if replay.index >= replay.frames.len() {
@@ -124,8 +170,25 @@ impl Transmitter {
         }
     }
 
+    /// Carries on after the last frame we sent with a MAC, if that's further
+    /// than the bus has shown.
+    fn catch_up(&self, job: &mut TxJob) {
+        let sent = self.freshness.get(&job.frame.id()).copied();
+        if let (Some(next), true, Some(counter)) = (sent, job.auth.is_some(), &mut job.counter) {
+            counter.value = counter.value.max(next);
+        }
+    }
+
+    /// Sends a job's frame a single time.
+    pub fn send_once(&mut self, mut job: TxJob) {
+        self.catch_up(&mut job);
+        self.once.push(job.finalize());
+        self.freshness.extend(job.next_freshness());
+    }
+
     /// Schedules a periodic job to begin now.
     pub fn start(&mut self, mut job: TxJob, now: SimTime) {
+        self.catch_up(&mut job);
         job.next_due = now;
         job.sent = 0;
         self.jobs.push(job);
@@ -147,6 +210,7 @@ impl Transmitter {
                 sent: j.sent,
                 has_counter: j.counter.is_some(),
                 has_checksum: j.checksum.is_some(),
+                has_mac: j.auth.is_some(),
             })
             .collect()
     }
@@ -181,6 +245,7 @@ mod tests {
             next_due: SimTime::ZERO,
             counter: Some(AutoCounter { def, value: 3, step: 1 }),
             checksum: Some(spec),
+            auth: None,
             sent: 0,
         };
         let f0 = job.finalize();
@@ -191,19 +256,88 @@ mod tests {
         assert_eq!(job.sent, 2);
     }
 
+    /// The Lanner's speed, the whole way: scan the cluster for its secrets, read
+    /// the key, find the freshness value, and forge.
+    #[test]
+    fn scan_then_forge_the_authenticated_speed() {
+        use crate::sim::scenario::{MissionCar, Setup};
+        use crate::sim::tester::{Entry, Target};
+
+        let setup = Setup { scenario: Scenario::Parked, car: MissionCar::Lanner, traffic: 0, ..Default::default() };
+        let mut world = setup.build(&Arc::new(RoadNetwork::city(1)), 7);
+        let id = CanId::standard(0x0B2).unwrap();
+        let mut seen = Vec::new();
+        let mut run = |world: &mut World, ms: u32| {
+            let mut shown = 0;
+            for _ in 0..ms {
+                let mut events = Vec::new();
+                world.step(Duration::from_millis(1), &mut events);
+                seen.extend(events.iter().filter(|(_, e)| e.frame.id() == id).map(|(_, e)| e.frame));
+                shown += u32::from(world.active_snapshot().outputs.cluster_speed_kph > 100.0);
+            }
+            (shown, seen.last().copied())
+        };
+        let now = world.now();
+        world.active_full_mut().unwrap().viewed_tx_mut().tester.scan(3, 0x0400..=0x04FF, now);
+        run(&mut world, 6000);
+        let full = world.active_full().unwrap();
+        assert!(full.viewed_tx().tester.idle(), "the scan is over");
+        let answers: Vec<Vec<u8>> = full
+            .viewed_tx()
+            .tester
+            .log()
+            .filter_map(|e| if let Entry::Response(r) = &e.entry { Some(r.clone()) } else { None })
+            .collect();
+        assert_eq!(answers.iter().map(|a| a[2]).collect::<Vec<_>>(), [0x00, 0x10], "{answers:?}");
+        let key = MacKey::new(answers[1][3..].try_into().unwrap());
+        assert_eq!(full.vehicle.network_key(), key.bytes());
+        assert_eq!(Target::Ecu(3).id(), CanId::Standard(0x7E3));
+
+        let spec = AuthSpec { first: 2, mac_len: 4 };
+        let def = SignalDef::little_endian("counter", 16, 8);
+        let checksum =
+            ChecksumSpec { algorithm: ChecksumAlgorithm::CRC16_CCITT_FALSE, byte_index: 0, data_id: Some(0x5C1E) };
+        let mut last = run(&mut world, 100).1.unwrap();
+        // The second time round, the receivers are far ahead of the real sender.
+        for round in 0..2 {
+            let found = spec.find_freshness(&key, id, last.data(), &def).unwrap();
+            let mut base = last;
+            SignalDef::big_endian("speed", 14 * 8 + 7, 16)
+                .scale_offset(0.01, 0.0)
+                .encode(base.data_mut(), 150.0)
+                .unwrap();
+            let job = TxJob {
+                frame: base,
+                period: Duration::from_millis(3),
+                next_due: SimTime::ZERO,
+                counter: Some(AutoCounter { def: def.clone(), value: u64::from(found) + 1, step: 1 }),
+                checksum: Some(checksum),
+                auth: Some(AutoAuth { spec, key }),
+                sent: 0,
+            };
+            let now = world.now();
+            world.active_full_mut().unwrap().viewed_tx_mut().start(job, now);
+            let (shown, _) = run(&mut world, 1000);
+            assert!(shown > 900, "round {round}: shown for {shown} of 1000 ms");
+            world.active_full_mut().unwrap().viewed_tx_mut().jobs.clear();
+            last = run(&mut world, 200).1.unwrap();
+        }
+    }
+
     #[test]
     fn periodic_job_out_sends_the_real_ecu() {
         // The real steering column sends 25F every 20 ms; a 5 ms job should put
         // several of our frames between each of its.
         let mut world = world(Scenario::Driving, 0);
         let now = world.now();
-        world.active_full_mut().unwrap().tx.start(
+        world.active_full_mut().unwrap().viewed_tx_mut().start(
             TxJob {
                 frame: frame(0x25F, &[0, 0, 0x01, 0, 0, 0, 0, 0]),
                 period: Duration::from_millis(5),
                 next_due: SimTime::ZERO,
                 counter: None,
                 checksum: None,
+                auth: None,
                 sent: 0,
             },
             now,
@@ -213,7 +347,7 @@ mod tests {
             world.step(Duration::from_millis(1), &mut events);
         }
         let full = world.active_full().unwrap();
-        assert!(full.tx.jobs[0].sent >= 30, "sent {} frames in 200 ms", full.tx.jobs[0].sent);
+        assert!(full.viewed_tx().jobs[0].sent >= 30, "sent {} frames in 200 ms", full.viewed_tx().jobs[0].sent);
         // The spoofed left-stalk request reaches the body module.
         assert!(full.vehicle.outputs().left_blinking, "left indicator should be commanded on");
     }
@@ -256,13 +390,14 @@ mod tests {
         let mut speed = [0u8; 8];
         SignalDef::big_endian("speed", 7, 16).scale_offset(0.01, 0.0).encode(&mut speed, 80.0).unwrap();
         let now = world.now();
-        world.active_full_mut().unwrap().tx.start(
+        world.active_full_mut().unwrap().viewed_tx_mut().start(
             TxJob {
                 frame: frame(0x1A4, &speed),
                 period: Duration::from_millis(5),
                 next_due: SimTime::ZERO,
                 counter: Some(AutoCounter { def, value: seed, step: 1 }),
                 checksum: Some(real),
+                auth: None,
                 sent: 0,
             },
             now,

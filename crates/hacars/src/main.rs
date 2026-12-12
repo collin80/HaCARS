@@ -2,8 +2,8 @@
 //!
 //! A generated city full of traffic. The player taps cars' CAN buses and
 //! works on them in the console: pause, slow down or step time, decode,
-//! inject. The viewed tap's traffic is bridged to a SocketCAN interface
-//! (vcan0 by default), so real tools see exactly what the game shows.
+//! inject. The viewed bus is bridged to a SocketCAN interface (vcan0 by
+//! default), so real tools see exactly what the game shows.
 
 mod camera;
 mod car_view;
@@ -22,7 +22,7 @@ use bevy::prelude::*;
 use bevy_egui::EguiPlugin;
 use sim::roads::RoadNetwork;
 use sim::runner::SimHandle;
-use sim::scenario::{Scenario, TRAFFIC};
+use sim::scenario::{MissionCar, Scenario, Setup, TRAFFIC};
 
 const HELP: &str = "\
 hacars: an educational game about reverse engineering CAN bus traffic
@@ -31,11 +31,16 @@ USAGE:
     hacars [OPTIONS]
 
 OPTIONS:
-        --vcan <IFACE>  Bridge the car's bus to this SocketCAN interface (default vcan0)
+        --vcan <IFACES> Bridge to these SocketCAN interfaces (default vcan0). One
+                        interface carries the bus shown in the console. Several,
+                        separated by commas, carry the car's first, second...
+                        bus: --vcan vcan0,vcan1,vcan2
         --no-bridge     Don't bridge to SocketCAN
         --seed <N>      Random seed for traffic and bus timing (default 1)
         --city <N>      Which generated city to play in (default 1)
         --traffic <N>   Cars driving around besides yours (default 40)
+        --car <CAR>     Your car in free play: sparrow (default), merlin, or
+                        lanner (CAN FD)
     -h, --help          Show this help
 
 Create vcan0 once with scripts/setup-vcan.sh. Then candump, cansend,
@@ -43,14 +48,15 @@ SavvyCAN and friends can see and talk to the car while you play.
 ";
 
 struct Args {
-    vcan: Option<String>,
+    vcan: Vec<String>,
     seed: u64,
     city: u64,
     traffic: usize,
+    car: MissionCar,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
-    let mut args = Args { vcan: Some("vcan0".into()), seed: 1, city: 1, traffic: TRAFFIC };
+    let mut args = Args { vcan: vec!["vcan0".into()], seed: 1, city: 1, traffic: TRAFFIC, car: MissionCar::default() };
     fn number<T: std::str::FromStr>(flag: &str, v: Option<String>) -> Result<T, String> {
         let v = v.ok_or(format!("{flag} needs a value"))?;
         v.parse().map_err(|_| format!("invalid {flag} value {v:?}"))
@@ -59,10 +65,20 @@ fn parse_args() -> Result<Option<Args>, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
-            "--vcan" => args.vcan = Some(it.next().ok_or("--vcan needs an interface name")?),
-            "--no-bridge" => args.vcan = None,
+            "--vcan" => {
+                let v = it.next().ok_or("--vcan needs an interface name")?;
+                args.vcan = v.split(',').map(|s| s.trim().to_string()).collect();
+                if args.vcan.iter().any(String::is_empty) {
+                    return Err(format!("empty interface name in {v:?}"));
+                }
+            }
+            "--no-bridge" => args.vcan = Vec::new(),
             "--seed" => args.seed = number("--seed", it.next())?,
             "--city" => args.city = number("--city", it.next())?,
+            "--car" => {
+                let v = it.next().ok_or("--car needs a value")?;
+                args.car = MissionCar::parse(&v).ok_or(format!("unknown car {v:?} (sparrow, merlin or lanner)"))?;
+            }
             "--traffic" => args.traffic = number("--traffic", it.next())?,
             other => return Err(format!("unknown argument {other:?} (try --help)")),
         }
@@ -84,8 +100,11 @@ fn main() -> AppExit {
     };
 
     let net = Arc::new(RoadNetwork::city(args.city));
-    let mut world = Scenario::Driving.build(&net, args.seed, None, args.traffic);
+    let progress = mission::progress::Progress::load();
+    let setup = Setup { scenario: Scenario::Driving, car: args.car, traffic: args.traffic, ..Default::default() };
+    let mut world = setup.build(&net, args.seed);
     world.unlock_all();
+    world.use_makes(progress.makes_seed);
     let sim = SimHandle::spawn(world, args.vcan);
 
     App::new()
@@ -105,7 +124,7 @@ fn main() -> AppExit {
             controls::ControlsPlugin,
             ui::UiPlugin,
             devtools::DevToolsPlugin,
-            game::GamePlugin { seed: args.seed, traffic: args.traffic },
+            game::GamePlugin { seed: args.seed, traffic: args.traffic, car: args.car, progress },
         ))
         .run()
 }

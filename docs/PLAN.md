@@ -247,6 +247,82 @@ hacars/
   - **UI**: click a car to select and follow it; its card offers "Tap its bus"; a row of taps above the tools switches the console (each tap keeps its own capture, so switching back loses nothing); a tap manager renames, annotates, follows and removes taps; the overview fits the viewport and pans and zooms. The bridge carries the viewed tap.
   - 61 cars with 6 taps run at ~60 fps in a debug build on the Vega 11 target. A ten-minute traffic run: mean speed 20 km/h, stopped 35% of the time, no collisions (checked pairwise), no law-abiding car enters on red. 128 tests pass across the workspace (50 in the game), clippy clean.
   - Not checked this time: the live vcan0 bridge (the interface wasn't up). Still deferred: Codex examples drawn from the player's own captures.
+- **2026-12-11: M5 started: several buses per car, joined by a gateway.**
+  - `can_core`: every `BusEvent` carries a `BusId`, like the interface name in a candump log. `vehicle_sim`: a `VehicleLayout` lists its buses (bitrate and the ECUs on each) and one-way gateway routes. ECUs hear only their own bus. The gateway copies routed IDs after 250 µs without checking them, and the copies carry its own origin. The buses run together in slices of that delay, so forwarded frames arbitrate at the right moment.
+  - New reference car, the **Kestrel Merlin**: the Sparrow's messages over three buses (Powertrain 500k, Body 125k, Infotainment 250k). The **Sparrow** stays on one bus and its traffic is byte-identical to before, so Acts 0–2 are unchanged. In the city, hatchbacks and wagons are Sparrows; sedans and vans are Merlins.
+  - Game: a tap covers all of a car's buses. A "Bus" row under the taps picks the one the tools show; each bus has its own capture and its own transmitter. One Codex entry added ("Buses & gateways").
+  - Bridge: `--vcan vcan0` still carries the bus in the console; `--vcan vcan0,vcan1,vcan2` maps one interface to each bus. `hacars-cli --car merlin` does the same.
+  - Checked live on vcan: a `cangen` flood of 25F lights the indicator from the Body bus and does nothing from Infotainment. This also covers the vcan0 check skipped in M4.
+- **2026-12-11: M5: ISO-TP and UDS.**
+  - `can_core::isotp`: one end of an ISO-TP conversation as a state machine with no I/O or clock (segmentation, flow control, block size, minimum gap, timeouts). Classic CAN only; FD waits for M6. `can_core::uds`: service, data and refusal codes, and `describe`, which puts a request or response in words.
+  - `vehicle_sim::diag`: the engine, ABS, body and cluster ECUs answer on 7E0–7E3 (responses 7E8–7EB) and on 7DF. Services: 10, 22, 27, 2E, 3E. Reading is open. Writing needs an extended session (5 s timeout) and a seed/key unlock (16-bit, rotate and XOR, different per ECU; three wrong keys mean a 10 s lockout). The one writable value so far is the body module's auto-lock speed (0300), which visibly changes when the doors lock. Every car has its own made-up VIN.
+  - ECUs stay silent until asked, so ordinary traffic is still byte-identical.
+  - The Merlin's gateway passes diagnostics between all buses, so the engine can be questioned from Infotainment. That is the way in for Act 3.
+  - Game: a **UDS** tab (ECU picker, sessions, seed and key, read and write by data ID, raw requests, keep-alive, the conversation explained). It's open in free play; no mission unlocks it yet. Three Codex entries.
+  - Checked live: the kernel's own ISO-TP (`isotpsend`/`isotprecv`) reads the VIN from the simulated car.
+- **2026-12-11: M5: intrusion detection.**
+  - `vehicle_sim::ids`, in the Merlin's gateway (the Sparrow has none). It counts frames per ID and bus over a sliding second and never looks at the contents. Limits: 20 % over the normal rate plus 2 frames/s; just 2/s for a forwarded ID coming from anyone but the gateway, and for all unknown IDs together (so a sweep is caught); 30/s per diagnostic ID. The same trouble is reported again only after 5 s of calm.
+  - It only watches. Nothing is blocked; a mission can fail on an alert, or a later make could cut off the offending bus.
+  - Quiet ways through, for "Quiet please": a single valid 0C4 saying "Park" unlocks the doors of a car that has stopped (on the move, the next speed message locks them again), and UDS at a normal pace is never flagged.
+  - The HUD shows its state, `hacars-cli` reports alerts, and there's a Codex entry.
+- **2026-12-11: M5: Act 3, "Through the Gateway".** Four missions in a blue Merlin:
+  - *Segmented*: the tap reaches only Infotainment. Which IDs does the gateway let through?
+  - *Ask nicely*: find the ECUs, read the VIN and a software version over UDS. Unlocks the UDS tool.
+  - *Shared secret*: a workshop unlocks the body module remotely, through the radio. Overhear a seed and key, work out the constant, change the auto-lock speed.
+  - *Quiet please*: unlock the doors at a light with a single well-timed frame. One intrusion alert fails the mission.
+  - Mission files can now choose the car, limit the tap to one bus (also for real tools on the bridge), connect the workshop, and demand quiet. New checks: a set of IDs, text, the car's VIN. The UDS tab has an XOR calculator.
+  - The workshop has to sit on the radio's bus: the gateway passes a request only to the bus of the ECU it's for, so from anywhere else the player would hear seeds but no keys.
+  - Headless tests play all four missions the way their hints say, and check that flooding fails the last one.
+- **2026-12-11: M5: procedural makes** (`vehicle_sim::procgen`).
+  - A make is generated from a seed: IDs, signal positions, byte order, scales, periods, checksums, distractors, gateway routes, bus count, diagnostics and keys. ECUs act on what a signal *means*, so every make drives alike.
+  - Each has a small car (one bus) and a large one (two or three buses, some with intrusion detection) that speak the same language.
+  - Tests take generated makes for a drive, crack every checksum and counter with the player's own solver, out-pace the stalk, and read the VIN from every bus.
+  - In the city, 40 % of the traffic is Kestrel and the rest is split over three generated makes. The seed is chosen once per player and saved. Mission cars are always Kestrels. Saved signals and DBC exports are per make.
+  - Fixed in the Crack tab: an XOR checksum fits at every byte, and on a moving car the right one could fall off the end of the list. The usual places (last byte, then first) now come first, with an explanation.
+  - Checked live on vcan with `cangen` and the kernel's ISO-TP tools: a generated two-bus car answers with its VIN on both buses and blinks when its stalk message is flooded, and Act 3's one-bus tap holds for real tools too.
+  - Not varied yet: 29-bit IDs, CAN FD, signals split over messages, counters that don't step by one.
+- **2026-12-11: M5: Act 4, "The Fleet".** Four missions about more than one car:
+  - *Who's who*: five taps on five Merlin sedans, and only one is the blue one the camera and radar gun follow. The game hides everything that would tell (pins, names, dashboards), and the player matches speeds.
+  - *Odometer hunt*: eight listed Kestrels, six taps, one car over 150,000 km and one just under. The answer is the car itself, selected and tapped, instead of a typed location, which would change while typing.
+  - *The getaway*: four black sedans, one of them speeding. It stays on the streets for four minutes and then makes for the expressway; reaching it fails the mission. The hazards only count on the right car.
+  - *Mixed fleet*: the player sits in a small car of one of their own generated makes, next to a tapped Kestrel: define its speed signal, then forge it.
+  - A mission can name a `fleet` scene, which sets up the traffic and the target car. New checks: report a tap, report a car. Grading follows the target car.
+  - The getaway car first drove too much like everyone else. Measured over 40 cities, it now passes 60 km/h in town in all of them and the innocent cars never do.
+  - Also changed: flipping the driver's own hazard or indicator switch no longer counts as causing it (that also solved two Act 2 missions), and tap names start from "Tap 1" in every mission.
+  - Headless tests cover all four, with several cities, and "Mixed fleet" with 24 makes.
+  - Next: story writing, which finishes M5.
+- **2026-12-12: M5: the story bible.** `docs/STORY.md` sets out the campaign. The antagonist is the player's predecessor at the lab, whose report of the remote-service flaw was closed without a fix.
+  - Existing objectives, hints and answers stay as they are.
+  - Missions can have story lines: an `intro` above the briefing and an `outro` below the debrief, both optional. Tests hold them to the bible's length limits.
+  - Acts 0 to 4 have their story text, and a few briefings were reworded to fit. Nothing needed to solve a mission is in the story lines.
+  - In "Shared secret", some of the workshop's visits are now somebody else's. Only the filler bytes of the frames differ (`5A` instead of `00`).
+  - A Codex entry on responsible disclosure unlocks when Act 4 is done (`codex_after`), and the debrief links to it.
+  - That finishes M5. Next: M6, Act 5.
+- **2026-12-12: M6 started: a CAN FD car with end-to-end protection.** Planned steps: this car; authenticated messages; deeper diagnostics (and ISO-TP over FD); the Act 5 missions and their story.
+  - New reference car, the **Kestrel Lanner** (`vehicle_sim::lanner`): two CAN FD buses (500k, data at 2M) and a classic one for the radio. The engine's message is 64 bytes, and the ABS module sends four wheel speeds next to the vehicle speed. The stalk is protected now too.
+  - It counts as its own make, "Kestrel Next": none of its IDs mean what they do on the older cars, and saved signals are kept per make.
+  - End-to-end protection, after the idea of AUTOSAR E2E: CRC-16, an 8-bit counter, and a 16-bit data ID per message that is never sent. It stops accidents, not forgers: a flood with the right CRC still fools the cluster. That is the lead-in to authenticated messages.
+  - Crack finds it. A CRC can be run backwards, so one frame gives the only data ID that could fit and the other frames confirm it. CRC-8 uses the same method now instead of trying all 256.
+  - CAN FD frames sent on a classic bus are lost, and Transmit says so. On a real bus the classic controllers destroy them. A layout that routes an FD message to a classic bus is refused.
+  - Tools: long frames wrap in the ID view and scroll sideways in the raw log, Transmit can copy the latest frame of the selected ID, and the DBC export gives long messages a CAN FD length.
+  - `--car lanner` in the game (free play) and in `hacars-cli`. None are in the city's traffic, so existing cities don't change.
+  - Not checked: FD over a live vcan (the interface wasn't up), and the exported DBC in cantools.
+- **2026-12-12: M6: authenticated messages.** After the idea of AUTOSAR SecOC. Next: deeper diagnostics.
+  - `can_core::auth`: AES-128-CMAC, written here because `can_core` has no dependencies, and checked against the FIPS 197 and RFC 4493 vectors. The MAC covers the CAN ID, the data after the CRC, and a 32-bit freshness value. Four bytes of it are sent at the end of the frame.
+  - The freshness value's lowest 8 bits are the existing counter. Both sides keep track of the rest, so a replay fails even when its counter comes round again (that still works against the CRC-only messages).
+  - On the Lanner, `ABS_Motion` and `SCM_Switches` are authenticated. `PCM_State` isn't, so the rev counter can still be forged with the CRC alone, and the two kinds of protection can be compared in one car.
+  - The key is per car (from its seed) and shared by all its ECUs. **The weakness:** the cluster's diagnostics give it out on data ID 0410, with no session or unlocking. An ECU that only displays things can hold the secret that protects the brakes.
+  - After a forger with the key stops, the receivers are ahead of the real sender and refuse it until it catches up. Transmit remembers how far it got, so a second attempt continues from there.
+  - Tools: Crack points out a tail that looks like a MAC and checks a key against the capture, which also finds the freshness value. Transmit has Auto MAC. UDS can scan 256 data IDs, which the car's intrusion detection notices.
+  - Left for the missions: hints towards the cluster, a Codex entry, and what the player can do about the leak (the fix belongs to the last missions).
+- **2026-12-12: M6: deeper diagnostics over CAN FD.** ISO-TP now runs over CAN FD, and the gateway bridges diagnostics between FD and classic buses. Next: the Act 5 missions and their story.
+  - `can_core::isotp`: a link can be set to CAN FD (`IsoTpConfig::fd`). A single frame then carries up to 62 bytes with an escape length byte, and first and consecutive frames fill a 64-byte frame, so the Lanner's 16-byte network key comes back in one frame instead of three. Receiving is framing-agnostic: a link reassembles whatever the other end sends, classic or FD. Round-trip tests cover every length and both framings.
+  - `vehicle_sim::diag_router`: the gateway's diagnostic relay. The Lanner's diagnostic ECUs sit on CAN FD buses, but the player can tap the classic radio bus, and an FD frame is illegal on a classic bus. For each such crossing the gateway keeps a pair of ISO-TP links — one speaking to the tester in its framing, one to the ECU in the other's — and relays the reassembled UDS messages between them. Flow control stays on the bus it belongs to, so neither side's acknowledgements cross. The key and VIN are still reachable from any bus, re-segmented on the way.
+  - The diagnostic ECUs answer in their bus's framing (FD on the Lanner's Drive and Body buses), and the player's per-bus tester sends CAN FD when its bus is one. Older cars are unchanged: their traffic is still byte-identical.
+  - New UDS service: **ReadMemoryByAddress** (`0x23`). Reading memory is as open as reading a data identifier, which is how a secret in memory leaks: the Lanner's cluster holds the network key in plain memory (`0x20000410`) as well as behind its data ID, so `23` reaches it too. `can_core::uds` describes the service and builds the request; the UDS tab has a "Read memory" control (address and length).
+  - Checked: the key read from the classic radio bus arrives as classic frames while the cluster answered in FD on its own bus; the whole "scan the cluster, read the key, forge the speed" loop still works with the FD tester. Not checked: FD diagnostics over a live vcan (the interface wasn't up).
+  - Still for the Act 5 missions: RoutineControl and flashing (the fix for the key leak), hints toward the cluster, and the Codex entries.
+- **2026-12-12: Steady brake lights.** The AI driver of a tapped car pressed and released the brake up to 100 times a second, because it aimed for an exact deceleration and one cut-off decided between braking and coasting. Its brake signal on the bus did the same. Drivers now have a `Foot` (`sim/autopilot.rs`) that stays on the brake, or off it, for at least half a second except in an emergency. Untapped cars use it for their lights. A test watches 40 cars for flicker. Six tapped cars over ten minutes kept the same mean speed, smallest gap and number of red lights run as before, with 0.4 s of harsh braking in all (there was none).
 
 ## 7. Risks & Mitigations
 
@@ -347,11 +423,8 @@ Comes after the Fleet act and introduces current automotive practice (all fictio
 
 ---
 
-## 13. Story (to be written after M3)
-Story development starts once the Listen and Speak acts work as plain training missions. Until then:
-- Missions stay **data-driven** (RON), so dialogue, briefings and characters can be added without code changes.
-- The mission format reserves fields for `briefing`, `debrief`, `speaker` and `story_flags`.
-- Seed ideas to explore later:
-  - **The Range**: you're a new hire at a vehicle security lab. Training on test cars turns into investigating a real (fictional) incident.
-  - **Fleet Recall**: someone is tampering with a city's ride-share fleet, and you have to work out how from bus captures.
-  - **Red team / blue team**: the late acts switch sides, and you design the defenses (IDS rules, authentication) that you broke earlier.
+## 13. Story
+The story bible is [`STORY.md`](STORY.md): cast, timeline, what's revealed when, and the rules for writing mission text. It combines the three early ideas (a new hire at a test range, a tampered ride-share fleet, and switching from attack to defence) into one campaign.
+
+- Missions stay **data-driven** (RON), so dialogue can be added without code changes: a mission's `intro` and `outro` are lists of lines with a `speaker` and a `text`.
+- `story_flags` (choices that matter later) wait for M7.

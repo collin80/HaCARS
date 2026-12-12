@@ -1,0 +1,67 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+HaCARs is an educational 3D game (Rust, Bevy 0.20, egui) about reverse engineering car CAN bus traffic. `README.md` describes the game and its tools. `docs/PLAN.md` holds the design, the milestones, and a dated log of what was built and why.
+
+## Commands
+
+```sh
+cargo run -p hacars                            # the game (-- --no-bridge to skip SocketCAN, -- --city 7 --traffic 60)
+cargo run -p hacars_cli -- -f log -d 60        # headless: one car's traffic in candump format
+
+cargo test --workspace
+cargo test -p hacars act4                      # tests whose path contains "act4"
+cargo test -p vehicle_sim --test gateway       # one integration test file
+cargo test -p can_bridge -- --ignored          # live vcan tests (needs scripts/setup-vcan.sh, which uses sudo)
+cargo test -p hacars traffic_report -- --ignored --nocapture   # traffic statistics, for tuning
+
+cargo clippy --workspace --all-targets         # kept at zero warnings
+cargo fmt --all
+```
+
+### Checking the UI
+
+The game can take scripted screenshots and exit. Each shot is `seconds,camera,tab,path`; `crates/hacars/src/devtools.rs` documents the other `HACARS_*` variables. Build first, so linking doesn't eat a timeout, and always set `HACARS_DATA_DIR`: the default is the player's real save in `~/.local/share/hacars/`.
+
+```sh
+cargo build -p hacars
+HACARS_DATA_DIR=/tmp/hacars HACARS_MISSION=a4-getaway HACARS_SHOTS="10,chase,ids,/tmp/a.png" target/debug/hacars
+```
+
+## Architecture
+
+Dependencies go one way: `can_core` (frames, signals, buses, DBC, ISO-TP/UDS) → `vehicle_sim` (a car and its ECUs) → `hacars` (the game) and `hacars_cli`. `can_bridge` connects `can_core` buses to SocketCAN for both programs.
+
+- `can_core` and `vehicle_sim` must never depend on Bevy. `hacars/src/sim/` and `hacars/src/mission/` don't use it either, so they can be tested headlessly.
+- Only the `hacars` crate needs a recent Rust. The others declare Rust 1.85, so no let-chains there.
+
+### The bus is the truth
+
+ECUs act on the latest *valid frame they received*, not on the car's physical state. The cluster shows the speed it hears from the ABS module, so a spoofed frame really changes it. Don't shortcut this by having an ECU read `VehicleState` for something it should learn from the bus. On cars with several buses, an ECU hears only its own bus plus what the gateway routes there.
+
+A make's CAN layout is data (`VehicleLayout`), and code finds signals by `Semantic`, never by ID. The makes are the hand-written Kestrels in `reference.rs` (Sparrow with one bus, Merlin with three and intrusion detection), the CAN FD Kestrel Lanner in `lanner.rs` (a make of its own, "Kestrel Next", because no ID means the same) and any number generated from a seed in `procgen.rs`. The same seed must keep giving the same make, because players' saved signals depend on it.
+
+### World, thread and UI
+
+- `sim/world.rs` holds all the traffic. Untapped cars are cheap kinematic models; a **tapped** car gets a full `Vehicle` in 1 ms steps.
+- `sim/runner.rs` runs the world on its own thread. Once per frame `sync.rs` locks it briefly and copies out `Latest` (a snapshot) and the bus `Capture`s (`FrameSet::Pull`). Rendering, camera and input read those (`FrameSet::Apply`). The UI changes the world by collecting commands while drawing and applying them afterwards in `ui/mod.rs`.
+- Everything random is seeded. When adding a random choice, use separate dice or draw after the existing ones, or every existing city and mission changes.
+- The scene has no asset files: cars and buildings are built from primitives in code.
+
+### Missions
+
+Mission and Codex text is RON in `crates/hacars/missions/`, compiled into the binary; a new act file must be added to `ACT_FILES` in `mission/data.rs`.
+
+- `Mission::setup` gives a `Setup` (`sim/scenario.rs`), which builds the world. Missions about several cars name a `FleetScene`.
+- An objective's `Check` says how it's answered: graded from what the player types (`mission/grade.rs`), reported as a tap or car (`Game::report`), or watched live (`Goal`, in `Game::tick_goals`). The answers come from the mission car's layout.
+- Tests enforce exactly three hints per objective and that some mission unlocks every `Tool`.
+- `mission/act3_tests.rs` and `act4_tests.rs` play missions headlessly the way their hints say, over several seeds. Do the same for new missions: hints must hold for every seed and every generated make.
+- Wrong-answer feedback says what's wrong, never the answer. Check that the HUD, tap list and markers don't give it away either.
+
+## Conventions
+
+- All makes, IDs and algorithms are fictional.
+- `docs/PLAN.md` section 5 is the original design and differs from the code in places (crates used, file layout, `FixedUpdate`). Trust the code.
+- When a step of a milestone is finished, add a dated entry to the log in `docs/PLAN.md` section 6, and update `README.md` if players would notice.
+- egui's proportional font has no "→" glyph (the monospace one does), so avoid it in UI and mission text.

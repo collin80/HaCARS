@@ -13,6 +13,8 @@ pub enum ChecksumAlgorithm {
     Sum8,
     /// MSB-first (non-reflected) CRC-8 with the given parameters.
     Crc8 { poly: u8, init: u8, xor_out: u8 },
+    /// MSB-first CRC-16, sent low byte first. The usual guard of long CAN FD messages.
+    Crc16 { poly: u16, init: u16, xor_out: u16 },
 }
 
 impl ChecksumAlgorithm {
@@ -21,11 +23,22 @@ impl ChecksumAlgorithm {
     /// CRC-8/SMBUS. Check value for "123456789" is 0xF4.
     pub const CRC8_SMBUS: Self = Self::Crc8 { poly: 0x07, init: 0x00, xor_out: 0x00 };
 
-    pub fn compute<I: IntoIterator<Item = u8>>(&self, bytes: I) -> u8 {
+    /// CRC-16/CCITT-FALSE. Check value for "123456789" is 0x29B1.
+    pub const CRC16_CCITT_FALSE: Self = Self::Crc16 { poly: 0x1021, init: 0xFFFF, xor_out: 0x0000 };
+
+    /// How many bytes the checksum takes up in a frame.
+    pub fn width(&self) -> usize {
+        match self {
+            Self::Crc16 { .. } => 2,
+            _ => 1,
+        }
+    }
+
+    pub fn compute<I: IntoIterator<Item = u8>>(&self, bytes: I) -> u16 {
         let bytes = bytes.into_iter();
         match *self {
-            Self::Xor8 => bytes.fold(0, |acc, b| acc ^ b),
-            Self::Sum8 => bytes.fold(0, |acc, b| acc.wrapping_add(b)),
+            Self::Xor8 => bytes.fold(0, |acc, b| acc ^ u16::from(b)),
+            Self::Sum8 => u16::from(bytes.fold(0u8, |acc, b| acc.wrapping_add(b))),
             Self::Crc8 { poly, init, xor_out } => {
                 let mut crc = init;
                 for b in bytes {
@@ -34,37 +47,75 @@ impl ChecksumAlgorithm {
                         crc = if crc & 0x80 != 0 { (crc << 1) ^ poly } else { crc << 1 };
                     }
                 }
-                crc ^ xor_out
+                u16::from(crc ^ xor_out)
+            }
+            Self::Crc16 { poly, init, xor_out } => {
+                bytes.fold(init, |crc, b| crc16_shift(crc ^ (u16::from(b) << 8), poly)) ^ xor_out
             }
         }
     }
 }
 
+fn crc16_shift(mut crc: u16, poly: u16) -> u16 {
+    for _ in 0..8 {
+        crc = if crc & 0x8000 != 0 { (crc << 1) ^ poly } else { crc << 1 };
+    }
+    crc
+}
+
 /// Where a message keeps its checksum and what the checksum covers.
 ///
 /// The checksum covers every payload byte except its own. If `data_id` is set,
-/// that byte is fed in first. This is an "implicit" ID that isn't sent on the
-/// wire and that players have to discover.
+/// it's fed in too: one byte before the data for an 8-bit checksum, two bytes
+/// after it (low byte first) for a CRC-16. This is an "implicit" ID that isn't
+/// sent on the wire and that players have to discover.
+///
+/// With a CRC-16, a counter and a data ID, this is the idea behind the
+/// end-to-end (E2E) protection real cars use on CAN FD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ChecksumSpec {
     pub algorithm: ChecksumAlgorithm,
+    /// The checksum's first byte.
     pub byte_index: usize,
-    pub data_id: Option<u8>,
+    /// Only the low byte counts for an 8-bit checksum.
+    pub data_id: Option<u16>,
 }
 
 impl ChecksumSpec {
-    pub fn compute(&self, data: &[u8]) -> u8 {
-        let covered = data.iter().enumerate().filter(|&(i, _)| i != self.byte_index).map(|(_, &b)| b);
-        self.algorithm.compute(self.data_id.into_iter().chain(covered))
+    /// The bytes of the payload that the checksum itself takes up.
+    pub fn bytes(&self) -> std::ops::Range<usize> {
+        self.byte_index..self.byte_index + self.algorithm.width()
+    }
+
+    /// The payload without the checksum.
+    pub(crate) fn covered<'a>(&self, data: &'a [u8]) -> impl DoubleEndedIterator<Item = u8> + 'a {
+        let own = self.bytes();
+        data.iter().enumerate().filter(move |(i, _)| !own.contains(i)).map(|(_, &b)| b)
+    }
+
+    pub fn compute(&self, data: &[u8]) -> u16 {
+        let covered = self.covered(data);
+        let id = self.data_id.map(u16::to_le_bytes);
+        if self.algorithm.width() == 1 {
+            self.algorithm.compute(id.map(|[lo, _]| lo).into_iter().chain(covered))
+        } else {
+            self.algorithm.compute(covered.chain(id.into_iter().flatten()))
+        }
+    }
+
+    /// The checksum a frame carries, or `None` if it's too short to have one.
+    pub fn read(&self, data: &[u8]) -> Option<u16> {
+        let own = data.get(self.bytes())?;
+        Some(own.iter().rev().fold(0, |acc, &b| acc << 8 | u16::from(b)))
     }
 
     /// Writes the checksum into the payload. Returns `false` if the checksum
     /// byte is outside the payload.
     pub fn apply(&self, data: &mut [u8]) -> bool {
-        let sum = self.compute(data);
-        match data.get_mut(self.byte_index) {
-            Some(b) => {
-                *b = sum;
+        let sum = self.compute(data).to_le_bytes();
+        match data.get_mut(self.bytes()) {
+            Some(own) => {
+                own.copy_from_slice(&sum[..own.len()]);
                 true
             }
             None => false,
@@ -72,7 +123,7 @@ impl ChecksumSpec {
     }
 
     pub fn verify(&self, data: &[u8]) -> bool {
-        data.get(self.byte_index) == Some(&self.compute(data))
+        self.read(data) == Some(self.compute(data))
     }
 }
 
@@ -121,6 +172,21 @@ mod tests {
     fn crc_check_values() {
         assert_eq!(ChecksumAlgorithm::CRC8_SAE_J1850.compute(CHECK.iter().copied()), 0x4B);
         assert_eq!(ChecksumAlgorithm::CRC8_SMBUS.compute(CHECK.iter().copied()), 0xF4);
+    }
+
+    #[test]
+    fn crc16_is_low_byte_first_with_the_data_id_last() {
+        let algorithm = ChecksumAlgorithm::CRC16_CCITT_FALSE;
+        assert_eq!(algorithm.compute(CHECK.iter().copied()), 0x29B1);
+        let spec = ChecksumSpec { algorithm, byte_index: 0, data_id: Some(0x3938) }; // "89"
+        let mut data = *b"__1234567";
+        assert!(spec.apply(&mut data));
+        assert_eq!(data[..2], [0xB1, 0x29]);
+        assert!(spec.verify(&data));
+        data[5] ^= 1;
+        assert!(!spec.verify(&data));
+        let off_the_end = ChecksumSpec { byte_index: 8, ..spec };
+        assert!(!off_the_end.apply(&mut data) && !off_the_end.verify(&data));
     }
 
     #[test]

@@ -57,6 +57,9 @@ pub(super) fn id_view(ui: &mut Ui, now: SimTime, capture: &Capture, state: &mut 
     });
 }
 
+/// Long CAN FD frames wrap.
+const BYTES_PER_ROW: usize = 16;
+
 enum RowClick {
     Id,
     Byte(usize),
@@ -72,18 +75,34 @@ fn id_row(ui: &mut Ui, id: CanId, s: &IdStats, now: SimTime, selected: bool, pro
         click = Some(RowClick::Id);
     }
     let rate = s.rate_hz().map_or_else(|| "–".into(), |hz| format!("{hz:6.1} Hz"));
-    ui.monospace(rate).on_hover_text(s.period.map_or("".into(), |p| format!("every {:.1} ms", p * 1000.0)));
+    ui.monospace(rate).on_hover_text(s.period().map_or("".into(), |p| format!("every {:.1} ms", p * 1000.0)));
     ui.monospace(s.count.to_string());
-    ui.monospace(format!("[{}]", s.last.len()));
+    let len = ui.monospace(format!("[{}]{}", s.last.len(), if s.last.is_fd() { " FD" } else { "" }));
+    if s.last.is_fd() {
+        len.on_hover_text("CAN FD: up to 64 bytes, sent at a higher bit rate");
+    }
+    ui.vertical(|ui| {
+        for (row, bytes) in s.last.data().chunks(BYTES_PER_ROW).enumerate() {
+            if let Some(i) = byte_row(ui, row * BYTES_PER_ROW, bytes, s, now, probe) {
+                click = Some(RowClick::Byte(i));
+            }
+        }
+    });
+    click
+}
+
+/// Some of a frame's bytes, the first being byte `first`. Returns the one clicked.
+fn byte_row(ui: &mut Ui, first: usize, bytes: &[u8], s: &IdStats, now: SimTime, probe: bool) -> Option<usize> {
+    let mut click = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        for (i, b) in s.last.data().iter().enumerate() {
+        for (i, b) in (first..).zip(bytes) {
             let text = RichText::new(format!("{b:02X}")).monospace().color(byte_color(s.byte_age(i, now)));
             let hover = format!("byte {i} = {b} = 0b{b:08b}");
             if probe {
                 let r = ui.add(egui::Label::new(text).sense(egui::Sense::click()));
                 if r.on_hover_text(format!("{hover}\nClick to edit a signal on this byte")).clicked() {
-                    click = Some(RowClick::Byte(i));
+                    click = Some(i);
                 }
             } else {
                 ui.label(text).on_hover_text(hover);
@@ -125,7 +144,8 @@ pub(super) fn log_view(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
     };
 
     let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
-    let mut area = egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true);
+    // Sideways too: a 64-byte frame is wider than the panel.
+    let mut area = egui::ScrollArea::both().auto_shrink(false).stick_to_bottom(true);
     if std::mem::take(&mut state.scroll_to_end) {
         // The exact content height: egui's row maths overflows on f32::MAX.
         let end = rows.len() as f32 * (row_height + ui.spacing().item_spacing.y);
@@ -146,7 +166,7 @@ pub(super) fn log_view(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
                 e.frame.len(),
                 data.join(" ")
             );
-            ui.label(RichText::new(line).monospace().color(color));
+            ui.add(egui::Label::new(RichText::new(line).monospace().color(color)).extend());
         }
     });
 }

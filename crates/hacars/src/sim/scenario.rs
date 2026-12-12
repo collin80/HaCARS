@@ -1,12 +1,14 @@
-//! The situations a mission can put its car in. Either way the car is the
-//! red hatchback, tapped from the start, in a city full of traffic.
+//! The situations a mission can put its car in. Either way the car is tapped
+//! from the start, in a city full of traffic.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use can_core::BusId;
 use serde::{Deserialize, Serialize};
 
 use super::roads::RoadNetwork;
-use super::world::{CarLook, NewCar, Personality, TapDriver, World};
+use super::world::{Body, CarLook, KESTREL_NEXT, NewCar, Personality, TapDriver, World};
 
 /// Kinematic cars around the mission car.
 pub const TRAFFIC: usize = 40;
@@ -21,6 +23,149 @@ pub enum Scenario {
     Driving,
 }
 
+/// Which car a mission uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MissionCar {
+    /// The red hatchback: one bus.
+    #[default]
+    Sparrow,
+    /// The blue sedan: three buses and a gateway.
+    Merlin,
+    /// The silver sedan: CAN FD.
+    Lanner,
+}
+
+impl MissionCar {
+    fn look(self) -> CarLook {
+        match self {
+            Self::Sparrow => CarLook::red_hatchback(),
+            Self::Merlin => CarLook::blue_sedan(),
+            Self::Lanner => CarLook::silver_sedan(),
+        }
+    }
+
+    /// By the name used on the command line.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "sparrow" => Some(Self::Sparrow),
+            "merlin" => Some(Self::Merlin),
+            "lanner" => Some(Self::Lanner),
+            _ => None,
+        }
+    }
+}
+
+/// A mission about more than one car.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FleetScene {
+    /// Five taps, and nobody knows which car each is on. Find the blue sedan's.
+    WhosWho,
+    /// Eight fleet cars to tap. One has over 150,000 km.
+    Odometers,
+    /// Find the black sedan that drives like a getaway car, and stop it in time.
+    Getaway,
+    /// The player sits in a small car of another make. A Kestrel drives about for comparison.
+    MixedFleet,
+}
+
+impl FleetScene {
+    /// Whether the player chooses which cars to tap.
+    pub fn free_taps(self) -> bool {
+        matches!(self, Self::Odometers | Self::Getaway)
+    }
+}
+
+/// How long the getaway car stays in town.
+pub const GETAWAY_SECS: u64 = 240;
+/// Fleet missions need a city with people in it, whatever the command line says.
+const FLEET_TRAFFIC: usize = 30;
+const GETAWAY_TRAFFIC: usize = 16;
+
+/// Everything that decides the world a mission starts in.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Setup {
+    pub scenario: Scenario,
+    pub car: MissionCar,
+    pub odometer_km: Option<f64>,
+    /// Limit the tap to this bus.
+    pub only_bus: Option<u8>,
+    /// Connect a workshop's diagnostic tester.
+    pub workshop: bool,
+    /// Other cars around.
+    pub traffic: usize,
+    /// Decides the makes besides Kestrel.
+    pub makes_seed: u64,
+    /// A mission about several cars, which replaces the single mission car.
+    pub fleet: Option<FleetScene>,
+}
+
+impl Setup {
+    /// A fresh world with the mission car, tapped and in view.
+    pub fn build(self, net: &Arc<RoadNetwork>, seed: u64) -> World {
+        let mut world = World::new(Arc::clone(net), seed, 0);
+        world.use_makes(self.makes_seed);
+        if let Some(scene) = self.fleet {
+            self.stage(scene, &mut world);
+            return world;
+        }
+        let (spot, driver) = match self.scenario {
+            Scenario::Parked => (net.parking, TapDriver::Player),
+            Scenario::Driving => (net.drive_start, TapDriver::Ai),
+        };
+        world.add(NewCar {
+            spot,
+            look: self.car.look(),
+            personality: Personality::steady(),
+            odometer_km: self.odometer_km.unwrap_or(DEFAULT_ODOMETER_KM),
+            tapped: Some(driver),
+            parked: self.scenario == Scenario::Parked,
+            make: (self.car == MissionCar::Lanner).then_some(KESTREL_NEXT),
+        });
+        if let Some(bus) = self.only_bus {
+            world.restrict_tap(BusId(bus));
+        }
+        if self.workshop {
+            world.connect_workshop();
+        }
+        world.spawn_traffic(self.traffic);
+        world
+    }
+
+    fn stage(self, scene: FleetScene, world: &mut World) {
+        let traffic = match scene {
+            // Room to speed.
+            FleetScene::Getaway => GETAWAY_TRAFFIC,
+            _ => self.traffic.max(FLEET_TRAFFIC),
+        };
+        if scene != FleetScene::MixedFleet {
+            world.spawn_traffic(traffic);
+        }
+        match scene {
+            FleetScene::WhosWho => world.stage_whos_who(),
+            FleetScene::Odometers => world.stage_odometers(),
+            FleetScene::Getaway => world.stage_getaway(Duration::from_secs(GETAWAY_SECS)),
+            FleetScene::MixedFleet => {
+                let (parking, start) = (world.net.parking, world.net.drive_start);
+                let car = |spot, look, driver, parked, make| NewCar {
+                    spot,
+                    look,
+                    personality: Personality::steady(),
+                    odometer_km: self.odometer_km.unwrap_or(DEFAULT_ODOMETER_KM),
+                    tapped: Some(driver),
+                    parked,
+                    make: Some(make),
+                };
+                world.add(car(start, CarLook::red_hatchback(), TapDriver::Ai, false, 0));
+                let teal = CarLook { body: Body::Wagon, color: [0.10, 0.50, 0.52], color_name: "teal" };
+                let theirs = world.add(car(parking, teal, TapDriver::Player, true, 1));
+                world.set_active(theirs);
+                world.target_active();
+                world.spawn_traffic(traffic);
+            }
+        }
+    }
+}
+
 impl Scenario {
     pub fn label(self) -> &'static str {
         match self {
@@ -29,24 +174,10 @@ impl Scenario {
         }
     }
 
-    /// A fresh world for this scenario: the mission car, tapped and in view,
-    /// with `traffic` other cars around it.
+    /// A fresh world for this scenario with the red hatchback.
+    #[cfg(test)]
     pub fn build(self, net: &Arc<RoadNetwork>, seed: u64, odometer_km: Option<f64>, traffic: usize) -> World {
-        let mut world = World::new(Arc::clone(net), seed, 0);
-        let (spot, driver) = match self {
-            Self::Parked => (net.parking, TapDriver::Player),
-            Self::Driving => (net.drive_start, TapDriver::Ai),
-        };
-        world.add(NewCar {
-            spot,
-            look: CarLook::red_hatchback(),
-            personality: Personality::steady(),
-            odometer_km: odometer_km.unwrap_or(DEFAULT_ODOMETER_KM),
-            tapped: Some(driver),
-            parked: self == Self::Parked,
-        });
-        world.spawn_traffic(traffic);
-        world
+        Setup { scenario: self, odometer_km, traffic, ..Default::default() }.build(net, seed)
     }
 }
 
@@ -142,6 +273,15 @@ mod tests {
         run(&mut world, 0.1, &mut Diff::default());
         let snap = world.active_snapshot();
         assert!(snap.player_driving && snap.road_wheel_angle < 0.0, "wheels turn right");
+    }
+
+    #[test]
+    fn the_lanner_can_be_the_mission_car() {
+        let setup = Setup { car: MissionCar::Lanner, makes_seed: 9, ..Default::default() };
+        let world = setup.build(&Arc::new(RoadNetwork::city(1)), 3);
+        let snap = world.active_snapshot();
+        assert_eq!(snap.model, "Kestrel Next Lanner");
+        assert_eq!(snap.buses.iter().filter(|b| b.fd_bitrate.is_some()).count(), 2);
     }
 
     #[test]

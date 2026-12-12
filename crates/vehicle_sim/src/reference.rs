@@ -1,15 +1,23 @@
-//! The reference make: the **Kestrel Motors Sparrow** (fictional).
+//! The hand-made reference cars of one (fictional) make, **Kestrel Motors**.
 //!
-//! A hand-designed layout for the first missions. It covers the encodings
+//! - The **Sparrow** has everything on one bus. It's the car of Acts 0 to 2.
+//! - The **Merlin** sends the same messages, but spreads its ECUs over three
+//!   buses joined by a gateway.
+//!
+//! The messages are hand-designed for the first missions. It covers the encodings
 //! Act 1 teaches (big and little endian, scale/offset, signed values,
 //! unaligned bitfields, slow counters), plus counters and checksums for Act 2,
-//! and a few distractor messages. Later makes will be generated procedurally.
+//! and a few distractor messages. Other makes are generated, see [`crate::procgen`]. The maker's
+//! newer CAN FD car is in [`crate::lanner`].
 
 use std::time::Duration;
 
-use can_core::{CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
+use can_core::uds::{REQUEST_BASE, RESPONSE_BASE, did};
+use can_core::{BusId, CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
 
-use crate::layout::{EcuKind, MessageSpec, Semantic, SignalRole, VehicleLayout};
+use crate::diag::{DiagSpec, DidSource, KeyAlgorithm, Setting};
+use crate::ids::IdsSpec;
+use crate::layout::{BusSpec, EcuKind, MessageSpec, Route, Semantic, SignalRole, VehicleLayout, open_to_diagnostics};
 
 fn id(raw: u16) -> CanId {
     CanId::standard(raw).expect("valid standard ID")
@@ -23,13 +31,121 @@ const fn us(n: u64) -> Duration {
     Duration::from_micros(n)
 }
 
+/// One 500 kbit/s bus with every ECU on it.
 pub fn kestrel_sparrow() -> VehicleLayout {
+    VehicleLayout {
+        make: "Kestrel Motors".into(),
+        model: "Sparrow".into(),
+        buses: vec![BusSpec::new("CAN", 500_000, &EcuKind::ALL)],
+        messages: kestrel_messages(),
+        routes: Vec::new(),
+        diag: kestrel_diag(),
+        ids: None,
+    }
+}
+
+/// The Merlin's buses.
+pub const POWERTRAIN: BusId = BusId(0);
+pub const BODY: BusId = BusId(1);
+pub const INFOTAINMENT: BusId = BusId(2);
+
+/// Three buses behind a gateway with intrusion detection. The same platform as the Sparrow, so the
+/// messages are the same; what differs is where each one can be seen, and
+/// where a spoofed one has any effect.
+pub fn kestrel_merlin() -> VehicleLayout {
+    let route = |raw, from, to| Route { id: id(raw), from, to };
+    let mut layout = VehicleLayout {
+        make: "Kestrel Motors".into(),
+        model: "Merlin".into(),
+        buses: vec![
+            BusSpec::new("Powertrain", 500_000, &[EcuKind::Engine, EcuKind::Abs]),
+            BusSpec::new("Body", 125_000, &[EcuKind::SteeringColumn, EcuKind::Body, EcuKind::Cluster]),
+            BusSpec::new("Infotainment", 250_000, &[EcuKind::Infotainment]),
+        ],
+        messages: kestrel_messages(),
+        routes: vec![
+            // The cluster and the door locks need speed, revs and gear.
+            route(0x0C4, POWERTRAIN, BODY),
+            route(0x1A4, POWERTRAIN, BODY),
+            // Stability control wants the steering angle.
+            route(0x25F, BODY, POWERTRAIN),
+            // The radio turns up with speed, dims with the lights, shows the trip.
+            route(0x1A4, POWERTRAIN, INFOTAINMENT),
+            route(0x3D1, BODY, INFOTAINMENT),
+            route(0x4F0, BODY, INFOTAINMENT),
+            // The cluster shows that the radio is alive. Nothing else gets out.
+            route(0x6B0, INFOTAINMENT, BODY),
+        ],
+        diag: kestrel_diag(),
+        ids: Some(IdsSpec::default()),
+    };
+    open_to_diagnostics(&mut layout);
+    layout
+}
+
+/// Four ECUs answer diagnostics. The maker's own data starts at 0100.
+pub(crate) fn kestrel_diag() -> Vec<DiagSpec> {
+    use DidSource::{Live, Text, Vin};
+    let live = |semantic, bytes, scale, offset| Live { semantic, bytes, scale, offset };
+    let spec = |n: u16, ecu, part: &str, software: &str, own: &[(u16, DidSource)], rotate, xor| DiagSpec {
+        ecu,
+        request: id(REQUEST_BASE + n),
+        response: id(RESPONSE_BASE + n),
+        dids: [&[(did::PART_NUMBER, Text(part.into())), (did::SOFTWARE_VERSION, Text(software.into()))], own].concat(),
+        memory: Vec::new(),
+        key: KeyAlgorithm { rotate, xor },
+    };
+    vec![
+        spec(
+            0,
+            EcuKind::Engine,
+            "KM-06-9117-C",
+            "ENG 4.12",
+            &[
+                (did::VIN, Vin),
+                (0x0100, live(Semantic::EngineRpm, 2, 0.25, 0.0)),
+                (0x0101, live(Semantic::CoolantTemp, 1, 1.0, -40.0)),
+            ],
+            0,
+            0x5AC3,
+        ),
+        spec(
+            1,
+            EcuKind::Abs,
+            "KM-14-2203-A",
+            "ABS 2.07",
+            &[(0x0200, live(Semantic::VehicleSpeed, 2, 0.01, 0.0))],
+            3,
+            0x1D0F,
+        ),
+        spec(
+            2,
+            EcuKind::Body,
+            "KM-21-5540-F",
+            "BCM 3.30",
+            &[(0x0300, DidSource::Setting(Setting::AutoLockKph)), (0x0301, live(Semantic::DoorsLocked, 1, 1.0, 0.0))],
+            0,
+            0x4B4D,
+        ),
+        spec(
+            3,
+            EcuKind::Cluster,
+            "KM-30-1008-B",
+            "IC 1.19",
+            &[(did::VIN, Vin), (0x0400, live(Semantic::Odometer, 3, 0.1, 0.0))],
+            5,
+            0x7E21,
+        ),
+    ]
+}
+
+fn kestrel_messages() -> Vec<MessageSpec> {
     use Semantic::*;
     use SignalRole::{Checksum, Constant, Counter, Value};
     let le = SignalDef::little_endian;
     let be = SignalDef::big_endian;
 
-    let messages = vec![
+    vec![
         // Engine: fast, with a counter and an XOR checksum.
         MessageSpec::new(id(0x0C4), "ENG_Powertrain", 8, EcuKind::Engine, ms(10))
             .jitter(us(200))
@@ -101,18 +217,44 @@ pub fn kestrel_sparrow() -> VehicleLayout {
             .signal(le("INF_Counter", 0, 8), Counter)
             .signal(le("INF_Status", 8, 8), Constant(0x5A))
             .signal(be("INF_Build", 23, 16), Constant(0x2E11)),
-    ];
-
-    VehicleLayout { make: "Kestrel Motors".into(), model: "Sparrow".into(), messages }
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::LayoutError;
 
     #[test]
-    fn layout_is_valid() {
+    fn layouts_are_valid() {
         kestrel_sparrow().validate().unwrap();
+        kestrel_merlin().validate().unwrap();
+    }
+
+    #[test]
+    fn bad_wiring_and_routes_are_caught() {
+        let mut l = kestrel_merlin();
+        l.buses[1].ecus.push(EcuKind::Engine);
+        assert_eq!(l.validate(), Err(LayoutError::BadWiring { ecu: EcuKind::Engine }));
+        let mut l = kestrel_merlin();
+        l.buses[0].ecus.clear();
+        assert_eq!(l.validate(), Err(LayoutError::BadWiring { ecu: EcuKind::Engine }));
+        for (from, to) in [(BODY, BODY), (BODY, BusId(3)), (POWERTRAIN, BODY)] {
+            let mut l = kestrel_merlin();
+            let bad = Route { id: id(0x1A4), from, to };
+            l.routes.push(bad);
+            assert_eq!(l.validate(), Err(LayoutError::BadRoute(bad)));
+        }
+    }
+
+    #[test]
+    fn diagnostic_ids_must_be_free_and_the_ecu_wired() {
+        let mut l = kestrel_sparrow();
+        l.diag[1].request = l.diag[0].response;
+        assert_eq!(l.validate(), Err(LayoutError::BadDiag { ecu: EcuKind::Abs }));
+        let mut l = kestrel_sparrow();
+        l.diag[0].response = id(0x1A4);
+        assert_eq!(l.validate(), Err(LayoutError::BadDiag { ecu: EcuKind::Engine }));
     }
 
     #[test]

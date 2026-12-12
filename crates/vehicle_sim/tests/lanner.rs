@@ -1,0 +1,415 @@
+//! The CAN FD car: long frames, end-to-end protection, and a classic bus next to it.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use can_core::auth::noisy_tail;
+use can_core::isotp::{IsoTpConfig, IsoTpLink};
+use can_core::{BusEvent, BusId, CanFrame, CanId, MacKey, find_checksums, find_counters};
+use vehicle_sim::lanner::{BODY, DRIVE, MEDIA, NETWORK_KEY_ADDRESS, NETWORK_KEY_DID, kestrel_lanner};
+use vehicle_sim::reference::kestrel_sparrow;
+use vehicle_sim::{DemoDriver, DriverInput, LayoutError, RejectReason, Semantic, TurnStalk, Vehicle, VehicleConfig};
+
+const MS: Duration = Duration::from_millis(1);
+
+fn lanner(seed: u64) -> Vehicle {
+    Vehicle::new(kestrel_lanner(), VehicleConfig { seed, ..Default::default() }).unwrap()
+}
+
+fn drive(v: &mut Vehicle, secs: u64) -> Vec<BusEvent> {
+    let mut events = Vec::new();
+    for _ in 0..secs * 1000 {
+        v.advance(MS, &DemoDriver.input_at(v.now()), &mut events);
+    }
+    events
+}
+
+/// A frame carrying `values` in the message of the first one, with the right
+/// counter and CRC, and the right MAC too if there's a key.
+fn forge(values: &[(Semantic, f64)], counter: u64, key: Option<&MacKey>) -> CanFrame {
+    let layout = kestrel_lanner();
+    let spec = layout.find(values[0].0).unwrap().0;
+    let mut f = spec.def.empty_frame().unwrap();
+    for &(semantic, value) in values {
+        spec.find(semantic).unwrap().encode(f.data_mut(), value).unwrap();
+    }
+    spec.counter_signal().unwrap().insert_raw(f.data_mut(), counter % 256).unwrap();
+    if let (Some(auth), Some(key)) = (spec.auth, key) {
+        assert!(auth.apply(key, spec.def.id, f.data_mut(), counter as u32));
+    }
+    spec.checksum.unwrap().apply(f.data_mut());
+    f
+}
+
+/// The last frame of the message carrying `semantic` on the Drive bus.
+fn last_of(events: &[BusEvent], semantic: Semantic) -> CanFrame {
+    let id = kestrel_lanner().find(semantic).unwrap().0.def.id;
+    events.iter().rev().find(|e| e.bus == DRIVE && e.frame.id() == id).unwrap().frame
+}
+
+/// Sends forged frames every 3 ms for two seconds, `n` being the first one's
+/// counter. Returns how many milliseconds the car believed them, and the next counter.
+fn flood(v: &mut Vehicle, values: &[(Semantic, f64)], mut n: u64, key: Option<&MacKey>) -> (u32, u64) {
+    let mut fooled = 0;
+    for ms in 0..2000 {
+        if ms % 3 == 0 {
+            v.inject(DRIVE, forge(values, n, key));
+            n += 1;
+        }
+        v.advance(MS, &DriverInput::default(), &mut Vec::new());
+        let o = v.outputs();
+        fooled += u32::from(o.cluster_speed_kph > 170.0 || o.left_blinking || o.cluster_rpm > 5000.0);
+    }
+    (fooled, n)
+}
+
+#[test]
+fn the_layout_is_valid_and_fd_stays_off_classic_buses() {
+    kestrel_lanner().validate().unwrap();
+    let mut l = kestrel_lanner();
+    l.routes.push(vehicle_sim::Route { id: CanId::Standard(0x0B2), from: DRIVE, to: MEDIA });
+    assert_eq!(l.validate(), Err(LayoutError::FdOnClassicBus { message: "ABS_Motion".into() }));
+    let mut l = kestrel_lanner();
+    l.buses[0].fd = false;
+    assert!(matches!(l.validate(), Err(LayoutError::FdOnClassicBus { .. })));
+}
+
+/// It drives, and every ECU understands the others across the gateway.
+#[test]
+fn it_works_as_a_car() {
+    let mut v = lanner(1);
+    let events = drive(&mut v, 30);
+    assert_eq!(v.stats().frames_rejected, 0);
+    assert!(v.ids().unwrap().alerts().next().is_none(), "{:?}", v.ids().unwrap().alerts().next());
+    let (shown, real) = (v.outputs().cluster_speed_kph, v.state().speed_kph());
+    assert!(real > 5.0 && (shown - real).abs() < 1.0, "cluster {shown}, really {real}");
+    assert!(v.outputs().doors_locked);
+
+    for (bus, spec) in kestrel_lanner().buses.iter().enumerate() {
+        let on_bus: Vec<_> = events.iter().filter(|e| e.bus == BusId(bus as u8)).collect();
+        assert_eq!(on_bus.iter().any(|e| e.frame.is_fd()), spec.fd, "{}", spec.name);
+        let load = v.bus(BusId(bus as u8)).unwrap().stats().busy.as_secs_f64() / 30.0;
+        assert!(load < 0.25, "{}: {load}", spec.name);
+    }
+    let longest = events.iter().map(|e| e.frame.len()).max();
+    assert_eq!(longest, Some(64));
+}
+
+/// The player's own solver recovers the CRC, the data ID and the counter.
+#[test]
+fn the_protection_can_be_cracked() {
+    let layout = kestrel_lanner();
+    for seed in 0..3 {
+        // A parked car is the hard case: little changes but the counter.
+        for moving in [false, true] {
+            let mut v = lanner(seed);
+            let mut events = Vec::new();
+            if moving {
+                drive(&mut v, 12);
+                events = drive(&mut v, 3);
+            } else {
+                v.advance(Duration::from_secs(3), &DriverInput::default(), &mut events);
+            }
+            let mut seen: BTreeMap<CanId, Vec<&[u8]>> = BTreeMap::new();
+            for e in events.iter().filter(|e| e.bus == DRIVE) {
+                seen.entry(e.frame.id()).or_default().push(e.frame.data());
+            }
+            for m in layout.messages.iter().filter(|m| m.checksum.is_some()) {
+                let frames = &seen[&m.def.id];
+                let frames = &frames[frames.len().saturating_sub(128)..];
+                let truth = m.checksum.unwrap();
+                let found = find_checksums(frames);
+                assert_eq!(found.first().map(|g| g.spec), Some(truth), "{}, moving {moving}: {found:?}", m.def.name);
+                let counters = find_counters(frames);
+                let real = m.counter_signal().unwrap();
+                assert!(
+                    counters.iter().take(3).any(|c| (c.start_bit, c.length) == (real.start_bit, real.length)),
+                    "{}, moving {moving}: {counters:?}",
+                    m.def.name
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_forged_frame_needs_crc_counter_and_length() {
+    let mut v = lanner(2);
+    let mut out = Vec::new();
+    v.advance(Duration::from_secs(1), &DriverInput::default(), &mut out);
+    let counter = kestrel_lanner().find(Semantic::VehicleSpeed).unwrap().0.counter_signal().unwrap().clone();
+    let last = |out: &[BusEvent]| {
+        let e = out.iter().rev().find(|e| e.bus == DRIVE && e.frame.id() == CanId::Standard(0x0B2)).unwrap();
+        counter.extract_raw(e.frame.data()).unwrap()
+    };
+    let mut send = |v: &mut Vehicle, f: CanFrame| {
+        let before = v.stats().frames_rejected;
+        v.inject(DRIVE, f);
+        v.advance(2 * MS, &DriverInput::default(), &mut out);
+        (v.stats().frames_rejected > before).then(|| v.stats().last_rejection.unwrap().reason)
+    };
+    let mut bad = forge(&[(Semantic::VehicleSpeed, 120.0)], 0, None);
+    bad.data_mut()[30] ^= 1;
+    assert_eq!(send(&mut v, bad), Some(RejectReason::BadChecksum));
+    let short = CanFrame::classic(CanId::Standard(0x0B2), &[0; 8]).unwrap();
+    assert_eq!(send(&mut v, short), Some(RejectReason::WrongLength));
+    let stale = last(&out);
+    let mut send = |v: &mut Vehicle, f: CanFrame| {
+        let before = v.stats().frames_rejected;
+        v.inject(DRIVE, f);
+        v.advance(MS, &DriverInput::default(), &mut out);
+        v.stats().frames_rejected > before
+    };
+    assert!(send(&mut v, forge(&[(Semantic::VehicleSpeed, 120.0)], stale + 100, None)), "a counter from nowhere");
+}
+
+const SPEED: [(Semantic, f64); 1] = [(Semantic::VehicleSpeed, 180.0)];
+const LEFT: [(Semantic, f64); 1] = [(Semantic::TurnStalk, 1.0)];
+const REVS: [(Semantic, f64); 1] = [(Semantic::EngineRpm, 6000.0)];
+
+/// The CRC, counter and data ID are enough for the engine's message only.
+#[test]
+fn without_the_key_only_the_engine_can_be_forged() {
+    assert_eq!(TurnStalk::Left.code(), 1);
+    for (values, works) in [(REVS, true), (SPEED, false), (LEFT, false)] {
+        let mut v = lanner(5);
+        let mut out = Vec::new();
+        v.advance(Duration::from_secs(1), &DriverInput::default(), &mut out);
+        let counter = kestrel_lanner().find(values[0].0).unwrap().0.counter_signal().unwrap().clone();
+        let n = counter.extract_raw(last_of(&out, values[0].0).data()).unwrap() + 1;
+        let (fooled, _) = flood(&mut v, &values, n, None);
+        if works {
+            assert!(fooled > 1600, "{values:?}: fooled for {fooled} of 2000 ms");
+        } else {
+            assert_eq!(fooled, 0, "{values:?}");
+            assert!(v.stats().frames_rejected > 100);
+        }
+        assert!(v.ids().unwrap().alerts().next().is_some(), "and it's noticed");
+    }
+}
+
+#[test]
+fn the_key_opens_every_message() {
+    for (seed, values) in [(5, SPEED), (6, LEFT)] {
+        let mut v = lanner(seed);
+        let mut out = Vec::new();
+        v.advance(Duration::from_secs(1), &DriverInput::default(), &mut out);
+        // The key and one frame are enough to find the rest of the freshness value.
+        let key = MacKey::new(v.network_key());
+        let layout = kestrel_lanner();
+        let spec = layout.find(values[0].0).unwrap().0;
+        let seen = last_of(&out, values[0].0);
+        let find = |key: &MacKey| {
+            spec.auth.unwrap().find_freshness(key, spec.def.id, seen.data(), spec.counter_signal().unwrap())
+        };
+        let other_car = MacKey::new(lanner(99).network_key());
+        assert_eq!(find(&other_car), None, "each car has its own");
+        let n = u64::from(find(&key).unwrap()) + 1;
+        let (fooled, n) = flood(&mut v, &values, n, Some(&key));
+        assert!(fooled > 1600, "{values:?}: fooled for {fooled} of 2000 ms");
+        // The receivers are now ahead of the real sender, which has to catch up...
+        let before = v.stats().frames_rejected;
+        v.advance(Duration::from_secs(1), &DriverInput::default(), &mut out);
+        assert!(v.stats().frames_rejected > before + 50);
+        // ...and it does.
+        v.advance(Duration::from_secs(30), &DriverInput::default(), &mut out);
+        let before = v.stats().frames_rejected;
+        v.advance(Duration::from_secs(1), &DriverInput::default(), &mut out);
+        assert_eq!(v.stats().frames_rejected, before);
+        assert!(v.outputs().cluster_speed_kph < 1.0 && !v.outputs().left_blinking);
+        assert!(n > 600);
+    }
+}
+
+/// A recording's counters come round again, but its freshness values never do.
+#[test]
+fn a_replay_is_only_good_without_freshness() {
+    for (semantic, works) in [(Semantic::EngineRpm, true), (Semantic::VehicleSpeed, false)] {
+        let mut v = lanner(4);
+        let layout = kestrel_lanner();
+        let spec = layout.find(semantic).unwrap().0;
+        let counter = spec.counter_signal().unwrap();
+        drive(&mut v, 8);
+        let recording: Vec<CanFrame> = drive(&mut v, 3)
+            .iter()
+            .filter(|e| e.bus == DRIVE && e.frame.id() == spec.def.id)
+            .map(|e| e.frame)
+            .collect();
+        // Wait until the counter is back where the recording starts, then play it, at triple speed.
+        let start = counter.extract_raw(recording[0].data()).unwrap();
+        let mut out = drive(&mut v, 1);
+        while counter.extract_raw(last_of(&out, semantic).data()).unwrap() != (start + 255) % 256 {
+            v.advance(MS, &DemoDriver.input_at(v.now()), &mut out);
+        }
+        let mut accepted = 0;
+        for f in &recording[..200] {
+            let before = v.stats().frames_rejected;
+            v.inject(DRIVE, *f);
+            v.advance(3 * MS, &DriverInput::default(), &mut Vec::new());
+            accepted += u32::from(v.stats().frames_rejected == before);
+        }
+        // The real ECU's own late frames are rejected now and then, so not all 200 count.
+        assert_eq!(accepted > 100, works, "{semantic:?}: {accepted} of 200");
+        assert!(works || v.stats().last_rejection.is_some());
+    }
+}
+
+/// Reading it takes no session and no unlocking, from any bus.
+#[test]
+fn the_cluster_gives_the_key_away() {
+    for bus in [DRIVE, BODY, MEDIA] {
+        let mut v = lanner(3);
+        let (tx, rx) = (CanId::Standard(0x7E3), CanId::Standard(0x7EB));
+        let mut link = IsoTpLink::new(IsoTpConfig::new(tx, rx));
+        let [hi, lo] = NETWORK_KEY_DID.to_be_bytes();
+        link.send(&[0x22, hi, lo], v.now()).unwrap();
+        let mut answer = None;
+        for _ in 0..200 {
+            let (mut frames, mut out) = (Vec::new(), Vec::new());
+            link.poll(v.now(), &mut frames).unwrap();
+            for f in frames {
+                v.inject(bus, f);
+            }
+            v.advance(MS, &DriverInput::default(), &mut out);
+            for e in out.iter().filter(|e| e.bus == bus && e.frame.id() == rx) {
+                answer = link.on_frame(&e.frame, e.timestamp).or(answer);
+            }
+        }
+        assert_eq!(answer, Some(Ok([&[0x62, hi, lo], &v.network_key()[..]].concat())));
+    }
+    // The other ECUs don't know that ID.
+    let has = |d: &&vehicle_sim::diag::DiagSpec| d.dids.iter().any(|(n, _)| *n == NETWORK_KEY_DID);
+    assert_eq!(kestrel_lanner().diag.iter().filter(has).count(), 1);
+}
+
+/// The cluster answers in CAN FD on its own bus; the gateway reassembles that
+/// and re-sends it as classic frames for a tester on the classic radio bus.
+#[test]
+fn the_gateway_re_segments_diagnostics_across_framing() {
+    let mut v = lanner(3);
+    let (tx, rx) = (CanId::Standard(0x7E3), CanId::Standard(0x7EB));
+    let mut link = IsoTpLink::new(IsoTpConfig::new(tx, rx)); // a classic tester on the radio bus
+    let [hi, lo] = NETWORK_KEY_DID.to_be_bytes();
+    link.send(&[0x22, hi, lo], v.now()).unwrap();
+    let (mut body_fd, mut media_classic, mut answer) = (false, false, None);
+    for _ in 0..300 {
+        let (mut frames, mut out) = (Vec::new(), Vec::new());
+        link.poll(v.now(), &mut frames).unwrap();
+        for f in frames {
+            v.inject(MEDIA, f);
+        }
+        v.advance(MS, &DriverInput::default(), &mut out);
+        for e in out.iter().filter(|e| e.frame.id() == rx) {
+            match e.bus {
+                BODY => body_fd |= e.frame.is_fd(),
+                MEDIA => {
+                    media_classic |= !e.frame.is_fd();
+                    answer = link.on_frame(&e.frame, e.timestamp).or(answer);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(body_fd, "the cluster answers in CAN FD on its own bus");
+    assert!(media_classic, "the radio bus carries only classic frames");
+    assert_eq!(answer, Some(Ok([&[0x62, hi, lo], &v.network_key()[..]].concat())));
+}
+
+/// ReadMemoryByAddress reaches the key just as the data identifier does.
+#[test]
+fn the_key_can_be_read_from_memory() {
+    use can_core::uds::read_memory_request;
+    let mut v = lanner(5);
+    let (tx, rx) = (CanId::Standard(0x7E3), CanId::Standard(0x7EB));
+    let mut link = IsoTpLink::new(IsoTpConfig::new(tx, rx));
+    link.send(&read_memory_request(NETWORK_KEY_ADDRESS, 16), v.now()).unwrap();
+    let mut answer = None;
+    for _ in 0..200 {
+        let (mut frames, mut out) = (Vec::new(), Vec::new());
+        link.poll(v.now(), &mut frames).unwrap();
+        for f in frames {
+            v.inject(DRIVE, f); // from the drive bus, forwarded to the cluster
+        }
+        v.advance(MS, &DriverInput::default(), &mut out);
+        for e in out.iter().filter(|e| e.bus == DRIVE && e.frame.id() == rx) {
+            answer = link.on_frame(&e.frame, e.timestamp).or(answer);
+        }
+    }
+    assert_eq!(answer, Some(Ok([&[0x63], &v.network_key()[..]].concat())));
+
+    // A neighbouring address, or another ECU, has nothing to give.
+    let mut v = lanner(5);
+    let mut link = IsoTpLink::new(IsoTpConfig::new(tx, rx));
+    link.send(&read_memory_request(NETWORK_KEY_ADDRESS + 8, 16), v.now()).unwrap();
+    let mut answer = None;
+    for _ in 0..200 {
+        let (mut frames, mut out) = (Vec::new(), Vec::new());
+        link.poll(v.now(), &mut frames).unwrap();
+        for f in frames {
+            v.inject(BODY, f);
+        }
+        v.advance(MS, &DriverInput::default(), &mut out);
+        for e in out.iter().filter(|e| e.bus == BODY && e.frame.id() == rx) {
+            answer = link.on_frame(&e.frame, e.timestamp).or(answer);
+        }
+    }
+    assert_eq!(answer, Some(Ok(vec![0x7F, 0x23, 0x31])), "reading past the key is refused");
+}
+
+/// The player's first clue: bytes at the end that no checksum explains.
+#[test]
+fn a_mac_shows_as_a_noisy_tail() {
+    let events = {
+        let mut v = lanner(8);
+        let mut out = Vec::new();
+        v.advance(Duration::from_secs(3), &DriverInput::default(), &mut out);
+        out
+    };
+    for m in kestrel_lanner().messages.iter().filter(|m| m.checksum.is_some()) {
+        let on_id = |e: &&BusEvent| e.bus == DRIVE && e.frame.id() == m.def.id;
+        let frames: Vec<&[u8]> = events.iter().filter(on_id).map(|e| e.frame.data()).collect();
+        assert_eq!(noisy_tail(&frames), m.auth.map_or(0, |a| a.mac_len), "{}", m.def.name);
+    }
+}
+
+#[test]
+fn a_layout_with_a_misplaced_mac_is_refused() {
+    let bad = |change: fn(&mut vehicle_sim::MessageSpec)| {
+        let mut l = kestrel_lanner();
+        change(&mut l.messages[1]);
+        assert_eq!(l.validate(), Err(LayoutError::AuthMismatch { message: "ABS_Motion".into() }));
+    };
+    bad(|m| m.auth = None);
+    bad(|m| m.auth.as_mut().unwrap().mac_len = 8);
+    bad(|m| m.auth.as_mut().unwrap().first = 1); // the CRC would spoil the MAC
+}
+
+#[test]
+fn a_classic_bus_takes_no_fd_frames() {
+    let f = forge(&[(Semantic::VehicleSpeed, 100.0)], 0, None);
+    let mut v = lanner(1);
+    let mut out = Vec::new();
+    v.inject(MEDIA, f);
+    v.inject(BODY, f);
+    v.advance(5 * MS, &DriverInput::default(), &mut out);
+    assert_eq!((v.stats().frames_refused, v.stats().frames_injected), (1, 1));
+    assert!(out.iter().all(|e| e.bus != MEDIA || !e.frame.is_fd()));
+
+    // Eight bytes or not: a Sparrow's stalk message as CAN FD does nothing.
+    let mut v = Vehicle::new(kestrel_sparrow(), VehicleConfig::default()).unwrap();
+    let stalk = CanFrame::fd(CanId::Standard(0x25F), &[0, 0, 1, 0, 0, 0, 0, 0], true).unwrap();
+    for _ in 0..50 {
+        v.inject(BusId(0), stalk);
+        v.advance(MS, &DriverInput::default(), &mut out);
+        assert!(!v.outputs().left_blinking);
+    }
+    assert_eq!(v.stats().frames_refused, 50);
+}
+
+#[test]
+fn wheels_on_the_outside_of_a_bend_turn_faster() {
+    let state =
+        vehicle_sim::VehicleState { speed_mps: 10.0, steering_deg: 90.0, ..vehicle_sim::VehicleState::parked(0.0) };
+    let wheel = |i| Semantic::WheelSpeed(i).sensor_value(&state);
+    assert!(wheel(0) < 36.0 && wheel(1) > 36.0 && wheel(2) < 36.0 && wheel(3) > 36.0);
+}

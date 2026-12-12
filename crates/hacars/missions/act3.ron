@@ -1,0 +1,209 @@
+// Act 3: "Through the Gateway". The blue sedan is a Kestrel Merlin: three
+// buses, a gateway between them, diagnostics, and intrusion detection.
+(
+    number: 3,
+    title: "Through the Gateway",
+    blurb: "A newer car splits its network in three and guards the joins. Find out what gets through, ask its ECUs questions, unlock one, and do it without being noticed.",
+    missions: [
+        (
+            id: "a3-segmented",
+            title: "Segmented",
+            car: Merlin,
+            scenario: Driving,
+            odometer_km: Some(87412.6),
+            bus: Some(2),
+            codex: ["gateway"],
+            intro: [
+                (speaker: Anton, text: "I'm moving our passengers to the Merlins. Three networks, with a gateway in between. Kestrel says that settles it."),
+                (speaker: John, text: "It might. Start where a stranger would: behind the radio."),
+            ],
+            briefing: "A different car today: one of Tramline's, a blue Kestrel Merlin. Your tap went in behind the radio, the easiest place to reach. That puts you on the infotainment bus, one of three in this car. The other two, Powertrain and Body, are out of reach.
+
+A gateway joins the buses and passes on only some messages. The red hatchback from Acts 1 and 2 had all seven of its IDs on one bus: 0C4, 12E, 1A4, 25F, 3D1, 4F0 and 6B0. The Merlin uses the same messages. See what's left of them here.",
+            objectives: [
+                (
+                    prompt: "Which IDs can you see from here? List them all.",
+                    check: IdSet([0x1A4, 0x3D1, 0x4F0, 0x6B0]),
+                    hints: [
+                        "The ID view has one row per ID. Give the slow ones time to show up.",
+                        "One of them comes only once a second. Wait a few seconds, then count the rows: there are four.",
+                        "Type them separated by spaces: 1A4, 3D1, 4F0 and one more at the bottom of the list.",
+                    ],
+                ),
+                (
+                    prompt: "All but one were passed on by the gateway. Which ID does the radio itself send?",
+                    check: FindId([0x6B0]),
+                    hints: [
+                        "Think about what each message carried in Act 1. Which of them would come from a radio?",
+                        "1A4 is speed and brakes, 3D1 is lamps and doors, 4F0 is the odometer. None of those is the radio's business to send.",
+                        "The one left over is a counter and some constants: a heartbeat that says \"I'm alive\".",
+                    ],
+                ),
+                (
+                    prompt: "The odometer gets through. What does it read, in km?",
+                    check: ReadValue(signal: "Odometer", tolerance: 0.3),
+                    hints: [
+                        "It's 4F0, as in Act 1. The definition you made then fits this car too.",
+                        "Bytes 0 to 2, most significant first, times 0.1.",
+                        "In the Signals tab: ID 4F0, start bit 7, length 24, big-endian, scale 0.1. Read the live value.",
+                    ],
+                ),
+            ],
+            debrief: "The radio gets the speed (to turn itself up), the lamps (to dim its display) and the odometer (for the trip page). Engine data and the steering-column switches stay where they are. 6B0 is the radio's own.
+
+Routes go one way. 1A4 comes in here, but if you send 1A4 from here, it goes nowhere: the gateway doesn't carry it back. Every flood from Act 2 would fail from this seat.
+
+That's what a gateway is for. But there's one kind of message it lets through in both directions, because workshops need it.",
+            outro: [
+                (speaker: Anton, text: "So it works."),
+                (speaker: John, text: "Against what happened to your Sparrow, yes. There's one more door to try."),
+            ],
+        ),
+        (
+            id: "a3-diagnostics",
+            title: "Ask nicely",
+            car: Merlin,
+            scenario: Parked,
+            bus: Some(2),
+            tools: [Diagnostics],
+            codex: ["isotp", "uds"],
+            intro: [
+                (speaker: John, text: "Every car has to talk to its workshop, so every gateway has to let the workshop in. Ask it something. Be polite."),
+            ],
+            briefing: "Same car, same seat behind the radio, now parked. You can't see the engine from here, but you can talk to it.
+
+Workshops plug in a tester and ask ECUs questions, in a protocol called UDS. The gateway passes those questions on, and the answers back. Each ECU has an address: it listens on 7E0, 7E1 and so on, and answers on an ID 8 higher. Anything sent to 7DF goes to all of them.
+
+The new UDS tab speaks the protocol for you. Keep an eye on the Raw log too, to see what it looks like in frames.",
+            objectives: [
+                (
+                    prompt: "How many ECUs answer when you ask everyone?",
+                    check: Number(answer: 4, tolerance: 0),
+                    hints: [
+                        "In the UDS tab, choose 7DF (every ECU) as the one to ask.",
+                        "Then press \"Anyone there?\". Each ECU that's listening sends one answer.",
+                        "Count the green lines: 7E8, 7E9, 7EA and 7EB.",
+                    ],
+                ),
+                (
+                    prompt: "What's this car's VIN, its identification number?",
+                    check: Vin,
+                    hints: [
+                        "The VIN is a piece of data with a standard ID, F190. Not every ECU knows it, but the engine does.",
+                        "Ask 7E0, type F190 as the data ID and press Read.",
+                        "The answer is the 17 characters between the quotes. Too long for one frame: look at the Raw log to see it arrive in three.",
+                    ],
+                ),
+                (
+                    prompt: "Which software version does the ABS module at 7E1 run?",
+                    check: Text(["ABS 2.07", "2.07"]),
+                    hints: [
+                        "Software versions have a standard data ID as well. Look in the list next to the data ID box.",
+                        "It's F189. Make sure you ask the right ECU.",
+                        "Ask 7E1, data ID F189, Read. Type the text between the quotes.",
+                    ],
+                ),
+            ],
+            debrief: "A request is a service and its details: 22 F1 90 is \"read data F190\". A good answer repeats the service plus 40: 62 F1 90, then the data. An ECU that can't help says 7F and why.
+
+The VIN answer is 20 bytes, so ISO-TP split it: a first frame (10 14 ...) announcing the length, then your tool's go-ahead (30 00 00), then two numbered frames (21 ..., 22 ...).
+
+Reading was free for all. Changing something isn't, as you're about to see. And notice what just happened: a tap on the radio's bus talked to the engine. The gateway's one door for workshops is a door for everyone.",
+            outro: [
+                (speaker: John, text: "You sat behind the radio and the engine answered. Nobody asked who you were."),
+            ],
+        ),
+        (
+            id: "a3-security",
+            title: "Shared secret",
+            car: Merlin,
+            scenario: Parked,
+            bus: Some(2),
+            workshop: true,
+            codex: ["security-access"],
+            intro: [
+                (speaker: Narrator, text: "Tramline has its Merlins serviced from a distance. The workshop calls in through the radio."),
+                (speaker: Anton, text: "It saves me forty garage visits a month. Please don't break it."),
+                (speaker: John, text: "Listen first. Touch things later."),
+            ],
+            briefing: "A workshop is looking after the Merlin from afar, through the radio's mobile connection. Every quarter of a minute its tester unlocks the body module, checks a setting, and leaves again. You're still behind the radio, so every word of it passes by you.
+
+To unlock, the tester asks the ECU for a seed, a random number, and answers with the matching key. The rule that turns one into the other is secret. But you can watch both go by.
+
+Work out the rule, then use it: change the speed at which this car locks its doors.",
+            objectives: [
+                (
+                    prompt: "Seed XOR some constant = key. What's the constant, in hex?",
+                    check: Text(["4B4D"]),
+                    hints: [
+                        "The body module listens on 7E2 and answers on 7EA. Filter the Raw log for those two and wait for the tester's next visit.",
+                        "Ignore the first byte of each frame, it's the length. 67 01 is followed by the seed, two bytes. 27 02 is followed by the key, two more.",
+                        "XOR undoes itself: seed XOR key gives the constant. The UDS tab has an XOR calculator. Check it against a second visit.",
+                    ],
+                ),
+                (
+                    prompt: "Set the speed where the doors lock to 100 km/h (hex 64).",
+                    check: Cause(goal: AutoLockAtLeast(100), hold: 0.5),
+                    hints: [
+                        "The setting is the one the tester reads before it leaves: 22 03 00, so data ID 0300. Read it yourself from 7E2 and you'll get 0F, which is 15 km/h.",
+                        "Writing takes an extended session and an unlocked ECU. Ask 7E2: Extended, tick \"Keep the session alive\", then Get seed.",
+                        "XOR the seed with the constant and send that as the key. Then data ID 0300, value 64, Write. After three wrong keys, wait ten seconds and start from a new seed.",
+                    ],
+                ),
+            ],
+            debrief: "One seed and one key, XORed, gave away the constant, and with it every key this body module will ever accept. Its seeds are random, but that doesn't help when the rule is this simple.
+
+Real seed and key schemes of this kind have fallen the same way, and many were the same in every car of a model. Newer cars use proper cryptography for this, with keys that never travel over the bus.
+
+You changed the car's behaviour with a handful of polite requests. No flood, no race against another ECU, and it stays changed.",
+            outro: [
+                (speaker: John, text: "Now look at the filler at the end of the frames on 7E2. Mostly 00. On some visits, 5A. A tool always fills with the same byte. That's not one workshop."),
+            ],
+        ),
+        (
+            id: "a3-quiet",
+            title: "Quiet please",
+            car: Merlin,
+            scenario: Driving,
+            quiet: true,
+            codex: ["ids"],
+            intro: [
+                (speaker: Kestrel, text: "The current Merlin gateway includes intrusion detection. We consider the matter closed."),
+                (speaker: John, text: "They've lent us one, with all three buses open and nobody inside but the autopilot. See how closed it is."),
+            ],
+            briefing: "This time you have all three buses, and the car drives around the city. There's a catch: its gateway has intrusion detection. It counts how often every message is sent, and one alert ends the mission.
+
+The doors lock when the car passes 15 km/h. The body module unlocks them when the gear selector says Park. Your job is to unlock them while the car waits at a light. You know how to forge that message from Act 2, but flooding it is out. Make every frame count.",
+            objectives: [
+                (
+                    prompt: "Know what normal looks like: how many times a second is 0C4 sent?",
+                    check: Number(answer: 100, tolerance: 2),
+                    hints: [
+                        "No need to send anything for this one.",
+                        "The ID view shows the rate of every message. Look on the Powertrain bus.",
+                        "It's sent every 10 ms. That makes it...",
+                    ],
+                ),
+                (
+                    prompt: "Unlock the doors at a standstill, for two seconds, without raising an alert.",
+                    check: Cause(goal: DoorsUnlocked, hold: 2.0),
+                    hints: [
+                        "The gear is in 0C4, and Park is gear 0. The doors stay unlocked after a single good frame, as long as the car isn't moving. So you only need one.",
+                        "0C4 comes from the Powertrain bus, so send it there. On Body only the gateway should send it, and that's noticed at once. It still needs its counter and its XOR checksum: let Crack set them up, then use 0C4#0000000000000000.",
+                        "The counter moves on every 10 ms, too fast for you. So wait until the car has stopped, press Pause, press \"Send once\", and press Run. While paused, the next counter value is the right one.",
+                    ],
+                ),
+            ],
+            debrief: "One frame, at the right moment, with the right counter and checksum. The detector saw 101 messages in a second instead of 100 and thought nothing of it.
+
+Counting is a good defence against floods, and floods are what most simple attacks need. It can't help with a single convincing frame, or with a diagnostic request at an ordinary pace. For those a car has to know who is speaking, not just how often: that takes authenticated messages, and they're waiting in Act 5.
+
+So far it's been one car at a time. Next, a whole city of them.",
+            outro: [
+                (speaker: Narrator, text: "That evening an unsigned message reaches the lab."),
+                (speaker: Unsigned, text: "1. The detector counts. 2. You found the way round it faster than I did. 3. Ask why the constant was never changed."),
+                (speaker: Narrator, text: "John reads it twice and says nothing."),
+            ],
+        ),
+    ],
+)

@@ -5,8 +5,10 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
+use can_core::uds::Session;
 use can_core::{NodeId, SimTime};
-use vehicle_sim::{EcuKind, RejectReason, Vehicle};
+use vehicle_sim::ids::AlertKind;
+use vehicle_sim::{EcuKind, GATEWAY_NODE, RejectReason, Vehicle};
 
 /// An indicator counts as "blinking" while it has been lit within this window,
 /// which spans the off phase.
@@ -43,6 +45,9 @@ pub struct Watcher {
     headlights: bool,
     locked: bool,
     cluster_lying: bool,
+    /// Session and unlocked, per diagnostic ECU.
+    diag: Vec<(Session, bool)>,
+    alerts_reported: u64,
     rejections_reported: u64,
     last_reject_report: Option<SimTime>,
 }
@@ -51,6 +56,7 @@ pub fn origin_name(origin: NodeId) -> String {
     match origin {
         NodeId::EXTERNAL => "vcan (real tools)".into(),
         NodeId::ATTACKER => "in-game tap".into(),
+        GATEWAY_NODE => "the gateway".into(),
         other => EcuKind::ALL
             .into_iter()
             .find(|k| k.node_id() == other)
@@ -62,6 +68,7 @@ fn reason_text(reason: RejectReason) -> &'static str {
     match reason {
         RejectReason::BadChecksum => "bad checksum",
         RejectReason::StaleCounter => "stale rolling counter",
+        RejectReason::BadMac => "wrong authentication code",
         RejectReason::WrongLength => "wrong length",
     }
 }
@@ -88,6 +95,37 @@ impl Watcher {
             writeln!(out, "{stamp} doors {}", if o.doors_locked { "locked" } else { "unlocked" })?;
         }
 
+        for (i, (ecu, server)) in v.diagnostics().enumerate() {
+            let is = (server.session(), server.unlocked());
+            if self.diag.len() <= i {
+                self.diag.push((Session::Default, false));
+            }
+            if self.diag[i] != is {
+                self.diag[i] = is;
+                let state = match is {
+                    (Session::Default, _) => "back in the default session",
+                    (Session::Extended, false) => "in an extended session",
+                    (Session::Extended, true) => "unlocked",
+                };
+                writeln!(out, "{stamp} diagnostics: {} {state}", ecu.code())?;
+            }
+        }
+
+        if let Some(ids) = v.ids() {
+            let new = (ids.total() - self.alerts_reported) as usize;
+            self.alerts_reported = ids.total();
+            for a in ids.alerts().skip(ids.alerts().len().saturating_sub(new)) {
+                let why = match a.kind {
+                    AlertKind::TooFast => "sent too often",
+                    AlertKind::Impostor => "only the gateway should send this here",
+                    AlertKind::UnknownId => "IDs this bus doesn't use",
+                    AlertKind::Diagnostics => "too many diagnostic frames",
+                };
+                let bus = &v.layout().buses[a.bus.index()].name;
+                writeln!(out, "{stamp} INTRUSION ALERT: {} on the {bus} bus: {why} (limit {}/s)", a.id, a.limit)?;
+            }
+        }
+
         let actual = v.state().speed_kph();
         let lying = (o.cluster_speed_kph - actual).abs() > CLUSTER_TOLERANCE_KPH;
         if lying != self.cluster_lying {
@@ -109,9 +147,13 @@ impl Watcher {
             if let Some(r) = stats.last_rejection {
                 let n = stats.frames_rejected - self.rejections_reported;
                 let more = if n > 1 { format!(" ({n} frames since last report)") } else { String::new() };
+                let bus = match &v.layout().buses[..] {
+                    [_] => String::new(),
+                    buses => format!(" on the {} bus", buses[r.bus.index()].name),
+                };
                 writeln!(
                     out,
-                    "{stamp} receivers rejected {} from {}: {}{more}",
+                    "{stamp} receivers{bus} rejected {} from {}: {}{more}",
                     r.id,
                     origin_name(r.origin),
                     reason_text(r.reason)

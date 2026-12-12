@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use vehicle_sim::Semantic;
 
-use crate::sim::scenario::Scenario;
+use crate::sim::scenario::{FleetScene, MissionCar, Scenario, Setup};
 
 /// A tool in the hacker's console. Tools unlock as missions introduce them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -18,10 +18,12 @@ pub enum Tool {
     Transmit,
     /// Recover a message's rolling counter and checksum from observed frames.
     Solver,
+    /// Talk to ECUs over UDS.
+    Diagnostics,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 8] = [
+    pub const ALL: [Tool; 9] = [
         Tool::IdView,
         Tool::RawLog,
         Tool::Diff,
@@ -30,6 +32,7 @@ impl Tool {
         Tool::Plotter,
         Tool::Transmit,
         Tool::Solver,
+        Tool::Diagnostics,
     ];
 
     pub fn label(self) -> &'static str {
@@ -42,6 +45,7 @@ impl Tool {
             Self::Plotter => "Plot",
             Self::Transmit => "Transmit",
             Self::Solver => "Crack",
+            Self::Diagnostics => "UDS",
         }
     }
 }
@@ -80,6 +84,8 @@ pub enum Goal {
     ClusterSpeedAtLeast(f64),
     /// The cluster shows at least this engine speed (rpm).
     ClusterRpmAtLeast(f64),
+    /// The body module is set to lock the doors only at this speed (km/h) or above.
+    AutoLockAtLeast(u8),
 }
 
 impl Goal {
@@ -94,6 +100,23 @@ impl Goal {
             Self::DoorsUnlocked => !out.doors_locked,
             Self::ClusterSpeedAtLeast(v) => out.cluster_speed_kph >= v,
             Self::ClusterRpmAtLeast(v) => out.cluster_rpm >= v,
+            Self::AutoLockAtLeast(v) => out.auto_lock_kph >= v,
+        }
+    }
+}
+
+impl Goal {
+    /// Whether the car would do this anyway, without any forged frames.
+    pub fn genuine(self, s: &vehicle_sim::VehicleState) -> bool {
+        use vehicle_sim::TurnStalk;
+        match self {
+            Self::LeftIndicator => s.hazard_switch || s.turn_stalk == TurnStalk::Left,
+            Self::RightIndicator => s.hazard_switch || s.turn_stalk == TurnStalk::Right,
+            Self::Hazards => s.hazard_switch,
+            Self::Headlights => s.headlight_switch,
+            Self::ClusterSpeedAtLeast(v) => s.speed_kph() >= v,
+            Self::ClusterRpmAtLeast(v) => s.engine_rpm >= v,
+            Self::DoorsLocked | Self::DoorsUnlocked | Self::AutoLockAtLeast(_) => false,
         }
     }
 }
@@ -110,6 +133,16 @@ pub enum Check {
     ReadValue { signal: String, tolerance: f64 },
     /// Type a number (decimal, or hex with `0x`).
     Number { answer: f64, tolerance: f64 },
+    /// Type these IDs (hex), all of them and no others, in any order.
+    IdSet(Vec<u32>),
+    /// Type any of these. Case and spaces don't matter.
+    Text(Vec<String>),
+    /// Type the car's VIN, which differs from game to game.
+    Vin,
+    /// Report the tap being viewed as the one on the target car.
+    PickTap,
+    /// Report the selected car as the target.
+    PickCar,
     /// Set the primer's bit switches to this byte.
     FlipBits(u8),
     /// Make the car do something, and hold it for `hold` seconds.
@@ -125,13 +158,67 @@ pub struct Objective {
     pub hints: Vec<String>,
 }
 
+/// Who says a story line. `docs/STORY.md` describes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Speaker {
+    /// Describes what happens. Shown without a name.
+    Narrator,
+    /// Runs the lab; the player's mentor.
+    John,
+    /// The ride-share company's operations manager.
+    Anton,
+    /// The police sergeant.
+    Brandt,
+    /// The car maker's official statements.
+    Kestrel,
+    /// The messages nobody has put a name to.
+    Unsigned,
+}
+
+impl Speaker {
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Narrator => None,
+            Self::John => Some("John"),
+            Self::Anton => Some("Anton"),
+            Self::Brandt => Some("Sgt. Brandt"),
+            Self::Kestrel => Some("Kestrel"),
+            Self::Unsigned => Some("Unsigned message"),
+        }
+    }
+}
+
+/// One line of the story. Nothing needed to solve a mission goes in here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoryLine {
+    pub speaker: Speaker,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mission {
     pub id: String,
     pub title: String,
+    /// The story before the briefing.
+    #[serde(default)]
+    pub intro: Vec<StoryLine>,
     pub briefing: String,
     #[serde(default)]
     pub scenario: Scenario,
+    #[serde(default)]
+    pub car: MissionCar,
+    /// Limit the tap to one of the car's buses, counted from 0.
+    #[serde(default)]
+    pub bus: Option<u8>,
+    /// A workshop's tester is connected and unlocks the body module now and then.
+    #[serde(default)]
+    pub workshop: bool,
+    /// A mission about several cars. `car`, `bus` and `workshop` don't apply then.
+    #[serde(default)]
+    pub fleet: Option<FleetScene>,
+    /// An intrusion alert fails the mission.
+    #[serde(default)]
+    pub quiet: bool,
     /// Start the car with this odometer reading.
     #[serde(default)]
     pub odometer_km: Option<f64>,
@@ -143,9 +230,30 @@ pub struct Mission {
     /// Codex entries unlocked when the mission starts.
     #[serde(default)]
     pub codex: Vec<String>,
+    /// Codex entries unlocked when the mission is done.
+    #[serde(default)]
+    pub codex_after: Vec<String>,
     pub objectives: Vec<Objective>,
     /// Shown when every objective is done: the answer, explained.
     pub debrief: String,
+    /// The story after the debrief.
+    #[serde(default)]
+    pub outro: Vec<StoryLine>,
+}
+
+impl Mission {
+    pub fn setup(&self, traffic: usize, makes_seed: u64) -> Setup {
+        Setup {
+            scenario: self.scenario,
+            car: self.car,
+            odometer_km: self.odometer_km,
+            only_bus: self.bus,
+            workshop: self.workshop,
+            traffic,
+            makes_seed,
+            fleet: self.fleet,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -172,10 +280,12 @@ pub struct Campaign {
     pub codex: Vec<CodexEntry>,
 }
 
-const ACT_FILES: [(&str, &str); 3] = [
+const ACT_FILES: [(&str, &str); 5] = [
     ("act0.ron", include_str!("../../missions/act0.ron")),
     ("act1.ron", include_str!("../../missions/act1.ron")),
     ("act2.ron", include_str!("../../missions/act2.ron")),
+    ("act3.ron", include_str!("../../missions/act3.ron")),
+    ("act4.ron", include_str!("../../missions/act4.ron")),
 ];
 const CODEX_FILE: &str = include_str!("../../missions/codex.ron");
 
@@ -211,7 +321,7 @@ impl Campaign {
             if !ids.insert(&m.id) {
                 return Err(format!("duplicate mission id {}", m.id));
             }
-            for c in &m.codex {
+            for c in m.codex.iter().chain(&m.codex_after) {
                 if self.codex_entry(c).is_none() {
                     return Err(format!("{}: unknown codex entry {c}", m.id));
                 }
@@ -271,6 +381,28 @@ mod tests {
             assert!(!m.objectives.is_empty(), "{} has no objectives", m.id);
             for o in &m.objectives {
                 assert_eq!(o.hints.len(), 3, "{}: '{}' needs three hints", m.id, o.prompt);
+            }
+        }
+    }
+
+    /// The limits from `docs/STORY.md`: story lines stay short.
+    #[test]
+    fn story_lines_are_short_and_printable() {
+        /// Turning points, which may take twice as long.
+        const LONG: [&str; 3] = ["a2-hazards-at-speed", "a4-getaway", "a4-mixed"];
+        let c = Campaign::load().unwrap();
+        for id in LONG {
+            assert!(c.mission(id).is_some(), "no mission {id}");
+        }
+        for (_, m) in c.missions() {
+            let factor = if LONG.contains(&m.id.as_str()) { 2 } else { 1 };
+            for (part, lines, limit) in [("intro", &m.intro, 60), ("outro", &m.outro, 40)] {
+                let words: usize = lines.iter().map(|l| l.text.split_whitespace().count()).sum();
+                assert!(words <= limit * factor, "{}: the {part} has {words} words", m.id);
+                for l in lines {
+                    assert!(!l.text.trim().is_empty(), "{}: empty line in the {part}", m.id);
+                    assert!(!l.text.contains('→'), "{}: the UI font has no arrow", m.id);
+                }
             }
         }
     }

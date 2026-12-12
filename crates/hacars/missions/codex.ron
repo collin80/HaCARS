@@ -51,7 +51,7 @@
         id: "scale-offset",
         title: "Scale and offset",
         body: "value = raw × scale + offset. Scale sets the step size (0.25 rpm, 0.01 km/h); offset moves the zero point (−40 for temperatures, so raw 0 means −40 °C). To find a scale, compare a raw value with the real value you know: real ÷ raw.",
-        real_world: Some("SG_ EngineRpm : 0|16@1+ (0.25,0) [0|16383.75] \"rpm\" Vector__XXX\n#          start|length@order sign (scale,offset) [min|max] unit"),
+        real_world: Some("SG_ EngineRpm : 0|16@1+ (0.25,0) [0|16383.75] \"rpm\" Vector__XXX\n# start|length@order sign (scale,offset) [min|max] unit"),
     ),
     (
         id: "signed",
@@ -135,5 +135,63 @@
         title: "Checksums",
         body: "A byte computed from the others so corruption (or a clumsy injection) is caught. Common schemes: XOR of the covered bytes, their sum, or a CRC-8. Some add a hidden \"data ID\": a per-message constant fed into the checksum but never sent, so you have to recover it. The Crack tool tries a catalogue of algorithms and data IDs against your captured frames and reports the ones that fit every frame.",
         real_world: Some("Recompute after editing a frame, e.g. cantools with a DBC that declares the checksum"),
+    ),
+    (
+        id: "gateway",
+        title: "Buses & gateways",
+        body: "Many cars split their ECUs over several buses: a fast one for the engine and brakes, a slower one for lights and switches, another for the radio. A gateway joins them. It copies a message to another bus only if its routing table says so, and each route goes one way. So which IDs you see depends on where you tap, and a spoofed frame only matters if a route leads from your bus to the ECU you want to fool. The copy a gateway sends carries no trace of who sent the original.",
+        real_world: Some("candump vcan0 vcan1 vcan2      # compare the buses side by side"),
+    ),
+    (
+        id: "isotp",
+        title: "ISO-TP: long messages",
+        body: "A classic frame holds 8 bytes; a VIN has 17. ISO-TP carries longer messages in pieces. The first byte says which kind: 0x is a single frame (x bytes), 1x a first frame that announces the length, 3x flow control, 2x a consecutive frame with a running number. After the first frame the sender waits: the receiver must answer with flow control (30 00 00 means \"send it all\") or nothing more comes.",
+        real_world: Some("isotprecv -s 7E0 -d 7E8 vcan0 &       # waits for the answer, sends flow control\necho \"22 F1 90\" | isotpsend -s 7E0 -d 7E8 vcan0"),
+    ),
+    (
+        id: "uds",
+        title: "UDS: asking an ECU",
+        body: "The diagnostic protocol workshops use. Requests usually go to 7E0 to 7E7, one ID per ECU, and answers come back 8 higher; 7DF asks every ECU at once. The first byte is the service: 22 reads data by its ID, 2E writes it, 10 changes session, 3E says you're still there. A yes repeats the service plus 40 (22 becomes 62). A no is 7F, the service, and the reason. An extended session allows more, and ends after a few seconds of silence.",
+        real_world: Some("caringcaribou uds discovery      # which ECUs answer, and where"),
+    ),
+    (
+        id: "security-access",
+        title: "Security access",
+        body: "Before an ECU lets you change anything, you ask for a seed (27 01): a random number. You send back the key that belongs to it (27 02), and if it's right the ECU unlocks until the session ends. The secret is how the key follows from the seed. If that's something simple, like an XOR with a constant, one captured seed and key give it away. After a few wrong keys the ECU refuses to play for a while.",
+        real_world: Some("candump vcan0,7E0:7F0      # watch a tester's seed and key go by"),
+    ),
+    (
+        id: "ids",
+        title: "Intrusion detection",
+        body: "Some gateways watch for trouble. CAN traffic is very regular, so the simplest detector just counts: if a message that normally comes 50 times a second suddenly comes 250 times, someone is adding frames. It also notices IDs that don't belong on a bus. What it doesn't do is read the frames. One well-made frame that does its job at once, or a diagnostic request at an ordinary pace, looks like any other day.",
+        real_world: Some("cansniffer vcan0      # you can spot a flood the same way: by its rate"),
+    ),
+    (
+        id: "correlation",
+        title: "Matching traffic to a car",
+        body: "To learn what a message means, or whose it is, compare it with something you can measure yourself. A radar gun, a stopwatch, a dashcam or your own eyes will do. If a value on the bus and the thing you measured rise and fall together, over several changes, they belong together. One match can be luck. Look for moments when the candidates behave differently, like one car stopping while the others drive on.",
+        real_world: Some("candump -ta vcan0 > drive.log   # time stamps let you line it up with a video or a GPS track"),
+    ),
+    (
+        id: "makes",
+        title: "Makes and platforms",
+        body: "There's no standard for what normal CAN messages mean. Each maker decides which ID carries the speed and how it's encoded, and usually keeps that to itself. Cars built on the same platform tend to share their messages, so one good signal database covers several models and years. Diagnostics are the exception: UDS requests and a few data IDs, like F190 for the VIN, are the same everywhere.",
+        real_world: Some("git clone https://github.com/commaai/opendbc   # signal databases for many real cars"),
+    ),
+    (
+        id: "disclosure",
+        title: "When you find a flaw",
+        body: "Added by J. Solberg. This page should have been here from the start.
+
+Before you test: only touch cars you own, or have written permission to test. Never test on a public road without explicit permission and strict safeguards agreed upon beforehand, and never with people who haven't agreed to it. What the law allows differs from country to country, so find out first.
+
+When you find something, write it down so somebody else can repeat it, and report it to the people who can fix it. Say when you mean to publish; 90 days is a common choice.
+
+If they don't answer, or call it theoretical, don't stop and don't prove it on somebody's car. Go to a coordinator such as CERT/CC, which passes reports on and keeps track of them, or to the safety regulator.
+
+Publish so that owners can protect themselves, and think hard before you hand out a working tool. Once it's out, you don't decide who uses it.
+
+And if you're the one who gets the report: answer it.",
+        real_world: Some("curl https://example.com/.well-known/security.txt      # where many companies say how to report a flaw (RFC 9116)"),
     ),
 ]

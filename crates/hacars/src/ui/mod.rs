@@ -5,11 +5,13 @@
 //! - **Right panel**: the current mission (briefing, objectives, hints, the
 //!   primer's lesson widgets), then the tap's tools:
 //!   - **ID view** (`cansniffer`) and **Raw log** (`candump`), in `tap.rs`;
-//!   - **Diff**, **Bits**, **Signals** and **Plot**, in `tools.rs`.
+//!   - **Diff**, **Bits**, **Signals**, **Plot**, **Transmit** and **Crack**, in `tools.rs`;
+//!   - **UDS**, in `diag.rs`.
 //! - **Over the 3-D view**: the HUD, the selected car's card (`fleet.rs`), and
 //!   the driver's seat in parked missions.
 //! - **Windows**: mission list, debrief, Codex (`mission.rs`).
 
+mod diag;
 pub mod fleet;
 mod lessons;
 mod mission;
@@ -17,22 +19,25 @@ mod seat;
 mod tap;
 mod tools;
 
+pub(crate) use tools::crack_selected;
+
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraOutputMode, Viewport};
-use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
+use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
 use bevy::render::render_resource::BlendState;
 use bevy::window::PrimaryWindow;
 use bevy_egui::egui::{self, Color32, LayerId, RichText, Ui, UiBuilder};
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPrimaryContextPass, PrimaryEguiContext};
 use can_core::{BusEvent, CanId};
+use vehicle_sim::ids::{Alert, AlertKind};
 
 use crate::camera::{CameraRig, Focus, MainCamera};
 use crate::controls::{self, TimeCommand};
 use crate::game::{DriverSeat, Game};
 use crate::mission::data::Tool;
 use crate::mission::progress::PlayerSignal;
-use crate::sim::runner::{BridgeStatus, SPEEDS};
+use crate::sim::runner::{BridgeStatus, SPEEDS, bridged_bus};
 use crate::sync::{Capture, Latest, Sim};
 
 pub struct UiPlugin;
@@ -57,10 +62,12 @@ pub enum Tab {
     Plot,
     Tx,
     Solve,
+    Uds,
 }
 
 impl Tab {
-    const ALL: [Tab; 8] = [Tab::Ids, Tab::Log, Tab::Diff, Tab::Bits, Tab::Signals, Tab::Plot, Tab::Tx, Tab::Solve];
+    const ALL: [Tab; 9] =
+        [Tab::Ids, Tab::Log, Tab::Diff, Tab::Bits, Tab::Signals, Tab::Plot, Tab::Tx, Tab::Solve, Tab::Uds];
 
     pub fn tool(self) -> Tool {
         match self {
@@ -72,6 +79,7 @@ impl Tab {
             Self::Plot => Tool::Plotter,
             Self::Tx => Tool::Transmit,
             Self::Solve => Tool::Solver,
+            Self::Uds => Tool::Diagnostics,
         }
     }
 }
@@ -103,6 +111,8 @@ pub struct UiState {
     tx: tools::TxDraft,
     /// The last result from the checksum/counter solver.
     solve: tools::SolveState,
+    /// What the UDS console has typed into it.
+    diag: diag::DiagDraft,
     lesson: lessons::LessonState,
     /// Share of the right panel's height given to the mission card.
     pub card_fraction: f32,
@@ -121,6 +131,7 @@ impl Default for UiState {
             plot_ref: PlotRef::RadarSpeed,
             tx: tools::TxDraft::default(),
             solve: tools::SolveState::default(),
+            diag: diag::DiagDraft::default(),
             lesson: lessons::LessonState::default(),
             card_fraction: 0.42,
         }
@@ -193,7 +204,6 @@ fn draw_ui(
     sim: Res<Sim>,
     mut state: ResMut<UiState>,
     rig: Res<CameraRig>,
-    diagnostics: Res<DiagnosticsStore>,
     mut game: ResMut<Game>,
     mut seat: ResMut<DriverSeat>,
     mut focus: ResMut<Focus>,
@@ -209,11 +219,9 @@ fn draw_ui(
     let state = &mut *state;
     let game = &mut *game;
 
-    let fps = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0);
     let top =
         egui::Panel::top("time").show(&mut root, |ui| top_bar(ui, &latest, game, &mut commands)).response.rect.height();
-    let bottom =
-        egui::Panel::bottom("status").show(&mut root, |ui| status_bar(ui, &latest, fps)).response.rect.height();
+    let bottom = egui::Panel::bottom("status").show(&mut root, |ui| status_bar(ui, &latest)).response.rect.height();
     let mut clear = false;
     let mut tx_commands = Vec::new();
     let mut world_commands = Vec::new();
@@ -230,7 +238,7 @@ fn draw_ui(
             let card = (height * state.card_fraction).max(40.0);
             ui.allocate_ui(egui::Vec2::new(ui.available_width(), card), |ui| {
                 ui.set_height(card);
-                mission::mission_card(ui, card, game, state, &capture, &latest);
+                mission::mission_card(ui, card, game, state, &capture, &latest, &mut focus, &notes);
             });
             let (handle, drag) =
                 ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 8.0), egui::Sense::drag());
@@ -259,8 +267,8 @@ fn draw_ui(
     );
     let hud_bottom = hud(&ctx, top, &latest, &rig, game, &notes);
     let card_at = egui::pos2(view.left() + 12.0, hud_bottom + 6.0);
-    fleet::selection_card(&ctx, view, card_at, &latest, &mut focus, &notes, game.free_play(), &mut world_commands);
-    fleet::tap_manager(&ctx, &latest, &mut focus, &mut notes, &mut world_commands);
+    fleet::selection_card(&ctx, view, card_at, &latest, &mut focus, &notes, game.can_tap(), &mut world_commands);
+    fleet::tap_manager(&ctx, &latest, &mut focus, &mut notes, game.can_tap(), &mut world_commands);
 
     if !commands.is_empty() || !tx_commands.is_empty() || !world_commands.is_empty() {
         let mut g = sim.0.lock();
@@ -270,15 +278,20 @@ fn draw_ui(
         let now = g.world.now();
         if let Some(full) = g.world.active_full_mut() {
             for c in tx_commands {
-                tools::apply_tx(&mut full.tx, now, c);
+                tools::apply_tx(full.viewed_tx_mut(), now, c);
             }
         }
         for c in world_commands {
+            state.frozen = None; // it belongs to the bus being left
             let result = match c {
                 fleet::WorldCommand::Tap(id) => g.world.tap(id).map(|()| {
                     g.world.set_active(id);
                 }),
                 fleet::WorldCommand::Untap(id) => g.world.untap(id),
+                fleet::WorldCommand::ViewBus(bus) => {
+                    g.world.view_bus(bus);
+                    Ok(())
+                }
                 fleet::WorldCommand::View(id) => {
                     g.world.set_active(id);
                     Ok(())
@@ -360,10 +373,11 @@ fn tap_panel(
         Tab::Log => tap::log_view(ui, capture, state),
         Tab::Diff => tools::diff_view(ui, capture, state, &tools),
         Tab::Bits => tools::bit_view(ui, latest.car.now, capture, state),
-        Tab::Signals => tools::signal_view(ui, capture, state, game),
+        Tab::Signals => tools::signal_view(ui, latest, capture, state, game),
         Tab::Plot => tools::plot_view(ui, latest, capture, state),
         Tab::Tx => tools::transmit_view(ui, latest, capture, state, game, tx_commands),
         Tab::Solve => tools::solver_view(ui, capture, state),
+        Tab::Uds => diag::diag_view(ui, latest, state, tx_commands),
     }
 }
 
@@ -411,39 +425,53 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, commands: &mut Vec<Tim
 }
 
 /// The tapped car's instrument cluster and door locks, as the car's own ECUs
-fn status_bar(ui: &mut Ui, latest: &Latest, fps: f64) {
+fn status_bar(ui: &mut Ui, latest: &Latest) {
     ui.horizontal_wrapped(|ui| {
-        bridge_label(ui, latest);
+        bridge_labels(ui, latest);
         ui.separator();
         ui.label(format!("Bus load {:.0}%", latest.bus_load * 100.0));
         ui.label(format!("{:.0} frames/s", latest.frame_rate));
         ui.separator();
         ui.label(format!("{} cars · {} tapped", latest.cars.len(), latest.taps.len()));
         ui.separator();
-        ui.label(format!("{fps:.0} fps"));
+        ui.label(format!("{:.0} fps", latest.fps));
         if latest.events_dropped > 0 {
             ui.colored_label(WARN, format!("{} frames dropped by UI", latest.events_dropped));
         }
     });
 }
 
-fn bridge_label(ui: &mut Ui, latest: &Latest) {
-    match &latest.bridge {
-        BridgeStatus::Disabled => {
-            ui.colored_label(DIM, "Bridge off");
-        }
+fn bridge_labels(ui: &mut Ui, latest: &Latest) {
+    if latest.bridges.is_empty() {
+        ui.colored_label(DIM, "Bridge off");
+    }
+    let count = latest.bridges.len();
+    for (i, status) in latest.bridges.iter().enumerate() {
+        let bus = latest.car.buses.get(bridged_bus(i, count, latest.car.bus).index()).filter(|b| b.reachable);
+        bridge_label(ui, status, bus.map(|b| b.name.as_str()));
+    }
+    let connected = latest.bridges.iter().any(|b| matches!(b, BridgeStatus::Connected { .. }));
+    if connected && (latest.control.effective_speed() != 1.0 || latest.control.paused) {
+        ui.colored_label(WARN, "(real tools see sim time)").on_hover_text(
+            "While paused or at speeds other than 1×, real tools see the traffic stretched or squeezed.",
+        );
+    }
+}
+
+/// One interface and the bus it carries (`None`: this car doesn't have that many).
+fn bridge_label(ui: &mut Ui, status: &BridgeStatus, bus: Option<&str>) {
+    match status {
         BridgeStatus::Connected { iface, stats } => {
-            ui.colored_label(GOOD, format!("Bridged: {iface}")).on_hover_text(format!(
+            let (color, what) = match bus {
+                Some(name) => (GOOD, format!("{name}: {iface}")),
+                None => (DIM, format!("{iface}: no bus")),
+            };
+            ui.colored_label(color, what).on_hover_text(format!(
                 "Bridged to SocketCAN {iface}.\nSent {} · received {} · dropped {}\n\
                      Try: candump -ta {iface}\n     cansend {iface} 25F#0000010000000000",
                 stats.sent, stats.received, stats.dropped
             ));
             ui.label(format!("{} in", stats.received));
-            if latest.control.effective_speed() != 1.0 || latest.control.paused {
-                ui.colored_label(WARN, "(real tools see sim time)").on_hover_text(
-                    "While paused or at speeds other than 1×, real tools see the traffic stretched or squeezed.",
-                );
-            }
         }
         BridgeStatus::Unavailable { iface, error } => {
             ui.colored_label(WARN, format!("No bridge ({iface})")).on_hover_text(format!(
@@ -458,21 +486,34 @@ fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &G
     let car = &latest.car;
     let keys = "Keys: C camera · Space pause · . step · [ ] speed\n\
         Click a car to select it · Tab next tap · Esc back to your tap";
+    let anonymous = latest.taps.iter().any(|t| t.anonymous);
     let area = egui::Area::new("hud".into()).fixed_pos(egui::pos2(12.0, top + 10.0)).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            let Some(view) = latest.active.and_then(|id| latest.view(id)) else {
+            let tap = latest.active;
+            let Some(view) = latest.watched.and_then(|id| latest.view(id)) else {
                 ui.label("No tap. Click a car, then \"Tap its bus\".");
                 ui.small(keys);
                 return;
             };
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{}: {}", notes.name(view.id), view.look.describe())).strong());
+                let title = if tap == Some(view.id) && !anonymous {
+                    format!("{}: {}", notes.name(view.id), view.look.describe())
+                } else {
+                    format!("Watching the {}", view.look.describe())
+                };
+                ui.label(RichText::new(title).strong());
                 ui.small(format!("{} camera", rig.mode.label().split(' ').next().unwrap_or("")))
                     .on_hover_text(format!("{}\n\n{keys}", rig.mode.label()));
             });
+            ui.small(&car.model);
             ui.label(RichText::new(format!("Radar gun: {:5.1} km/h", car.speed_kph)).monospace().size(17.0))
                 .on_hover_text("The car's true speed, measured from outside");
-            cluster_readout(ui, latest);
+            if car.dashboard {
+                cluster_readout(ui, latest);
+            }
+            if !anonymous {
+                ids_readout(ui, latest);
+            }
             ui.label(format!("On: {}", car.place));
             if let Some(m) = game.mission() {
                 ui.small(m.scenario.label());
@@ -483,6 +524,44 @@ fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &G
         });
     });
     area.response.rect.bottom()
+}
+
+/// What the gateway's intrusion detection makes of it all. A real attacker
+/// wouldn't get to see this.
+fn ids_readout(ui: &mut Ui, latest: &Latest) {
+    let car = &latest.car;
+    let Some(alerts) = &car.alerts else { return };
+    let bus = |a: &Alert| car.buses.get(a.bus.index()).map_or("?", |b| b.name.as_str()).to_string();
+    let history: Vec<String> = alerts
+        .iter()
+        .rev()
+        .take(8)
+        .map(|a| format!("{:.1} s  {} on {}: {}", a.at.as_secs_f64(), a.id, bus(a), alert_text(a)))
+        .collect();
+    let response = match alerts.last() {
+        None => ui.colored_label(DIM, "IDS: nothing noticed"),
+        Some(a) if car.now - a.at < IDS_HOT => {
+            ui.colored_label(BAD, RichText::new(format!("IDS ALERT: {} on {}", a.id, bus(a))).strong())
+        }
+        Some(_) if alerts.len() == 1 => ui.colored_label(WARN, "IDS: 1 alert"),
+        Some(_) => ui.colored_label(WARN, format!("IDS: {} alerts", alerts.len())),
+    };
+    response.on_hover_text(format!(
+        "The gateway's intrusion detection counts how often each ID is sent.\n{}",
+        if history.is_empty() { "It has seen nothing unusual.".into() } else { history.join("\n") }
+    ));
+}
+
+/// How long an alert stays red in the HUD.
+const IDS_HOT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn alert_text(a: &Alert) -> String {
+    match a.kind {
+        AlertKind::TooFast => format!("sent too often (limit {}/s)", a.limit),
+        AlertKind::Impostor => "only the gateway should send this here".into(),
+        AlertKind::UnknownId => "IDs this bus doesn't use".into(),
+        AlertKind::Diagnostics => format!("too many diagnostic frames (limit {}/s)", a.limit),
+    }
 }
 
 /// The tapped car's instrument cluster and door locks, as its own ECUs believe

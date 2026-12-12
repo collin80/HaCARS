@@ -25,20 +25,61 @@ pub enum Phase {
     Driving,
 }
 
+/// A driver's right foot: on the brake or off it. What traffic asks for
+/// changes from one moment to the next, but a foot doesn't. It goes to the
+/// brake when braking is clearly needed, eases off rather than letting go, and
+/// leaves it only to speed up again.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Foot {
+    braking: bool,
+    /// When it last moved.
+    since: f64,
+}
+
+impl Foot {
+    /// A lighter wish to slow down (m/s²) is left to the engine.
+    const PRESS: f64 = -0.5;
+    /// It comes off when traffic wants at least this much.
+    const RELEASE: f64 = 0.1;
+    /// It stays where it is for this long, in seconds...
+    const SETTLE_SECS: f64 = 0.5;
+    /// ...unless braking this hard is needed.
+    const URGENT: f64 = -4.0;
+    /// A foot that only rests on the pedal. Enough for the brake lights.
+    const LIGHT: f64 = 0.03;
+
+    pub fn braking(self) -> bool {
+        self.braking
+    }
+
+    pub fn update(&mut self, t: f64, v: f64, accel: f64) {
+        let settled = t - self.since >= Self::SETTLE_SECS;
+        // At walking pace, the last metre to a stop line always looks urgent.
+        let urgent = v > 2.0 && accel < Self::URGENT;
+        let holding_still = v < 0.3 && accel <= 0.0;
+        let wanted =
+            if self.braking { holding_still || accel < Self::RELEASE } else { holding_still || accel < Self::PRESS };
+        if wanted != self.braking && (settled || urgent) {
+            *self = Self { braking: wanted, since: t };
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Autopilot {
     phase: Phase,
+    foot: Foot,
 }
 
 impl Autopilot {
     /// A driver who has just got into a parked car at time `t`.
     pub fn starting(t: f64) -> Self {
-        Self { phase: Phase::Starting { since: t } }
+        Self { phase: Phase::Starting { since: t }, foot: Foot::default() }
     }
 
     /// A driver already on the move (a car tapped mid-drive).
     pub fn driving() -> Self {
-        Self { phase: Phase::Driving }
+        Self { phase: Phase::Driving, foot: Foot::default() }
     }
 
     /// The controls for this instant. `t` is sim time in seconds, `v` the
@@ -66,7 +107,8 @@ impl Autopilot {
                 return input;
             }
         }
-        let (throttle, brake) = pedals(v, accel);
+        self.foot.update(t, v, accel);
+        let (throttle, brake) = pedals(v, accel, self.foot);
         input.throttle = throttle;
         input.brake = brake;
         input
@@ -78,14 +120,12 @@ pub fn steering_wheel_deg(path_curvature: f64) -> f64 {
 }
 
 /// Acceleration (m/s²) → (throttle, brake), tuned to the reference car.
-pub fn pedals(v: f64, accel: f64) -> (f64, f64) {
-    if accel <= 0.0 && v < 0.3 {
-        return (0.0, 0.4); // hold the car still
-    }
-    if accel >= 0.0 {
+pub fn pedals(v: f64, accel: f64, foot: Foot) -> (f64, f64) {
+    if foot.braking() {
+        let hold = if v < 0.3 && accel <= 0.0 { 0.4 } else { Foot::LIGHT };
+        (0.0, (-accel / FULL_BRAKE_DECEL * 1.1).clamp(hold, 1.0))
+    } else if accel >= 0.0 {
         ((0.05 + 0.004 * v + 0.25 * accel).clamp(0.0, 0.8), 0.0)
-    } else if accel < -0.15 {
-        (0.0, (-accel / FULL_BRAKE_DECEL * 1.1).clamp(0.0, 1.0))
     } else {
         (0.0, 0.0) // coast
     }
@@ -108,10 +148,32 @@ mod tests {
 
     #[test]
     fn pedals_follow_the_request() {
+        let pedals = |v, accel| {
+            let mut foot = Foot::default();
+            foot.update(10.0, v, accel);
+            pedals(v, accel, foot)
+        };
         assert_eq!(pedals(0.0, -1.0), (0.0, 0.4), "holds still");
         assert!(pedals(10.0, -4.0).1 > 0.5);
         assert!(pedals(10.0, 1.0).0 > 0.25);
         assert_eq!(pedals(10.0, -0.1), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_foot_stays_on_the_brake_until_its_time_to_go() {
+        let mut foot = Foot::default();
+        // Traffic keeps changing its mind, 100 times a second.
+        for i in 0..300 {
+            foot.update(1.0 + f64::from(i) * 0.01, 10.0, if i % 2 == 0 { -1.5 } else { -0.05 });
+            assert!(foot.braking());
+        }
+        assert!(pedals(10.0, -0.05, foot).1 > 0.02, "eased off, lights still on");
+        foot.update(4.1, 10.0, 0.5);
+        assert!(!foot.braking());
+        foot.update(4.2, 10.0, -1.0);
+        assert!(!foot.braking(), "not so soon");
+        foot.update(4.2, 10.0, -5.0);
+        assert!(foot.braking(), "unless it's urgent");
     }
 
     #[test]

@@ -2,15 +2,21 @@
 
 use bevy_egui::egui::{self, RichText, Ui};
 
+use super::fleet::{TapNotes, describe as describe_car};
 use super::{BAD, DIM, GOOD, Tab, UiState, WARN, lessons};
-use crate::game::{Game, Start};
-use crate::mission::data::{Check, Goal, semantic};
+use crate::camera::Focus;
+use crate::game::{Failure, Game, Start};
+use crate::mission::data::{Check, Goal, StoryLine, semantic};
 use crate::mission::grade::{Verdict, describe};
+use crate::sim::world::CarId;
 use crate::sync::{Capture, Latest};
 
 /// Things the card asks for, applied once drawing is done.
 enum Action {
     Check(usize),
+    /// Report this car (and whether it's tapped) as the answer.
+    Report(usize, Option<CarId>, bool),
+    Select(CarId),
     Hint(usize),
     Correct(usize),
     OpenTab(Tab),
@@ -18,6 +24,7 @@ enum Action {
     Start(Start),
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn mission_card(
     ui: &mut Ui,
     height: f32,
@@ -25,6 +32,8 @@ pub(super) fn mission_card(
     state: &mut UiState,
     capture: &Capture,
     latest: &Latest,
+    focus: &mut Focus,
+    notes: &TapNotes,
 ) {
     let Some(mission) = game.mission().cloned() else {
         ui.horizontal(|ui| {
@@ -34,7 +43,7 @@ pub(super) fn mission_card(
             }
         });
         ui.label(
-            "Every tool is unlocked and the city is yours. Click any car to select it, then tap its bus (up to six at once) and switch between taps above the tools. Open Missions to learn step by step.",
+            "Every tool is unlocked and the city is yours. Click any car to select it, then tap its bus (up to six at once) and switch between taps above the tools. Not every car is a Kestrel: each make has its own messages, and which makes you meet is different for every player. Open Missions to learn step by step.",
         );
         return;
     };
@@ -45,6 +54,11 @@ pub(super) fn mission_card(
 
     let title = ui.heading(&mission.title).rect.height();
     egui::ScrollArea::vertical().max_height(height - title - 8.0).auto_shrink(false).show(ui, |ui| {
+        if !mission.intro.is_empty() {
+            egui::CollapsingHeader::new("Story").id_salt(("story", &mission.id)).default_open(true).show(ui, |ui| {
+                story(ui, &mission.intro);
+            });
+        }
         egui::CollapsingHeader::new("Briefing").id_salt(("briefing", &mission.id)).default_open(true).show(ui, |ui| {
             ui.label(&mission.briefing);
         });
@@ -55,6 +69,36 @@ pub(super) fn mission_card(
             });
         }
         ui.add_space(6.0);
+        if let Some(failure) = active.failed {
+            let (what, why) = match failure {
+                Failure::Noticed => (
+                    "You were noticed.",
+                    "The intrusion detection raised an alert (hover over it, top left, to see why).",
+                ),
+                Failure::Escaped => ("It got away.", "The getaway car reached the expressway."),
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(BAD, RichText::new(what).strong());
+                ui.label(why);
+                if ui.button("Try again").clicked() {
+                    actions.push(Action::Start(Start::Mission(mission.id.clone())));
+                }
+            });
+            ui.add_space(6.0);
+        }
+        if let Some(at) = game.flees_at.filter(|_| active.failed.is_none() && !active.finished) {
+            let left = at.as_secs_f64() - latest.car.now.as_secs_f64();
+            if left > 0.0 {
+                let left = left.ceil() as u32;
+                ui.label(format!("It makes for the expressway in about {}:{:02}.", left / 60, left % 60));
+            } else {
+                ui.colored_label(BAD, "It's on its way to the expressway!");
+            }
+        }
+        if !game.roster.is_empty() {
+            roster(ui, &game.roster, latest, focus, &mut actions);
+            ui.add_space(6.0);
+        }
         for (i, objective) in mission.objectives.iter().enumerate() {
             let done = active.done[i];
             ui.horizontal_wrapped(|ui| {
@@ -67,11 +111,16 @@ pub(super) fn mission_card(
             });
             if !done {
                 match &objective.check {
-                    Check::FindId(_) | Check::Number { .. } | Check::ReadValue { .. } => {
+                    Check::FindId(_)
+                    | Check::IdSet(_)
+                    | Check::Text(_)
+                    | Check::Vin
+                    | Check::Number { .. }
+                    | Check::ReadValue { .. } => {
                         ui.horizontal(|ui| {
                             let edit = ui.add(
                                 egui::TextEdit::singleline(&mut answers[i])
-                                    .desired_width(140.0)
+                                    .desired_width(180.0)
                                     .hint_text("your answer"),
                             );
                             let enter = edit.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter));
@@ -88,6 +137,27 @@ pub(super) fn mission_card(
                             }
                         });
                     }
+                    Check::PickTap => {
+                        ui.horizontal_wrapped(|ui| {
+                            let Some(id) = latest.active else { return };
+                            ui.label(format!("The console shows {}.", notes.name(id)));
+                            if ui.button("This one is on the blue sedan").clicked() {
+                                actions.push(Action::Report(i, Some(id), true));
+                            }
+                        });
+                    }
+                    Check::PickCar => {
+                        let car = focus.selected.and_then(|id| latest.view(id));
+                        ui.horizontal_wrapped(|ui| {
+                            match car {
+                                Some(car) => ui.label(format!("Selected: {} {}", describe_car(car), car.plate)),
+                                None => ui.weak("No car selected"),
+                            };
+                            if ui.add_enabled(car.is_some(), egui::Button::new("Report this car")).clicked() {
+                                actions.push(Action::Report(i, car.map(|c| c.id), car.is_some_and(|c| c.tapped)));
+                            }
+                        });
+                    }
                     Check::FlipBits(target) => {
                         if state.lesson.byte == *target {
                             actions.push(Action::Correct(i));
@@ -96,14 +166,18 @@ pub(super) fn mission_card(
                     }
                     Check::Cause { goal, hold } => {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label("Make it happen with the Transmit tool.");
-                            if ui.small_button("Open Transmit").clicked() {
-                                actions.push(Action::OpenTab(Tab::Tx));
+                            let (tool, tab) = match goal {
+                                Goal::AutoLockAtLeast(_) => ("UDS", Tab::Uds),
+                                _ => ("Transmit", Tab::Tx),
+                            };
+                            ui.label(format!("Make it happen with the {tool} tool."));
+                            if ui.small_button(format!("Open {tool}")).clicked() {
+                                actions.push(Action::OpenTab(tab));
                             }
                         });
                         let frac = (active.held[i] / *hold as f32).clamp(0.0, 1.0);
                         ui.add(egui::ProgressBar::new(frac).desired_height(14.0).text(format!(
-                            "{}: hold {:.1}/{:.0}s",
+                            "{}: hold {:.1}/{}s",
                             goal_label(*goal),
                             active.held[i].min(*hold as f32),
                             hold
@@ -146,6 +220,8 @@ pub(super) fn mission_card(
     for action in actions {
         match action {
             Action::Check(i) => game.check(i, &state.editor, |id| capture.ids.get(id).map(|s| s.last)),
+            Action::Report(i, car, tapped) => game.report(i, car, tapped),
+            Action::Select(id) => focus.selected = Some(id),
             Action::Hint(i) => game.reveal_hint(i),
             Action::Correct(i) => game.record(i, Verdict::Correct),
             Action::OpenTab(tab) => state.tab = tab,
@@ -159,6 +235,25 @@ pub(super) fn mission_card(
     }
 }
 
+/// The cars the mission is about, to select with a click.
+fn roster(ui: &mut Ui, cars: &[CarId], latest: &Latest, focus: &Focus, actions: &mut Vec<Action>) {
+    egui::Grid::new("roster").striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
+        for car in cars.iter().filter_map(|&id| latest.view(id)) {
+            let selected = focus.selected == Some(car.id);
+            if ui.selectable_label(selected, describe_car(car)).on_hover_text("Select it and follow it").clicked() {
+                actions.push(Action::Select(car.id));
+            }
+            ui.monospace(&car.plate);
+            ui.monospace(format!("{:3.0} km/h", car.speed_kph));
+            ui.weak(&car.place);
+            if car.tapped {
+                ui.colored_label(GOOD, "tapped");
+            }
+            ui.end_row();
+        }
+    });
+}
+
 /// A short description of what the player is trying to make the car do.
 fn goal_label(goal: Goal) -> &'static str {
     match goal {
@@ -170,6 +265,7 @@ fn goal_label(goal: Goal) -> &'static str {
         Goal::DoorsUnlocked => "doors unlocked",
         Goal::ClusterSpeedAtLeast(_) => "fake speed on the cluster",
         Goal::ClusterRpmAtLeast(_) => "fake rpm on the cluster",
+        Goal::AutoLockAtLeast(_) => "new door-lock speed",
     }
 }
 
@@ -247,6 +343,27 @@ fn missions_window(ctx: &egui::Context, game: &mut Game) {
     }
 }
 
+/// Story lines, boxed to set them apart from the technical text.
+fn story(ui: &mut Ui, lines: &[StoryLine]) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for (i, line) in lines.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(4.0);
+            }
+            match line.speaker.name() {
+                Some(name) => {
+                    ui.colored_label(WARN, RichText::new(name).strong());
+                    ui.label(&line.text);
+                }
+                None => {
+                    ui.label(RichText::new(&line.text).italics());
+                }
+            }
+        }
+    });
+}
+
 fn debrief_window(ctx: &egui::Context, game: &mut Game) {
     let Some(active) = &game.active else { return };
     if !active.show_debrief {
@@ -257,6 +374,7 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
     let next = game.next_mission();
     let mut open = true;
     let mut close = false;
+    let mut read = None;
     let mut start = None;
     egui::Window::new(format!("Debrief: {}", mission.title))
         .open(&mut open)
@@ -286,6 +404,19 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
                     ui.monospace(t);
                 }
             }
+            if !mission.outro.is_empty() {
+                ui.add_space(8.0);
+                story(ui, &mission.outro);
+            }
+            for entry in mission.codex_after.iter().filter_map(|id| game.campaign.codex_entry(id)) {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("New in the Codex:");
+                    if ui.button(&entry.title).clicked() {
+                        read = Some(entry.id.clone());
+                    }
+                });
+            }
             ui.add_space(6.0);
             ui.weak(match hints {
                 0 => "No hints used. Nice work.".to_string(),
@@ -308,6 +439,11 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
                 }
             });
         });
+    if read.is_some() {
+        close = true; // the Codex would open behind the debrief
+        game.show_codex = true;
+        game.codex_selected = read;
+    }
     if (!open || close || start.is_some())
         && let Some(a) = game.active.as_mut()
     {
@@ -315,6 +451,14 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
     }
     if start.is_some() {
         game.pending = start;
+    }
+}
+
+/// Splits "command    # what it does" in two. The comment has at least two spaces before it.
+fn split_comment(line: &str) -> (&str, Option<&str>) {
+    match line.find("  #") {
+        Some(i) => (line[..i].trim_end(), Some(line[i..].trim())),
+        None => (line, None),
     }
 }
 
@@ -349,12 +493,17 @@ fn codex_window(ctx: &egui::Context, game: &mut Game) {
                         ui.add_space(6.0);
                         ui.strong("In the real world");
                         egui::Frame::group(ui.style()).show(ui, |ui| {
-                            egui::ScrollArea::horizontal().id_salt("codex-cmd").show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(RichText::new(cmd).monospace())
-                                        .wrap_mode(egui::TextWrapMode::Extend),
-                                );
-                            });
+                            // Lines wrap, so a gap shows where the next one starts.
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            for (command, comment) in cmd.lines().map(split_comment) {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.monospace(command);
+                                    if let Some(comment) = comment {
+                                        ui.label(RichText::new(comment).monospace().color(DIM));
+                                    }
+                                });
+                            }
                         });
                     }
                 });
@@ -363,4 +512,16 @@ fn codex_window(ctx: &egui::Context, game: &mut Game) {
     });
     game.show_codex = open;
     game.codex_selected = selected;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_comment;
+
+    #[test]
+    fn comments_come_off_commands() {
+        assert_eq!(split_comment("candump vcan0      # watch # it"), ("candump vcan0", Some("# watch # it")));
+        assert_eq!(split_comment("cansend vcan0 1A4#00"), ("cansend vcan0 1A4#00", None));
+        assert_eq!(split_comment("#    start|length"), ("#    start|length", None));
+    }
 }

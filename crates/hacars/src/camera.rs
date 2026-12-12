@@ -94,7 +94,7 @@ pub struct Focus {
 impl Focus {
     /// The car the camera follows.
     pub fn target(&self, latest: &Latest) -> Option<CarId> {
-        self.selected.filter(|&id| latest.view(id).is_some()).or(latest.active)
+        self.selected.filter(|&id| latest.view(id).is_some()).or(latest.watched)
     }
 }
 
@@ -128,7 +128,7 @@ fn pick(
         if keys.just_pressed(KeyCode::Escape) {
             focus.selected = None;
         }
-        if keys.just_pressed(KeyCode::Tab) && !latest.taps.is_empty() {
+        if keys.just_pressed(KeyCode::Tab) && latest.taps.iter().any(|t| !t.anonymous) {
             let current = focus.target(&latest);
             let i = latest.taps.iter().position(|t| Some(t.id) == current).map_or(0, |i| i + 1);
             focus.selected = Some(latest.taps[i % latest.taps.len()].id);

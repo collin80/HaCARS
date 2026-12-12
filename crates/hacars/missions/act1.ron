@@ -10,6 +10,10 @@
             scenario: Parked,
             tools: [IdView, RawLog, Diff],
             codex: ["can-bus", "id-view", "raw-log", "capture-diff"],
+            intro: [
+                (speaker: Narrator, text: "Your first day at the Range, a small vehicle security lab. The red hatchback in the yard is the training car."),
+                (speaker: John, text: "It's ours, so you can't upset anyone. Do one thing, see what moves. That's most of the job. The rest is doing it again to make sure."),
+            ],
             briefing: "A parked car with its engine idling. You're in the driver's seat, and your tap is on its bus.
 
 Press the brake pedal (hold the Down arrow, or hold the Brake button) and work out which ID carries it. Watch the ID view for bytes that light up when you brake.
@@ -31,6 +35,9 @@ If that's too busy, use the Diff tab: record a baseline while you do nothing, th
 Two other bytes in 1A4 change by themselves: a rolling counter and a checksum. You'll need both in Act 2.
 
 Doing one action and watching what changes is the most important technique in CAN reverse engineering. Real tools do the same job: cansniffer highlights changing bytes, and SavvyCAN's sniffer can \"notch\" out bits that were already changing.",
+            outro: [
+                (speaker: John, text: "Good. The Codex on your desk is your predecessor's work. Solid notes. Use them."),
+            ],
         ),
         (
             id: "a1-lights",
@@ -38,6 +45,9 @@ Doing one action and watching what changes is the most important technique in CA
             scenario: Parked,
             tools: [BitView, SignalEditor],
             codex: ["bits-flags", "signal-editor", "dbc"],
+            intro: [
+                (speaker: John, text: "One switch, one bit. Write down what you find. A signal nobody wrote down has to be found twice."),
+            ],
             briefing: "Turn the headlights on and off (H, or the Headlights switch). Somewhere a single bit follows the switch. Find it and define it as a signal: one bit, at the right ID and bit position.
 
 The Bits tab shows every bit of one ID as a grid. Bits that flip glow. Click a bit to make it the start bit of the signal you're editing in the Signals tab, then press Submit there.",
@@ -64,6 +74,9 @@ Your signal is saved in your signal database (the Signals tab). Export it as a D
             scenario: Driving,
             tools: [Plotter],
             codex: ["plotter", "byte-order"],
+            intro: [
+                (speaker: John, text: "First drive. The autopilot has the wheel, so you can watch. The radar gun is the one instrument here that doesn't take the car's word for it."),
+            ],
             briefing: "Now the car drives itself around the city. Find its speed. Vehicle speed is usually a 16-bit number, and the radar gun on screen tells you the true speed to compare against.
 
 The Plot tab draws the signal you're editing over time, next to the radar gun's speed. When your line has the same shape as the radar's, you've found the right bits; then adjust the scale until the numbers match.
@@ -89,6 +102,9 @@ In big-endian (Motorola) order the first byte is the most significant. DBC files
             title: "Revs",
             scenario: Parked,
             codex: ["byte-order"],
+            intro: [
+                (speaker: John, text: "Careful with this one. Press the pedal and half the car reacts. I want the engine, not your foot."),
+            ],
             briefing: "Back in the driver's seat. Rev the engine (hold the Up arrow, or the Throttle button: the car is in Park, so it won't move) and find the engine RPM.
 
 A tip from the trade: RPM is often sent in quarter-RPM steps. And beware of lookalikes: more than one value rises when you press the pedal.",
@@ -112,6 +128,10 @@ The lookalikes: byte 2 of 0C4 is the throttle pedal, which follows your foot ins
             title: "Which way?",
             scenario: Parked,
             codex: ["signed"],
+            intro: [
+                (speaker: Narrator, text: "John isn't in. There's a note taped to the steering wheel."),
+                (speaker: John, text: "Back at noon. Turn this both ways. One of them will look wrong."),
+            ],
             briefing: "Turn the steering wheel left and right (Left and Right arrows, or the slider) and find the steering angle in degrees.
 
 Turning one way gives positive angles and the other way negative ones, so this signal is signed. On this car, left is positive.",
@@ -135,6 +155,9 @@ Negative numbers are stored in two's complement: −1 is FFFF and −10 is FFF6.
             title: "Gear selector",
             scenario: Parked,
             codex: ["bitfields"],
+            intro: [
+                (speaker: John, text: "Not everything in a car is a measurement. Some of it is a list."),
+            ],
             briefing: "Move the gear selector through P, R, N and D (the P, R, N and D keys, or the buttons). Somewhere a small number changes with it.
 
 It isn't a whole byte, and it doesn't start at a byte boundary. The Bits tab is your friend.",
@@ -152,6 +175,10 @@ It isn't a whole byte, and it doesn't start at a byte boundary. The Bits tab is 
             debrief: "The gear is 3 bits, 36 to 38 (in the upper half of byte 4). P=0, R=1, N=2, and 3 to 7 for drive gears 1 to 5: when the car drives, you'll see it count up as the gearbox shifts.
 
 Values like this are enumerations: each number stands for a state, so the scale is 1 and the offset 0. Real DBC files name the states in VAL_ tables.",
+            outro: [
+                (speaker: Narrator, text: "You ask what happened to your predecessor."),
+                (speaker: John, text: "Moved on. Three bits in the middle of a byte, and you found them. Good."),
+            ],
         ),
         (
             id: "a1-odometer",
@@ -159,6 +186,11 @@ Values like this are enumerations: each number stands for a state, so the scale 
             scenario: Driving,
             odometer_km: Some(73418.2),
             codex: ["slow-signals"],
+            intro: [
+                (speaker: Narrator, text: "There's a visitor in the yard: Anton Reyes, who keeps the cars running at Tramline, the ride-share company."),
+                (speaker: Anton, text: "We have a fleet of Kestrels, and our insurer wants somebody to look at them. It's a formality. I'd like it to be a quick one."),
+                (speaker: John, text: "Then show him what a car will tell you if you wait."),
+            ],
             briefing: "The instrument cluster broadcasts its odometer reading, but only once a second, and it changes slowly. Find it, then tell us the reading.
 
 Patience: you may need to watch for a while before anything moves. Speeding time up with ] helps.",
@@ -187,6 +219,9 @@ Patience: you may need to watch for a while before anything moves. Speeding time
 On this car the cluster works the distance out from the speed it receives on the bus. In Act 2 you'll see what happens when someone lies to it.
 
 That's Act 1: you can now find and decode signals in live traffic. Next you'll learn to talk back.",
+            outro: [
+                (speaker: Anton, text: "So anybody who's plugged in can read that. Fine. It's a mileage, not a bank account."),
+            ],
         ),
     ],
 )

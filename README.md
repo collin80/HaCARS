@@ -3,12 +3,12 @@
 An educational 3D game (Rust + Bevy) about reverse engineering and manipulating automotive CAN bus traffic.
 See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 
-## Status: M4 ("The World": a generated city full of traffic; tap any car) done
+## Status: M5 ("Fleet & Gateway") done: Acts 0 to 4 are playable, with their story. M6 (Act 5, modern cars) is under way: a CAN FD car with end-to-end protection and authenticated messages, diagnostics over CAN FD (reach the ECUs even from the classic bus), and reading memory by address — but no missions with it yet
 
 | Crate | What it is |
 |---|---|
-| `crates/can_core` | CAN / CAN FD frames, DBC-style signals, checksums & counters, a solver that recovers a message's counter and checksum from observed frames, timed bus with arbitration, DBC read/write, candump/cansend formats. No dependencies, no Bevy. |
-| `crates/vehicle_sim` | Simulated cars: driving model, ECUs that send *and react to* frames, the reference make (Kestrel Motors Sparrow), scripted demo driver. |
+| `crates/can_core` | CAN / CAN FD frames, DBC-style signals, checksums & counters, a solver that recovers a message's counter and checksum from observed frames, message authentication (AES-CMAC with a freshness value), timed bus with arbitration, DBC read/write, candump/cansend formats. No dependencies, no Bevy. |
+| `crates/vehicle_sim` | Simulated cars: driving model, ECUs that send *and react to* frames, one or more buses joined by a gateway, three reference cars (the single-bus Kestrel Sparrow, the three-bus Kestrel Merlin and the CAN FD Kestrel Lanner), a generator for other makes, scripted demo driver. |
 | `crates/can_bridge` | Connects a simulated bus to a SocketCAN interface (Linux) in both directions, with echo suppression. |
 | `crates/hacars_cli` | `hacars-cli`: headless simulator. Prints traffic like `candump`, or bridges it to `vcan`. |
 | `crates/hacars` | **The game** (Bevy 0.20 + egui): a generated city with an expressway and 40 cars in traffic; tap up to six of them and work on their buses in the console. |
@@ -19,6 +19,7 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 scripts/setup-vcan.sh        # once, optional: lets real tools join in on vcan0
 cargo run -p hacars          # or: cargo run -p hacars -- --no-bridge
 cargo run -p hacars -- --city 7 --traffic 60    # another city, busier streets
+cargo run -p hacars -- --car lanner             # free play in the CAN FD car
 ```
 
 | Key | Action |
@@ -40,9 +41,15 @@ In parked missions you're in the driver's seat:
 | H | Headlights |
 | Q / E, Z | Left / right indicator, hazards |
 
-**The world.** Each city is generated from a seed: a grid of streets (one lane each way, parking strips, pavements, zebra crossings) with fixed-time traffic lights at every junction, and the Harbor Expressway along the waterfront, two lanes each way, reached by ramps from the city's southern corners. Forty cars drive it with a car-following model: they keep their distance, slow for turns, stop at red, decide at amber whether they can stop in comfort, wait for the junction to clear and for room on the far side, and merge where the expressway's right lane ends. A few drivers run fresh reds. Untapped cars are cheap kinematic models; a **tapped** car gets the full simulation (ECUs and a CAN bus, driven through pedals), joining the world's clock in gear and at speed. Its lamps then come from its own body module, so a spoofed frame lights *that* car's indicators. Each tap keeps recording while you look at another; switch with the row of taps above the tools, and name and annotate them in **Manage…**. The SocketCAN bridge carries the tap you're viewing.
+**The world.** Each city is generated from a seed: a grid of streets (one lane each way, parking strips, pavements, zebra crossings) with fixed-time traffic lights at every junction, and the Harbor Expressway along the waterfront, two lanes each way, reached by ramps from the city's southern corners. Forty cars drive it with a car-following model: they keep their distance, slow for turns, stop at red, decide at amber whether they can stop in comfort, wait for the junction to clear and for room on the far side, and merge where the expressway's right lane ends. A few drivers run fresh reds. Untapped cars are cheap kinematic models; a **tapped** car gets the full simulation (ECUs and a CAN bus, driven through pedals), joining the world's clock in gear and at speed. Its lamps then come from its own body module, so a spoofed frame lights *that* car's indicators. Each tap keeps recording while you look at another; switch with the row of taps above the tools, and name and annotate them in **Manage…**. The SocketCAN bridge carries the bus you're viewing.
 
-**Missions** (top bar) holds the campaign: Act 0, a five-lesson primer (the CAN bus, hex and binary, frames, byte order, scale/offset/sign); Act 1, "Listen": find the brake, headlights, speed, RPM, steering angle, gear and odometer in live traffic; and Act 2, "Speak": inject frames and watch the car react — flash the indicators and hazards, then beat the rolling counter and checksum that guard the safety messages to make the speedometer and tachometer lie. Every objective has three hints, and every mission ends with a debrief that shows the real signal definition. The **Codex** collects what you've learned, each entry with its real-world command. The HUD shows the instrument cluster next to the radar gun, so a spoofed gauge reads red against the truth.
+**Makes.** Missions use Kestrels. In free play more than half of the traffic comes from three other makes, and each has its own IDs, signal positions, scales, byte order, checksums, buses and diagnostics. They're generated for you the first time you play and then stay the same, so nobody else's notes will help you. Your saved signals are kept per make, and each make exports to its own DBC file. For endless practice outside the game, `hacars-cli --car gen:N` runs a car of make number N, and `--car gen:N:large` its model with a gateway.
+
+**Buses and gateways.** Hatchbacks and wagons have everything on one bus. Sedans and vans have two or three, joined by a gateway. The Kestrels are the Sparrow, with one, and the Merlin, with Powertrain, Body and Infotainment buses joined by a gateway that forwards only some IDs, one way. Tap one and a **Bus** row appears under the taps: the tools, and Transmit, work on the bus you pick. A spoofed frame only matters where the ECU you want to fool can hear it. The Merlin's gateway also has an intrusion detection system that notices floods and unknown IDs; the HUD shows what it has seen. To give real tools all three at once, use `--vcan vcan0,vcan1,vcan2`.
+
+**Authenticated messages.** The Kestrel Lanner (`--car lanner`) signs the messages that matter, so knowing the checksum isn't enough to forge them: you need the car's secret key, and it's somewhere in the car. To build such a frame with your own script, compute AES-128-CMAC over the CAN ID (4 bytes), the data between the CRC and the MAC, and the 32-bit freshness value, all big-endian; the first 4 bytes of the result go at the end of the frame, and the CRC is worked out last. The rolling counter is the lowest byte of the freshness value. With the key, you can find the rest by trying values against a captured frame.
+
+**Missions** (top bar) holds the campaign: Act 0, a five-lesson primer (the CAN bus, hex and binary, frames, byte order, scale/offset/sign); Act 1, "Listen": find the brake, headlights, speed, RPM, steering angle, gear and odometer in live traffic; Act 2, "Speak": inject frames and watch the car react — flash the indicators and hazards, then beat the rolling counter and checksum that guard the safety messages to make the speedometer and tachometer lie; and Act 3, "Through the Gateway": a three-bus car with a gateway, where you question ECUs, overhear a workshop unlocking one, and slip past intrusion detection; and Act 4, "The Fleet": tell five anonymous taps apart by what their cars do, search a fleet for one odometer, mark a getaway car before it reaches the expressway, and take on a make that's different for every player. Every objective has three hints, and every mission ends with a debrief that shows the real signal definition. The **Codex** collects what you've learned, each entry with its real-world command. The HUD shows the instrument cluster next to the radar gun, so a spoofed gauge reads red against the truth.
 
 The **tap panel**'s tools unlock as you go:
 
@@ -54,8 +61,9 @@ The **tap panel**'s tools unlock as you go:
 | Bits | SavvyCAN bit view | One ID as a bit grid; flips glow; click and shift-click to place your signal |
 | Signals | a DBC editor | Define a signal (bits, byte order, sign, scale, offset); live decoded value; submit it as an answer; your own database, exportable as DBC |
 | Plot | SavvyCAN graphing | Your signal over time next to a known quantity (radar speed, your steering, pedals) |
-| Transmit | `cansend` / `cangen` / `canplayer` | Send a frame once or repeating; a frame builder that encodes a signal value into the bits; auto counter and auto checksum to get past a receiver's checks; replay a capture |
-| Crack | manual RE / scripts | Recover a message's rolling counter and checksum (including a hidden data ID) from captured frames, and drop them straight into Transmit |
+| Transmit | `cansend` / `cangen` / `canplayer` | Send a frame once or repeating; a frame builder that encodes a signal value into the bits; auto counter and auto checksum to get past a receiver's checks, and an auto MAC once you have the car's key; replay a capture |
+| UDS | `isotpsend` / `isotprecv` | Ask an ECU questions over ISO-TP: read and write data by ID, read memory by address, scan for IDs nobody documented, change session, unlock it with a seed and key. On a CAN FD car the conversation runs over CAN FD, and the gateway re-segments it so you can still reach the ECUs from the classic bus. Answers are explained |
+| Crack | manual RE / scripts | Recover a message's rolling counter and checksum (including a hidden data ID) from captured frames, and drop them straight into Transmit. On cars that authenticate messages, check a key against the capture |
 
 Progress and your signals are saved in `~/.local/share/hacars/` (`$HACARS_DATA_DIR` overrides it).
 With vcan0 up, `candump vcan0` shows exactly what the game shows, and `cansend vcan0 25F#0000090000000000` (sent repeatedly) makes the car indicate left.
@@ -70,6 +78,9 @@ cargo run --release -p hacars_cli -- -r --filter 1A4,25F  # live, two IDs only
 cargo run --release -p hacars_cli -- -f log -d 60 > sparrow.log   # candump -l log
 cargo run --release -p hacars_cli -- -f decoded           # with ground-truth decoding (spoilers!)
 cargo run --release -p hacars_cli -- --export-dbc sparrow.dbc     # ground-truth DBC for SavvyCAN/cantools
+cargo run --release -p hacars_cli -- --car merlin         # three buses, as vcan0, vcan1 and vcan2
+cargo run --release -p hacars_cli -- --car lanner         # CAN FD, end-to-end protected messages
+cargo run --release -p hacars_cli -- --car gen:7          # a car of a generated make
 ```
 
 The logs work with real can-utils (`log2asc`, `canplayer`), and the DBC opens in SavvyCAN and cantools.
@@ -81,6 +92,15 @@ scripts/setup-vcan.sh                                          # once: creates v
 cargo run --release -p hacars_cli -- --vcan vcan0 --driver parked
 candump -ta vcan0                                              # terminal 2: watch the car
 cansend vcan0 25F#0000010000000000                             # terminal 3: flick the left stalk
+```
+
+For the three-bus Merlin, create three interfaces (`scripts/setup-vcan.sh vcan0 vcan1 vcan2`) and use `--car merlin --vcan vcan0,vcan1,vcan2`.
+
+The ECUs also answer UDS diagnostics over ISO-TP (requests on 7E0 to 7E3 and 7DF):
+
+```sh
+isotprecv -s 7E0 -d 7E8 vcan0 &                                # waits for the answer
+echo "22 F1 90" | isotpsend -s 7E0 -d 7E8 vcan0                # engine, what's your VIN?
 ```
 
 The car only reacts briefly to a single `cansend`, because the real steering-column ECU overwrites it 20 ms later.
