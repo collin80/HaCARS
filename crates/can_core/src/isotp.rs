@@ -9,12 +9,17 @@
 //! does no I/O and keeps no clock: feed it frames and the current time, and
 //! send what [`poll`](IsoTpLink::poll) gives you.
 //!
-//! Classic CAN with normal addressing only, so at most 4095 bytes.
+//! A link runs over classic CAN or, with [`IsoTpConfig::fd`] set, over CAN FD.
+//! On CAN FD a single frame holds up to 62 bytes (with an escape length byte),
+//! and first and consecutive frames pack a full 64-byte frame, so far fewer go
+//! on the wire. Receiving is framing-agnostic: a link reassembles whatever the
+//! other end sends, classic or FD, which is what lets a gateway re-segment a
+//! conversation between the two. Normal addressing only, so at most 4095 bytes.
 
 use std::fmt;
 use std::time::Duration;
 
-use crate::frame::{CanFrame, CanId};
+use crate::frame::{CLASSIC_MAX_LEN, CanFrame, CanId, FD_MAX_LEN, fd_len_round_up};
 use crate::time::SimTime;
 
 /// The longest message a 12-bit length can announce.
@@ -22,9 +27,15 @@ pub const MAX_PAYLOAD: usize = 4095;
 /// How long either side waits for the other's next frame.
 pub const TIMEOUT: Duration = Duration::from_millis(1000);
 
+/// The most a classic single frame carries (one PCI byte in an 8-byte frame).
 const SINGLE_MAX: usize = 7;
 const FIRST_LEN: usize = 6;
 const CONSECUTIVE_LEN: usize = 7;
+/// On CAN FD a single frame uses a two-byte escape header, a first frame two
+/// PCI bytes, and a consecutive frame one, all in a 64-byte frame.
+const FD_SINGLE_MAX: usize = FD_MAX_LEN - 2;
+const FD_FIRST_LEN: usize = FD_MAX_LEN - 2;
+const FD_CONSECUTIVE_LEN: usize = FD_MAX_LEN - 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlowStatus {
@@ -62,14 +73,22 @@ impl<'a> Pdu<'a> {
         let (&pci, rest) = data.split_first()?;
         let low = pci & 0x0F;
         match pci >> 4 {
+            0 if low == 0 => {
+                // CAN FD escape: a length byte follows, for 8 or more bytes.
+                let (&l, rest) = rest.split_first()?;
+                let len = usize::from(l);
+                (len > SINGLE_MAX).then(|| rest.get(..len)).flatten().map(Self::Single)
+            }
             0 => {
                 let len = usize::from(low);
-                (1..=SINGLE_MAX).contains(&len).then(|| rest.get(..len)).flatten().map(Self::Single)
+                rest.get(..len).map(Self::Single)
             }
             1 => {
                 let (&l, data) = rest.split_first()?;
                 let len = usize::from(low) << 8 | usize::from(l);
-                (len > SINGLE_MAX && data.len() == FIRST_LEN).then_some(Self::First { len, data })
+                // A first frame carries at least as much as a classic one; a CAN
+                // FD first frame carries more. The whole payload is kept.
+                (len > SINGLE_MAX && data.len() >= FIRST_LEN).then_some(Self::First { len, data })
             }
             2 => (!rest.is_empty()).then_some(Self::Consecutive { seq: low, data: rest }),
             3 => {
@@ -130,17 +149,19 @@ impl std::error::Error for IsoTpError {}
 pub struct IsoTpConfig {
     pub tx_id: CanId,
     pub rx_id: CanId,
-    /// Fill frames up to 8 bytes with this.
+    /// Fill short frames up to a valid length with this.
     pub padding: Option<u8>,
     /// What this end asks for when it receives: frames per block (0: no limit).
     pub block_size: u8,
     /// And the gap between them, in milliseconds (0 to 127).
     pub st_min_ms: u8,
+    /// Send CAN FD frames (up to 64 bytes). Receiving takes either kind.
+    pub fd: bool,
 }
 
 impl IsoTpConfig {
     pub fn new(tx_id: CanId, rx_id: CanId) -> Self {
-        Self { tx_id, rx_id, padding: None, block_size: 0, st_min_ms: 0 }
+        Self { tx_id, rx_id, padding: None, block_size: 0, st_min_ms: 0, fd: false }
     }
 }
 
@@ -190,11 +211,35 @@ impl IsoTpLink {
         self.tx.is_some() || self.rx.is_some() || !self.ready.is_empty()
     }
 
+    /// The most a single frame carries, with its escape header on CAN FD.
+    fn single_max(&self) -> usize {
+        if self.config.fd { FD_SINGLE_MAX } else { SINGLE_MAX }
+    }
+
+    /// How much payload a first frame carries after its two PCI bytes.
+    fn first_len(&self) -> usize {
+        if self.config.fd { FD_FIRST_LEN } else { FIRST_LEN }
+    }
+
+    /// How much payload a full consecutive frame carries.
+    fn consecutive_len(&self) -> usize {
+        if self.config.fd { FD_CONSECUTIVE_LEN } else { CONSECUTIVE_LEN }
+    }
+
     fn queue(&mut self, bytes: &[u8]) {
-        let mut buf = [self.config.padding.unwrap_or(0); 8];
-        buf[..bytes.len()].copy_from_slice(bytes);
-        let len = if self.config.padding.is_some() { 8 } else { bytes.len() };
-        self.ready.push(CanFrame::classic(self.config.tx_id, &buf[..len]).expect("at most 8 bytes"));
+        let pad = self.config.padding.unwrap_or(0);
+        let frame = if self.config.fd {
+            let len = fd_len_round_up(bytes.len()).expect("ISO-TP frames are at most 64 bytes");
+            let mut buf = [pad; FD_MAX_LEN];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            CanFrame::fd(self.config.tx_id, &buf[..len], true).expect("rounded to a valid CAN FD length")
+        } else {
+            let mut buf = [pad; CLASSIC_MAX_LEN];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            let len = if self.config.padding.is_some() { CLASSIC_MAX_LEN } else { bytes.len() };
+            CanFrame::classic(self.config.tx_id, &buf[..len]).expect("at most 8 bytes")
+        };
+        self.ready.push(frame);
     }
 
     fn queue_flow_control(&mut self) {
@@ -210,12 +255,18 @@ impl IsoTpLink {
             return Err(IsoTpError::Busy);
         }
         let len = payload.len();
-        if len <= SINGLE_MAX {
-            self.queue(&[&[len as u8], payload].concat());
+        if len <= self.single_max() {
+            if len > SINGLE_MAX {
+                // CAN FD escape: zero in the length nibble, a length byte next.
+                self.queue(&[&[0x00, len as u8], payload].concat());
+            } else {
+                self.queue(&[&[len as u8], payload].concat());
+            }
         } else {
-            self.queue(&[&[0x10 | (len >> 8) as u8, len as u8], &payload[..FIRST_LEN]].concat());
+            let first = self.first_len();
+            self.queue(&[&[0x10 | (len >> 8) as u8, len as u8], &payload[..first]].concat());
             let state = TxState::WaitFlow { deadline: now + TIMEOUT };
-            self.tx = Some(Tx { payload: payload.to_vec(), sent: FIRST_LEN, seq: 1, state });
+            self.tx = Some(Tx { payload: payload.to_vec(), sent: first, seq: 1, state });
         }
         Ok(())
     }
@@ -223,7 +274,7 @@ impl IsoTpLink {
     /// Takes a frame from the bus; ignores any that isn't from the other end.
     /// Returns a message once it's complete, or why one was given up.
     pub fn on_frame(&mut self, frame: &CanFrame, now: SimTime) -> Option<Result<Vec<u8>, IsoTpError>> {
-        if frame.id() != self.config.rx_id || frame.is_fd() {
+        if frame.id() != self.config.rx_id {
             return None;
         }
         match Pdu::parse(frame.data())? {
@@ -260,12 +311,14 @@ impl IsoTpLink {
 
     fn on_consecutive(&mut self, seq: u8, data: &[u8], now: SimTime) -> Option<Result<Vec<u8>, IsoTpError>> {
         let rx = self.rx.as_mut()?;
-        let need = (rx.len - rx.data.len()).min(CONSECUTIVE_LEN);
-        if seq != rx.seq || data.len() < need {
+        // Take only what's still missing, so a padded final frame of either
+        // framing works and the sender's frame size need not be known.
+        let take = (rx.len - rx.data.len()).min(data.len());
+        if seq != rx.seq {
             self.rx = None;
             return Some(Err(IsoTpError::WrongSequence));
         }
-        rx.data.extend_from_slice(&data[..need]);
+        rx.data.extend_from_slice(&data[..take]);
         if rx.data.len() == rx.len {
             return self.rx.take().map(|rx| Ok(rx.data));
         }
@@ -289,6 +342,7 @@ impl IsoTpLink {
             self.rx = None;
             result = Err(IsoTpError::Incomplete);
         }
+        let consecutive_len = self.consecutive_len();
         if let Some(mut tx) = self.tx.take() {
             let mut keep = true;
             while keep {
@@ -302,7 +356,7 @@ impl IsoTpLink {
                     }
                     TxState::Sending { next, .. } if *next > now => break,
                     TxState::Sending { next, st_min, left_in_block } => {
-                        let end = (tx.sent + CONSECUTIVE_LEN).min(tx.payload.len());
+                        let end = (tx.sent + consecutive_len).min(tx.payload.len());
                         self.queue(&[&[0x20 | tx.seq], &tx.payload[tx.sent..end]].concat());
                         tx.sent = end;
                         tx.seq = (tx.seq + 1) % 16;
@@ -380,6 +434,80 @@ mod tests {
                 assert_eq!(back, blocks, "flow control frames for {len} bytes, bs {bs}");
             }
         }
+    }
+
+    /// Runs one message from `a` to `b` in 1 ms ticks, whatever their framing.
+    fn deliver(mut a: IsoTpLink, mut b: IsoTpLink, payload: &[u8]) -> (Vec<u8>, usize) {
+        a.send(payload, SimTime::ZERO).unwrap();
+        let mut there = 0;
+        for ms in 0..20_000 {
+            let now = SimTime::from_millis(ms);
+            let mut frames = Vec::new();
+            a.poll(now, &mut frames).unwrap();
+            there += frames.len();
+            for f in frames.drain(..) {
+                if let Some(done) = b.on_frame(&f, now) {
+                    assert!(!a.active() && !b.active());
+                    return (done.unwrap(), there);
+                }
+            }
+            b.poll(now, &mut frames).unwrap();
+            for f in &frames {
+                assert!(a.on_frame(f, now).is_none());
+            }
+        }
+        panic!("never arrived");
+    }
+
+    fn fd_config(tx: u16, rx: u16, bs: u8, st: u8) -> IsoTpConfig {
+        IsoTpConfig { padding: Some(0xAA), block_size: bs, st_min_ms: st, fd: true, ..IsoTpConfig::new(id(tx), id(rx)) }
+    }
+
+    /// Both ends on CAN FD: far fewer, far bigger frames carry the same bytes.
+    #[test]
+    fn carries_every_length_over_fd() {
+        for len in [1usize, 7, 8, 62, 63, 64, 125, 126, 300, 4095] {
+            let payload: Vec<u8> = (0..len).map(|i| (i * 7) as u8).collect();
+            for (bs, st) in [(0, 0), (3, 1)] {
+                let a = IsoTpLink::new(fd_config(0x7E0, 0x7E8, 0, 0));
+                let b = IsoTpLink::new(fd_config(0x7E8, 0x7E0, bs, st));
+                let (got, there) = deliver(a, b, &payload);
+                assert_eq!(got, payload, "{len} bytes over FD, bs {bs}, st {st}");
+                let want =
+                    if len <= FD_SINGLE_MAX { 1 } else { 1 + (len - FD_FIRST_LEN).div_ceil(FD_CONSECUTIVE_LEN) };
+                assert_eq!(there, want, "frame count for {len} bytes over FD");
+            }
+        }
+    }
+
+    /// A gateway bridges segments by letting a receiver reassemble whatever
+    /// framing the sender used, in either direction.
+    #[test]
+    fn either_end_can_be_fd() {
+        let payload: Vec<u8> = (0..200).map(|i| i as u8).collect();
+        for (tx_fd, rx_fd) in [(true, false), (false, true)] {
+            let a = IsoTpConfig { fd: tx_fd, ..IsoTpConfig::new(id(0x7E0), id(0x7E8)) };
+            let b = IsoTpConfig { padding: Some(0), fd: rx_fd, ..IsoTpConfig::new(id(0x7E8), id(0x7E0)) };
+            let (got, _) = deliver(IsoTpLink::new(a), IsoTpLink::new(b), &payload);
+            assert_eq!(got, payload, "tx_fd {tx_fd}, rx_fd {rx_fd}");
+        }
+    }
+
+    #[test]
+    fn fd_frames_look_right_on_the_wire() {
+        let mut a = IsoTpLink::new(fd_config(0x7E8, 0x7E0, 0, 0));
+        let mut out = Vec::new();
+        // Sixteen bytes (a network key) in one escape single frame.
+        a.send(&(0..16).collect::<Vec<u8>>(), SimTime::ZERO).unwrap();
+        a.poll(SimTime::ZERO, &mut out).unwrap();
+        assert!(out[0].is_fd() && out[0].len() == 20); // 2 header + 16, rounded up
+        assert_eq!(&out[0].data()[..2], [0x00, 16]);
+        out.clear();
+        // A hundred bytes: a first frame packed full, then one consecutive frame.
+        a.send(&[9; 100], SimTime::ZERO).unwrap();
+        a.poll(SimTime::ZERO, &mut out).unwrap();
+        assert_eq!(out[0].len(), 64);
+        assert_eq!(&out[0].data()[..2], [0x10, 100]);
     }
 
     #[test]
