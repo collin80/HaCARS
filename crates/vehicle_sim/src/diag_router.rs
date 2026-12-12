@@ -41,9 +41,8 @@ impl DiagRouter {
                 if tester_bus == ecu_bus || bus.fd == ecu_fd {
                     continue; // same bus, or no framing boundary to cross
                 }
-                let link = |tx, rx, fd| {
-                    IsoTpLink::new(IsoTpConfig { padding: Some(0xAA), fd, ..IsoTpConfig::new(tx, rx) })
-                };
+                let link =
+                    |tx, rx, fd| IsoTpLink::new(IsoTpConfig { padding: Some(0xAA), fd, ..IsoTpConfig::new(tx, rx) });
                 relays.push(Relay {
                     tester_bus,
                     ecu_bus,

@@ -473,8 +473,7 @@ mod tests {
                 let b = IsoTpLink::new(fd_config(0x7E8, 0x7E0, bs, st));
                 let (got, there) = deliver(a, b, &payload);
                 assert_eq!(got, payload, "{len} bytes over FD, bs {bs}, st {st}");
-                let want =
-                    if len <= FD_SINGLE_MAX { 1 } else { 1 + (len - FD_FIRST_LEN).div_ceil(FD_CONSECUTIVE_LEN) };
+                let want = if len <= FD_SINGLE_MAX { 1 } else { 1 + (len - FD_FIRST_LEN).div_ceil(FD_CONSECUTIVE_LEN) };
                 assert_eq!(there, want, "frame count for {len} bytes over FD");
             }
         }
