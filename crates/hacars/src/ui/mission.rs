@@ -3,10 +3,11 @@
 use bevy_egui::egui::{self, RichText, Ui};
 
 use super::fleet::{TapNotes, describe as describe_car};
+use super::story::{choice, story};
 use super::{DIM, Tab, UiState, bad, good, lessons, warn};
 use crate::camera::Focus;
 use crate::game::{Failure, Game, Start};
-use crate::mission::data::{Check, Goal, StoryLine, semantic};
+use crate::mission::data::{Check, Goal, semantic};
 use crate::mission::grade::{Verdict, describe};
 use crate::sim::world::CarId;
 use crate::sync::{Capture, Latest};
@@ -56,7 +57,7 @@ pub(super) fn mission_card(
     egui::ScrollArea::vertical().max_height(height - title - 8.0).auto_shrink(false).show(ui, |ui| {
         if !mission.intro.is_empty() {
             egui::CollapsingHeader::new("Story").id_salt(("story", &mission.id)).default_open(true).show(ui, |ui| {
-                story(ui, &mission.intro);
+                story(ui, &game.progress, &mission.intro);
             });
         }
         egui::CollapsingHeader::new("Briefing").id_salt(("briefing", &mission.id)).default_open(true).show(ui, |ui| {
@@ -387,27 +388,6 @@ fn missions_window(ctx: &egui::Context, game: &mut Game) {
     }
 }
 
-/// Story lines, boxed to set them apart from the technical text.
-fn story(ui: &mut Ui, lines: &[StoryLine]) {
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        for (i, line) in lines.iter().enumerate() {
-            if i > 0 {
-                ui.add_space(4.0);
-            }
-            match line.speaker.name() {
-                Some(name) => {
-                    ui.colored_label(warn(), RichText::new(name).strong());
-                    ui.label(&line.text);
-                }
-                None => {
-                    ui.label(RichText::new(&line.text).italics());
-                }
-            }
-        }
-    });
-}
-
 fn debrief_window(ctx: &egui::Context, game: &mut Game) {
     let Some(active) = &game.active else { return };
     if !active.show_debrief {
@@ -419,6 +399,8 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
     let mut open = true;
     let mut close = false;
     let mut read = None;
+    let mut decided = None;
+    let mut end = false;
     let mut start = None;
     egui::Window::new(format!("Debrief: {}", mission.title))
         .open(&mut open)
@@ -450,7 +432,10 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
             }
             if !mission.outro.is_empty() {
                 ui.add_space(8.0);
-                story(ui, &mission.outro);
+                story(ui, &game.progress, &mission.outro);
+            }
+            if let Some(c) = &mission.choice {
+                decided = choice(ui, &game.progress, c).map(|option| (c.id.clone(), option));
             }
             for entry in mission.codex_after.iter().filter_map(|id| game.campaign.codex_entry(id)) {
                 ui.add_space(6.0);
@@ -474,6 +459,9 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
                 {
                     start = Some(Start::Mission(next.clone()));
                 }
+                if next.is_none() && game.ended() {
+                    end = ui.button(RichText::new("How it ends").strong()).clicked();
+                }
                 if ui.button("Keep exploring").on_hover_text("Stay with this car").clicked() {
                     close = true;
                 }
@@ -483,6 +471,13 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
                 }
             });
         });
+    if let Some((choice, option)) = decided {
+        game.decide(choice, option);
+    }
+    if end {
+        close = true;
+        game.show_ending = true;
+    }
     if read.is_some() {
         close = true; // the Codex would open behind the debrief
         game.show_codex = true;
@@ -515,6 +510,9 @@ fn codex_window(ctx: &egui::Context, game: &mut Game) {
         if entries.is_empty() {
             ui.label("Entries appear here as missions introduce them.");
             return;
+        }
+        if game.ended() {
+            ui.label("By Hilda Achterberg, with a page by John Solberg"); // as the ending says
         }
         ui.weak(format!("{} of {total} entries unlocked", entries.len()));
         ui.columns(2, |cols| {

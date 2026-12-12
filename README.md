@@ -67,6 +67,8 @@ The **tap panel**'s tools unlock as you go:
 | UDS | `isotpsend` / `isotprecv` | Ask an ECU questions over ISO-TP: read and write data by ID, read memory by address, start routines, flash the maker's update, scan for IDs nobody documented, change session, unlock it with a seed and key. On a CAN FD car the conversation runs over CAN FD, and the gateway re-segments it so you can still reach the ECUs from the classic bus. Answers are explained |
 | Crack | manual RE / scripts | Recover a message's rolling counter and checksum (including a hidden data ID) from captured frames, and drop them straight into Transmit. On cars that authenticate messages, check a key against the capture |
 
+**Story** keeps what people have told you in the missions, in case you want to read it again. Near the end it also asks you something, and people remember the answer.
+
 **Settings** has the text size, graphics quality, colour-blind friendly colours, your free-play car, the city (after a restart), and a progress reset that keeps a backup. `--car` and `--city` override it for one session.
 
 Progress, your signals and the settings are saved in `~/.local/share/hacars/` (`$HACARS_DATA_DIR` overrides it). A save the game can't read is set aside there, never overwritten.

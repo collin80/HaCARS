@@ -122,8 +122,30 @@ The key protects the brakes and the speed, and it sat behind a diagnostic on the
 
 A secret is only as safe as the quietest place it's kept.",
             outro: [
-                (speaker: Hilda, text: "You found the key where I said it would be, four years ago. My name is Hilda. We should talk before they announce these cars."),
+                (speaker: Hilda, text: "Twenty months ago I wrote that a car mustn't give its secrets away. This one does. My name is Hilda. We should talk before they announce it."),
             ],
+            choice: Some((
+                id: "hilda",
+                question: "Sgt. Brandt wants to speak to Hilda Achterberg, and Hilda has just written to you. What do you do?",
+                options: [
+                    (
+                        id: "told-brandt",
+                        label: "Tell Brandt",
+                        reply: [
+                            (speaker: Brandt, text: "Thank you. I'll write to her first. I'd like her to come by herself."),
+                            (speaker: Hilda, text: "1. You told her. 2. I would have gone. 3. I'll answer her."),
+                        ],
+                    ),
+                    (
+                        id: "waited",
+                        label: "Give Hilda time to do it herself",
+                        reply: [
+                            (speaker: Narrator, text: "You write back that Brandt has to know, and that she should hear it from Hilda."),
+                            (speaker: Hilda, text: "Agreed. After the report is out, not before."),
+                        ],
+                    ),
+                ],
+            )),
         ),
         (
             id: "a5-forge-auth",
@@ -157,6 +179,8 @@ That's the shape of almost every real break: not the cipher, but a key left some
 Which is where this stops being an attack, and starts being the report that should have been answered.",
             outro: [
                 (speaker: Narrator, text: "The speedometer reads 220 on a car that hasn't moved. Brandt reopens the file that afternoon."),
+                (speaker: Brandt, when: Chose("told-brandt"), text: "Hilda answered my letter the same day."),
+                (speaker: Brandt, when: Chose("waited"), text: "Has she written to you? Take your time."),
                 (speaker: John, text: "I should have sent it on. There were people I could have told, and I didn't."),
             ],
         ),
@@ -315,10 +339,23 @@ Why can't a thief with the workshop's rule flash software of their own? Because 
 And one thing isn't fixed, so it goes in the report too: the engine's message still carries no signature, and you can still forge the revs. A report that says \"all good\" is worth less than one that says what's left. That one has a date as well.",
             outro: [
                 (speaker: Narrator, text: "The report is reopened and published: the flaw, the fix, what's left, and when. The first name on it is Hilda Achterberg's."),
-                (speaker: Hilda, text: "1. Thank you. 2. I've told Sgt. Brandt about the Sparrow, and who had my tool. 3. One doesn't cancel the other."),
-                (speaker: Brandt, text: "No. It doesn't."),
-                (speaker: John, text: "New rule here: nobody closes a report alone. Me least of all."),
+                (speaker: Hilda, when: Undecided("hilda"), text: "1. Thank you. 2. I've told Sgt. Brandt about the Sparrow, and who had my tool. 3. One doesn't cancel the other."),
+                (speaker: Hilda, when: Chose("told-brandt"), text: "1. Thank you. 2. Sgt. Brandt asked about the Sparrow, and who had my tool. I answered. 3. One doesn't cancel the other."),
+                (speaker: Hilda, when: Chose("waited"), text: "1. Thank you for the time. 2. I've told Sgt. Brandt about the Sparrow, and who had my tool. 3. One doesn't cancel the other."),
+                (speaker: Brandt, when: Undecided("hilda"), text: "No. It doesn't."),
+                (speaker: Brandt, when: Chose("told-brandt"), text: "No. It doesn't."),
+                (speaker: Brandt, when: Chose("waited"), text: "No. It doesn't. And you knew, and waited. She says you told her to come."),
+                (speaker: John, text: "New rule: nobody closes a report alone. It's the last thing I'll sign here. I've resigned."),
             ],
         ),
+    ],
+    ending: [
+        (speaker: Narrator, text: "Kestrel announces the Lanner three weeks late, with IC 1.20 in every car. The older cars get a date too, and a key of their own each."),
+        (speaker: Anton, text: "Remote service is back on, one car at a time. I read the report first. All of it."),
+        (speaker: Narrator, when: Undecided("hilda"), text: "Hilda answers for the Sparrow and the stolen car. The court reads her report as well."),
+        (speaker: Narrator, when: Chose("told-brandt"), text: "Hilda answers for the Sparrow and the stolen car. The court reads her report as well, and that she replied to Brandt's letter within a day."),
+        (speaker: Narrator, when: Chose("waited"), text: "Hilda answers for the Sparrow and the stolen car. The court reads her report as well, and that she came in without being sent for."),
+        (speaker: Narrator, text: "John's desk is empty. The rule hangs on the door, and the Codex has its author's name on the first page."),
+        (speaker: Narrator, text: "There's a new car in the yard. Nobody at the Range knows yet what it's saying."),
     ],
 )

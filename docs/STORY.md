@@ -1,6 +1,6 @@
 # HaCARs: Story Bible
 
-The reference for everyone who writes mission text: who the characters are, what happened, and when the player finds out. Mission objectives, hints and answers don't change for the story. All of it is written and in the game (`crates/hacars/missions/`), except the M7 changes in section 10.
+The reference for everyone who writes mission text: who the characters are, what happened, and when the player finds out. Mission objectives, hints and answers don't change for the story. All of it is written and in the game (`crates/hacars/missions/`).
 
 **This document spoils everything.**
 
@@ -139,7 +139,7 @@ Debrief: Brandt asks for everything the lab has on remote service. In the archiv
 - Kestrel's next generation, the **Lanner**, wants proof of who sent each message. The Range gets to test it before it ships, this time with Hilda's report on the table.
 - Hilda makes contact openly. She has one more demonstration planned, on the day the new cars are announced. You need to show her that it isn't needed any more.
 - The switch of sides from the plan: you configure the defences, and the attacks they have to stop are your own from Acts 2 to 4.
-- **Ending:** the report is reopened and published, with a fix and a date. Hilda's name is on it. She also answers for the Sparrow and the stolen car; one doesn't cancel the other. John resigns (decided for M7, see section 10).
+- **Ending:** the report is reopened and published, with a fix and a date. Hilda's name is on it. She also answers for the Sparrow and the stolen car; one doesn't cancel the other. John resigns.
 
 ## 8. What the story teaches
 
@@ -169,18 +169,19 @@ A short real-world note (permission, law, where to report) is in the Codex as *W
 
 **Checked:** an unknown speaker doesn't load, and tests cover the length limits, empty lines and "→".
 
-## 10. Decisions for M7
+## 10. How it ends
 
-Decided 2026-12-12. **Not in the game yet**: they come with step 3 of M7 (`PLAN.md`, section 14).
+Decided and built 2026-12-12.
 
-1. **John resigns.** The lab's new disclosure policy is his last act there: nobody closes a report alone. It gives closing Hilda's report a cost, and nobody makes him do it. This goes in the outro of *Signed off*, where his line now leaves it open.
+1. **John resigns.** The lab's new disclosure policy is his last act there: nobody closes a report alone. It gives closing Hilda's report a cost, and nobody makes him do it. He says so in the outro of *Signed off*.
 2. **The player decides whether to tell Brandt that Hilda has made contact.**
    - **When:** after *Proof of sender*, when Hilda first writes under her own name, before the next mission starts.
-   - **What it changes:** later lines only, at least in the outros of the next mission and of *Signed off*. Never a puzzle, a hint or which missions open.
+   - **What it changes:** later lines only: in the outros of *Signed, sealed* and *Signed off*, and in the ending. Never a puzzle, a hint or which missions open.
    - **Neither answer is the right one.** Telling is honest with the police and may cost Hilda's trust. Waiting gives her the chance to come forward herself, and Brandt will ask why you waited. No character tells the player they chose wrong.
    - **The ending is the same:** the report is published with Hilda's name on it, and she answers for the Sparrow and the stolen car. What differs is whether Brandt heard it from you or from her.
    - Someone who hasn't chosen, such as a player with an older save, gets lines that fit both.
 
-**To fix at the same time:** in the outro of *Proof of sender*, Hilda says "four years ago". Her report is 20 months old (section 4, and the end of Act 4).
+3. **The ending screen** says what became of everybody: the Lanner ships late and fixed, the older Kestrels get a date and a key of their own each, Hilda answers for what she did and the court reads her report, and the Codex gets its author's name. Its last line leads to free play.
+4. **The Story window** keeps every line from finished missions, so the unsigned messages can be read again.
 
-**Still open:** what the log for rereading messages looks like. M7 includes one, probably next to the Codex.
+**Writing lines that depend on the choice:** give a line `when: Chose("told-brandt")` or `when: Chose("waited")`, always both, and `when: Undecided("hilda")` if it would leave a gap for someone who hasn't chosen.

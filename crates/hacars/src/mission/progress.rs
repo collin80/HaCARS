@@ -7,7 +7,7 @@ use can_core::frame::fd_len_round_up;
 use can_core::{ByteOrder, CanId, MessageDef, SignalDb, SignalDef, ValueType};
 use serde::{Deserialize, Serialize};
 
-use super::data::{Campaign, Tool};
+use super::data::{Campaign, Choice, ChoiceOption, StoryLine, Tool, When};
 use crate::store::{self, Loaded};
 
 const FILE: &str = "progress";
@@ -88,6 +88,9 @@ pub struct Progress {
     /// or the signals they've saved would stop being true. 0 means not chosen yet.
     #[serde(default)]
     pub makes_seed: u64,
+    /// What the player decided in the story: the option picked, per choice.
+    #[serde(default)]
+    pub choices: BTreeMap<String, String>,
     /// Has the welcome screen been seen?
     pub welcomed: bool,
 }
@@ -133,6 +136,21 @@ impl Progress {
     pub fn reset(&mut self, signals: bool) {
         let kept = if signals { Vec::new() } else { std::mem::take(&mut self.signals) };
         *self = Self { signals: kept, makes_seed: self.makes_seed, ..Default::default() };
+    }
+
+    /// Whether a story line is meant for someone who decided what this player did.
+    pub fn hears(&self, line: &StoryLine) -> bool {
+        match &line.when {
+            When::Always => true,
+            When::Chose(option) => self.choices.values().any(|o| o == option),
+            When::Undecided(choice) => !self.choices.contains_key(choice),
+        }
+    }
+
+    /// The player's answer to `choice`.
+    pub fn chosen<'a>(&self, choice: &'a Choice) -> Option<&'a ChoiceOption> {
+        let picked = self.choices.get(&choice.id)?;
+        choice.options.iter().find(|o| o.id == *picked)
     }
 
     /// A mission is open if it's in Act 0 (the primer can be done in any
@@ -242,6 +260,7 @@ mod tests {
             hints_used: BTreeMap::from([("a1-first-tap".into(), 2)]),
             signals: vec![PlayerSignal::default()],
             makes_seed: 77,
+            choices: BTreeMap::from([("hilda".into(), "waited".into())]),
             welcomed: true,
         };
         let mut p = full.clone();

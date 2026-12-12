@@ -7,7 +7,7 @@
 //!
 //! Each `;`-separated shot is `seconds,camera,tab,path`, where `camera` is
 //! chase, orbit or overview, and `tab` is ids, log, diff, bits, signals or
-//! plot, or `codex` or `settings` (opens that window) or `debrief` (completes the mission).
+//! plot, or `codex`, `settings`, `story` or `ending` (opens that window) or `debrief` (completes the mission).
 //! The game exits one second after the last shot.
 //!
 //! Also handy for checks:
@@ -96,6 +96,8 @@ enum View {
     Debrief,
     Taps,
     Settings,
+    Story,
+    Ending,
 }
 
 #[derive(Resource)]
@@ -218,6 +220,8 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "debrief" => View::Debrief,
                     "taps" => View::Taps,
                     "settings" => View::Settings,
+                    "story" => View::Story,
+                    "ending" => View::Ending,
                     _ => return Err(format!("bad tab {tab:?}")),
                 },
                 path: path.to_string(),
@@ -271,6 +275,8 @@ fn take_shots(
             }
             View::Taps => notes.show_manager = true,
             View::Settings => ui.settings.open = true,
+            View::Story => game.show_story = true,
+            View::Ending => game.show_ending = true,
             View::Debrief => {
                 let n = game.active.as_ref().map_or(0, |a| a.done.len());
                 for i in 0..n {

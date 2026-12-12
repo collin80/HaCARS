@@ -9,7 +9,8 @@
 //!   - **UDS**, in `diag.rs`.
 //! - **Over the 3-D view**: the HUD, the selected car's card (`fleet.rs`), and
 //!   the driver's seat in parked missions.
-//! - **Windows**: mission list, debrief, Codex (`mission.rs`), settings (`settings.rs`).
+//! - **Windows**: mission list, debrief, Codex (`mission.rs`), settings (`settings.rs`),
+//!   the story so far and the ending (`story.rs`).
 
 mod diag;
 pub mod fleet;
@@ -18,6 +19,7 @@ mod mission;
 mod palette;
 mod seat;
 mod settings;
+mod story;
 mod tap;
 mod tools;
 
@@ -308,6 +310,7 @@ fn draw_ui(
         seat::driver_seat(&ctx, view, &latest, &mut seat);
     }
     mission::windows(&ctx, game, state);
+    story::windows(&ctx, game);
     let edited = settings::settings_window(&ctx, game, state, &settings);
     settings.set_if_neq(edited);
     if let Some(note) = game.notice.clone() {
@@ -392,6 +395,9 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bo
         }
         if ui.button("Codex").on_hover_text("Everything you've learned, with real-world commands").clicked() {
             game.show_codex = !game.show_codex;
+        }
+        if ui.button("Story").on_hover_text("What people have told you so far").clicked() {
+            game.show_story = !game.show_story;
         }
         if ui.button("Settings").clicked() {
             *settings_open = !*settings_open;

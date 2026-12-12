@@ -61,6 +61,8 @@ impl Plugin for GamePlugin {
             pending: start,
             show_missions: welcome,
             show_codex: false,
+            show_story: false,
+            show_ending: false,
             codex_selected: None,
             notice: self.notice.clone(),
         })
@@ -159,6 +161,9 @@ pub struct Game {
     pub pending: Option<Start>,
     pub show_missions: bool,
     pub show_codex: bool,
+    /// The story so far.
+    pub show_story: bool,
+    pub show_ending: bool,
     pub codex_selected: Option<String>,
     /// A short message for the player (saves, exports, errors).
     pub notice: Option<String>,
@@ -209,6 +214,17 @@ impl Game {
         if let Err(e) = self.progress.save() {
             self.notice = Some(format!("Couldn't save progress: {e}"));
         }
+    }
+
+    /// Answers a question the story asked.
+    pub fn decide(&mut self, choice: String, option: String) {
+        self.progress.choices.insert(choice, option);
+        self.save();
+    }
+
+    /// Whether the campaign's last mission is done.
+    pub fn ended(&self) -> bool {
+        self.campaign.missions().last().is_some_and(|(_, m)| self.progress.completed.contains(&m.id))
     }
 
     /// Starts the campaign over, unless the old save can't be kept.
@@ -305,6 +321,11 @@ impl Game {
             active.finished = true;
             active.show_debrief = true;
             let id = active.id.clone();
+            // Whoever plays it again may decide again.
+            let choice = self.campaign.mission(&id).and_then(|(_, m)| m.choice.as_ref());
+            if let Some(choice) = choice {
+                self.progress.choices.remove(&choice.id);
+            }
             self.progress.completed.insert(id);
             self.save();
         }
@@ -660,6 +681,8 @@ mod tests {
             pending: None,
             show_missions: false,
             show_codex: false,
+            show_story: false,
+            show_ending: false,
             codex_selected: None,
             notice: None,
         }
@@ -731,6 +754,27 @@ mod tests {
         game.tick_goals(&Scene { updated: true, key_refused: true, ..scene(&calm) }, 0.1);
         assert_eq!(game.active.as_ref().unwrap().done, [false, true, true, false]);
         assert!(!playing("a5-shut-the-hatch").has_cluster_update());
+    }
+
+    /// The choice is heard in later lines, and the ending stays the same.
+    #[test]
+    fn a_choice_changes_what_people_say() {
+        let mut game = playing("a5-signed-off");
+        let outro = game.mission().unwrap().outro.clone();
+        let heard = |game: &Game| -> Vec<String> {
+            outro.iter().filter(|l| game.progress.hears(l)).map(|l| l.text.clone()).collect()
+        };
+        let undecided = heard(&game);
+        game.progress.choices.insert("hilda".into(), "waited".into());
+        let waited = heard(&game);
+        game.progress.choices.insert("hilda".into(), "told-brandt".into());
+        let told = heard(&game);
+        assert!(undecided != waited && waited != told && told != undecided);
+        assert_eq!((undecided.len(), waited.len()), (told.len(), told.len()));
+        assert_eq!(undecided.last(), waited.last(), "John resigns either way");
+        assert!(!game.ended());
+        game.progress.completed.insert("a5-signed-off".into());
+        assert!(game.ended());
     }
 
     #[test]

@@ -355,6 +355,12 @@ hacars/
   - A new free-play car counts from the next free play, because `Game::car` is the one being driven and decides whether the UDS tab offers the cluster's update. A new city needs a restart, because the scenery is built once.
   - Progress reset: backs up the save first, keeps `makes_seed`, and keeps the signals unless asked otherwise.
   - Volume waits for the sound step: there's nothing to turn down yet.
+- **2026-12-12: M7: the end of the story** (step 3 of §14).
+  - A mission can have a `choice` after its outro, and any story line a `when`: `Chose(option)` or `Undecided(choice)`. The answer is in `Progress::choices`. It changes story lines only. It can be left open, also by older saves, and answered later in the Story window. Finishing the mission again asks again.
+  - The choice: after *Proof of sender*, tell Brandt that Hilda has written, or give Hilda time to do it. Heard in the outros of *Signed, sealed* and *Signed off* and in the ending. Tests count the words of every version, and check that no version is missing a line.
+  - John resigns in the outro of *Signed off*. Hilda's "four years ago" in *Proof of sender* is now "twenty months ago".
+  - **Story** window: everything people have said, by act, for finished missions and the current one.
+  - **Ending** screen after the last mission (`Act::ending` in the act's file), with the player's totals.
 
 ## 7. Risks & Mitigations
 
@@ -484,7 +490,7 @@ The **attack half** of Act 5 is built and playable (see the 2026-12-12 log entry
 The story bible is [`STORY.md`](STORY.md): cast, timeline, what's revealed when, and the rules for writing mission text. It combines the three early ideas (a new hire at a test range, a tampered ride-share fleet, and switching from attack to defence) into one campaign.
 
 - Missions stay **data-driven** (RON), so dialogue can be added without code changes: a mission's `intro` and `outro` are lists of lines with a `speaker` and a `text`.
-- `story_flags` (choices that matter later) come with M7, step 3 (§14).
+- A mission can ask the player a question (`choice`), and later lines can depend on the answer (`when`).
 
 ---
 
@@ -500,7 +506,7 @@ Each step can be built and committed on its own.
 2. **Safe saves and settings.** *Done 2026-12-12, except volume, which comes with step 5.* The first to build: later steps need somewhere to keep their settings, and playtesters need progress they can trust.
    - Write the save to a temporary file and rename it. Keep a copy of a save that can't be read: today the game starts fresh and the next save overwrites it. Add a progress reset that asks first, and keeps `makes_seed`.
    - A settings screen, stored apart from progress: text size, volume, graphics quality, colours that work for colour-blind players, and the free-play car and city.
-3. **Finish the story.** The two decisions below, a log where messages can be read again, and an ending screen.
+3. **Finish the story.** *Done 2026-12-12.* The two decisions below, a log where messages can be read again, and an ending screen.
 4. **Night.** Each mission has a fixed time of day; free play lets the player choose. Headlight beams, street lamps, lit windows, with few dynamic lights. **Visual only:** traffic must not switch its headlights on because it's dark, or the bus data of existing missions changes.
 5. **Sound.** With a volume setting. The first asset files (see below): an engine loop whose pitch follows the real revs, indicator clicks, tyres and interface sounds. Needs Bevy's `audio` feature. Sound follows the **car on camera**, never the selected tap, or it gives away the fleet missions.
 6. **Show-ready check.** 1080p at 60 fps on integrated graphics, one full run on a fresh save, and screenshots in the README.
@@ -514,6 +520,6 @@ Each step can be built and committed on its own.
 
 **Story decisions** (details in `STORY.md`, section 10):
 - **John resigns.** The lab's new disclosure policy is the last thing he does there.
-- **The player decides whether to tell Brandt that Hilda has made contact.** The answer is a `story_flag` in the saved progress. It changes later lines, never a puzzle, a hint or which missions open.
+- **The player decides whether to tell Brandt that Hilda has made contact.** The answer is kept in the saved progress. It changes later lines, never a puzzle, a hint or which missions open.
 
 **Not in M7:** challenge modes, daily seeds, DBC import and door animations. Packaging is M8. Checking CAN FD over a live vcan is still M6 and needs Linux.

@@ -208,6 +208,37 @@ impl Speaker {
 pub struct StoryLine {
     pub speaker: Speaker,
     pub text: String,
+    #[serde(default)]
+    pub when: When,
+}
+
+/// Which players hear a story line.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum When {
+    #[default]
+    Always,
+    /// Those who picked this [`ChoiceOption`].
+    Chose(String),
+    /// Those who haven't made this [`Choice`].
+    Undecided(String),
+}
+
+/// A question the story asks the player. The answer changes later story lines and
+/// nothing else, so it can be left open.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    pub id: String,
+    pub question: String,
+    pub options: Vec<ChoiceOption>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChoiceOption {
+    /// Unique in the whole campaign.
+    pub id: String,
+    pub label: String,
+    /// What happens right away.
+    pub reply: Vec<StoryLine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -254,6 +285,9 @@ pub struct Mission {
     /// The story after the debrief.
     #[serde(default)]
     pub outro: Vec<StoryLine>,
+    /// Asked after the outro.
+    #[serde(default)]
+    pub choice: Option<Choice>,
 }
 
 impl Mission {
@@ -277,6 +311,9 @@ pub struct Act {
     pub title: String,
     pub blurb: String,
     pub missions: Vec<Mission>,
+    /// What became of everybody, for the act that ends the campaign.
+    #[serde(default)]
+    pub ending: Vec<StoryLine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -330,7 +367,18 @@ impl Campaign {
         self.codex.iter().find(|e| e.id == id)
     }
 
-    /// Catches typos in mission files: unknown signals or Codex entries, duplicates.
+    pub fn choices(&self) -> impl Iterator<Item = &Choice> {
+        self.missions().filter_map(|(_, m)| m.choice.as_ref())
+    }
+
+    /// Every story line: intros, outros, replies and the ending.
+    fn story_lines(&self) -> impl Iterator<Item = &StoryLine> {
+        let replies = self.choices().flat_map(|c| &c.options).flat_map(|o| &o.reply);
+        let missions = self.missions().flat_map(|(_, m)| m.intro.iter().chain(&m.outro));
+        missions.chain(replies).chain(self.acts.iter().flat_map(|a| &a.ending))
+    }
+
+    /// Catches typos in mission files: unknown signals, Codex entries or choices, duplicates.
     fn validate(&self) -> Result<(), String> {
         let mut ids = std::collections::BTreeSet::new();
         for (_, m) in self.missions() {
@@ -353,6 +401,16 @@ impl Campaign {
                         return Err(format!("{}: unknown signal {n}", m.id));
                     }
                 }
+            }
+        }
+        for line in self.story_lines() {
+            let known = match &line.when {
+                When::Always => true,
+                When::Chose(id) => self.choices().flat_map(|c| &c.options).any(|o| o.id == *id),
+                When::Undecided(id) => self.choices().any(|c| c.id == *id),
+            };
+            if !known {
+                return Err(format!("unknown choice in {:?}", line.when));
             }
         }
         Ok(())
@@ -388,6 +446,7 @@ pub fn semantic(name: &str) -> Option<Semantic> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mission::progress::Progress;
 
     #[test]
     fn campaign_loads_and_validates() {
@@ -410,15 +469,55 @@ mod tests {
         for id in LONG {
             assert!(c.mission(id).is_some(), "no mission {id}");
         }
+        // What a player hears depends on their choices, so count every version.
+        let mut players = vec![Progress::default()];
+        for choice in c.choices() {
+            players.extend(
+                choice
+                    .options
+                    .iter()
+                    .map(|o| Progress { choices: [(choice.id.clone(), o.id.clone())].into(), ..Default::default() }),
+            );
+        }
+        assert!(players.len() > 2, "there's a choice with two answers");
+        let check = |what: &str, lines: &[StoryLine], limit: usize| {
+            for p in &players {
+                let words = |l: &StoryLine| l.text.split_whitespace().count();
+                let words: usize = lines.iter().filter(|l| p.hears(l)).map(words).sum();
+                assert!(words <= limit, "{what} has {words} words for {:?}", p.choices);
+                assert!(lines.is_empty() || words > 0, "{what} is empty for {:?}", p.choices);
+            }
+        };
         for (_, m) in c.missions() {
             let factor = if LONG.contains(&m.id.as_str()) { 2 } else { 1 };
-            for (part, lines, limit) in [("intro", &m.intro, 60), ("outro", &m.outro, 40)] {
-                let words: usize = lines.iter().map(|l| l.text.split_whitespace().count()).sum();
-                assert!(words <= limit * factor, "{}: the {part} has {words} words", m.id);
-                for l in lines {
-                    assert!(!l.text.trim().is_empty(), "{}: empty line in the {part}", m.id);
-                    assert!(!l.text.contains('→'), "{}: the UI font has no arrow", m.id);
-                }
+            check(&format!("{}: the intro", m.id), &m.intro, 60 * factor);
+            check(&format!("{}: the outro", m.id), &m.outro, 40 * factor);
+            for o in m.choice.iter().flat_map(|c| &c.options) {
+                check(&format!("{}: the reply to {}", m.id, o.id), &o.reply, 40);
+            }
+        }
+        let last = c.acts.last().unwrap();
+        assert!(!last.ending.is_empty(), "the campaign needs an ending");
+        check("the ending", &last.ending, 150);
+        for l in c.story_lines() {
+            assert!(!l.text.trim().is_empty(), "an empty line by {:?}", l.speaker);
+            assert!(!l.text.contains('→'), "the UI font has no arrow: {}", l.text);
+        }
+    }
+
+    /// Whatever they answered, nobody hears two versions of the same news, or none.
+    #[test]
+    fn every_version_of_a_line_has_its_counterparts() {
+        let c = Campaign::load().unwrap();
+        let mut scenes: Vec<&[StoryLine]> = c.missions().flat_map(|(_, m)| [&m.intro[..], &m.outro[..]]).collect();
+        scenes.extend(c.acts.iter().map(|a| &a.ending[..]));
+        for choice in c.choices() {
+            for lines in &scenes {
+                let count = |when: When| lines.iter().filter(|l| l.when == when).count();
+                let undecided = count(When::Undecided(choice.id.clone()));
+                let chose: Vec<usize> = choice.options.iter().map(|o| count(When::Chose(o.id.clone()))).collect();
+                assert!(chose.iter().all(|&n| n == chose[0]), "{}: {chose:?} lines, {:?}", choice.id, lines[0].text);
+                assert!(undecided <= chose[0]);
             }
         }
     }
