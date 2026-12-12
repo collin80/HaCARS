@@ -26,6 +26,7 @@
 //! - `HACARS_CRACK=1` runs Crack on the drafted ID after six seconds and gives it
 //!   and Transmit the car's key;
 //! - `HACARS_FLOOD="25F#0000010000000000"` then sends that frame every 5 ms;
+//! - `HACARS_SOUND=1` plays sound, which scripted runs otherwise don't;
 //! - `HACARS_ORBIT="2.4,0.25,7"` aims the orbit camera (yaw, pitch, distance).
 
 use std::collections::VecDeque;

@@ -10,7 +10,7 @@ default-run = "hacars"
 can_core.workspace = true
 vehicle_sim.workspace = true
 can_bridge.workspace = true
-bevy = { version = "0.20.1", default-features = false, features = ["3d"] }
+bevy = { version = "0.20.1", default-features = false, features = ["3d", "bevy_audio", "wav"] }
 bevy_egui = "0.43.1"
 serde = { version = "1.0.230", features = ["derive"] }
 ron = "0.12.3"

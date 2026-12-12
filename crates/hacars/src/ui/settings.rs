@@ -1,6 +1,6 @@
 //! The settings window.
 
-use bevy_egui::egui::{self, DragValue, Grid, RichText};
+use bevy_egui::egui::{self, DragValue, Grid, RichText, Slider};
 
 use super::UiState;
 use super::palette::{DIM, bad};
@@ -52,6 +52,18 @@ pub(super) fn settings_window(
                             ui.selectable_value(&mut s.quality, quality, quality.label());
                         }
                         ui.weak("shadows and smooth edges");
+                    });
+                    ui.end_row();
+
+                    ui.label("Volume");
+                    ui.horizontal(|ui| {
+                        let mut percent = s.volume * 100.0;
+                        if ui.add(Slider::new(&mut percent, 0.0..=100.0).integer().suffix("%")).changed() {
+                            s.volume = percent / 100.0;
+                        }
+                        if s.volume == 0.0 {
+                            ui.weak("off");
+                        }
                     });
                     ui.end_row();
 

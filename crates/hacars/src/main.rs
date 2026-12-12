@@ -5,6 +5,7 @@
 //! inject. The viewed bus is bridged to a SocketCAN interface (vcan0 by
 //! default), so real tools see exactly what the game shows.
 
+mod audio;
 mod camera;
 mod car_view;
 mod controls;
@@ -119,10 +120,18 @@ fn main() -> AppExit {
     let sim = SimHandle::spawn(world, args.vcan);
 
     App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window { title: "HaCARs".into(), resolution: (1600u32, 900u32).into(), ..default() }),
-            ..default()
-        }))
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "HaCARs".into(),
+                        resolution: (1600u32, 900u32).into(),
+                        ..default()
+                    }),
+                    ..default()
+                })
+                .set(AssetPlugin { file_path: audio::assets_dir(), ..default() }),
+        )
         .add_plugins(EguiPlugin::default())
         .insert_resource(sync::Sim(sim))
         .insert_resource(sync::NetRes(net))
@@ -133,6 +142,7 @@ fn main() -> AppExit {
             daylight::DaylightPlugin,
             car_view::CarViewPlugin,
             camera::CameraPlugin,
+            audio::AudioPlugin,
             controls::ControlsPlugin,
             ui::UiPlugin,
             devtools::DevToolsPlugin,

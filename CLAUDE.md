@@ -48,7 +48,8 @@ A make's CAN layout is data (`VehicleLayout`), and code finds signals by `Semant
 - `sim/runner.rs` runs the world on its own thread. Once per frame `sync.rs` locks it briefly and copies out `Latest` (a snapshot) and the bus `Capture`s (`FrameSet::Pull`). Rendering, camera and input read those (`FrameSet::Apply`). The UI changes the world by collecting commands while drawing and applying them afterwards in `ui/mod.rs`.
 - Everything random is seeded. When adding a random choice, use separate dice or draw after the existing ones, or every existing city and mission changes.
 - Progress and settings go through `store.rs`, which replaces files in one step and sets unreadable ones aside. New fields need a serde default, or old saves stop loading.
-- The scene has no asset files: cars and buildings are built from primitives in code.
+- The scene has no asset files: cars and buildings are built from primitives in code. The sounds in `crates/hacars/assets/sounds/` are made by `scripts/make-sounds.py`; change the script, not the files.
+- Sound (`audio.rs`) follows the car on camera, never the viewed tap, or it gives away the fleet missions.
 
 ### Missions
 

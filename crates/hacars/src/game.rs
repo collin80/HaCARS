@@ -14,6 +14,7 @@ use vehicle_sim::reference::kestrel_sparrow;
 use vehicle_sim::{DriverInput, GearSelector, TurnStalk, VehicleLayout};
 use vehicle_sim::{VehicleOutputs, VehicleState};
 
+use crate::audio::Cue;
 use crate::camera::Focus;
 use crate::mission::data::{Campaign, Check, Goal, Mission, Tool};
 use crate::mission::grade::{self, Verdict};
@@ -65,6 +66,7 @@ impl Plugin for GamePlugin {
             show_ending: false,
             codex_selected: None,
             notice: self.notice.clone(),
+            cues: Vec::new(),
         })
         .insert_resource(DriverSeat::default())
         .add_systems(
@@ -167,6 +169,8 @@ pub struct Game {
     pub codex_selected: Option<String>,
     /// A short message for the player (saves, exports, errors).
     pub notice: Option<String>,
+    /// What the player should hear, until `audio.rs` plays it.
+    pub cues: Vec<Cue>,
 }
 
 impl Game {
@@ -312,14 +316,20 @@ impl Game {
         }
         match verdict {
             Verdict::Correct => {
-                active.done[i] = true;
+                if !std::mem::replace(&mut active.done[i], true) {
+                    self.cues.push(Cue::Solved);
+                }
                 active.feedback[i] = None;
             }
-            Verdict::Wrong(why) => active.feedback[i] = Some(why),
+            Verdict::Wrong(why) => {
+                active.feedback[i] = Some(why);
+                self.cues.push(Cue::Wrong);
+            }
         }
         if !active.finished && active.done.iter().all(|&d| d) {
             active.finished = true;
             active.show_debrief = true;
+            self.cues.push(Cue::Finished);
             let id = active.id.clone();
             // Whoever plays it again may decide again.
             let choice = self.campaign.mission(&id).and_then(|(_, m)| m.choice.as_ref());
@@ -338,6 +348,7 @@ impl Game {
         let out = scene.outputs;
         let Some(mission) = self.mission().cloned() else { return };
         let Some(active) = self.active.as_mut() else { return };
+        let had_failed = active.failed.is_some();
         if mission.quiet && scene.alerted && !active.finished {
             active.failed = Some(Failure::Noticed);
         }
@@ -345,6 +356,9 @@ impl Game {
             active.failed = Some(Failure::Escaped);
         }
         if active.failed.is_some() {
+            if !had_failed {
+                self.cues.push(Cue::Failed);
+            }
             return;
         }
         active.seen_locked |= out.doors_locked;
@@ -685,6 +699,7 @@ mod tests {
             show_ending: false,
             codex_selected: None,
             notice: None,
+            cues: Vec::new(),
         }
     }
 
@@ -709,6 +724,16 @@ mod tests {
         game.record(0, Verdict::Correct);
         let active = game.active.as_ref().unwrap();
         assert!(active.failed == Some(Failure::Noticed) && !active.done[0]);
+        assert_eq!(game.cues, [Cue::Failed], "heard once");
+    }
+
+    #[test]
+    fn a_right_answer_is_heard_once() {
+        let mut game = playing("a5-new-locks");
+        game.record(0, Verdict::Wrong("no".into()));
+        game.record(0, Verdict::Correct);
+        game.record(0, Verdict::Correct);
+        assert_eq!(game.cues, [Cue::Wrong, Cue::Solved]);
     }
 
     /// Only a forgery that the old key would have got through counts, and the car

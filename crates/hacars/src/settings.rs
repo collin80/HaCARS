@@ -62,6 +62,8 @@ impl Quality {
 pub struct Settings {
     pub text_scale: f32,
     pub quality: Quality,
+    /// 0 (silent) to 1.
+    pub volume: f32,
     /// Status colours that don't need red and green told apart.
     pub colour_blind: bool,
     /// The player's car in free play.
@@ -77,6 +79,7 @@ impl Default for Settings {
         Self {
             text_scale: 1.0,
             quality: Quality::default(),
+            volume: 0.7,
             colour_blind: false,
             car: MissionCar::default(),
             time: TimeOfDay::default(),
@@ -104,10 +107,11 @@ impl Settings {
         store::save(&store::dir().ok_or("no home directory")?, FILE, self)
     }
 
-    /// A text size typed into the file mustn't make the game unusable.
+    /// A number typed into the file mustn't make the game unusable.
     fn sane(mut self) -> Self {
         let (min, max) = (TEXT_SCALES[0], TEXT_SCALES[TEXT_SCALES.len() - 1]);
         self.text_scale = if self.text_scale.is_finite() { self.text_scale.clamp(min, max) } else { 1.0 };
+        self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, 1.0) } else { Self::default().volume };
         self
     }
 }
@@ -158,6 +162,13 @@ mod tests {
     fn silly_text_sizes_are_corrected() {
         for (typed, used) in [(0.0, 0.8), (99.0, 1.5), (1.15, 1.15), (f32::NAN, 1.0)] {
             assert_eq!(Settings { text_scale: typed, ..Default::default() }.sane().text_scale, used);
+        }
+    }
+
+    #[test]
+    fn silly_volumes_are_corrected() {
+        for (typed, used) in [(-1.0, 0.0), (50.0, 1.0), (0.3, 0.3), (f32::NAN, 0.7)] {
+            assert_eq!(Settings { volume: typed, ..Default::default() }.sane().volume, used);
         }
     }
 }

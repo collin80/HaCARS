@@ -32,11 +32,13 @@ use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
 use bevy::render::render_resource::BlendState;
 use bevy::window::PrimaryWindow;
+use bevy_egui::egui::output::OutputEvent;
 use bevy_egui::egui::{self, LayerId, RichText, Ui, UiBuilder};
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPrimaryContextPass, PrimaryEguiContext};
 use can_core::{BusEvent, CanId};
 use vehicle_sim::ids::{Alert, AlertKind};
 
+use crate::audio::Cue;
 use crate::camera::{CameraRig, Focus, MainCamera};
 use crate::controls::{self, TimeCommand};
 use crate::game::{DriverSeat, Game};
@@ -324,6 +326,13 @@ fn draw_ui(
         if !open {
             game.notice = None;
         }
+    }
+
+    let clicked = ctx.output(|o| {
+        o.events.iter().any(|e| matches!(e, OutputEvent::Clicked(w) if w.typ != egui::WidgetType::TextEdit))
+    });
+    if clicked {
+        game.cues.push(Cue::Click);
     }
 
     // Give the 3-D camera whatever the panels left.

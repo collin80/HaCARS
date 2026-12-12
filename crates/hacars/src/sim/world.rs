@@ -147,6 +147,17 @@ pub struct Lamps {
     pub brake: bool,
 }
 
+/// What its engine is doing, as far as you'd hear.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EngineView {
+    Real {
+        rpm: f64,
+        throttle: f64,
+    },
+    /// It has no real engine, only an acceleration (m/s²).
+    Pulling(f64),
+}
+
 /// Everything the renderer and the world UI need about one car.
 #[derive(Clone, Debug)]
 pub struct CarView {
@@ -160,6 +171,7 @@ pub struct CarView {
     /// The lamps are what its body module does (or it's parked), not a guess from its driving.
     /// (Only for drawing: it would tell which cars have a hidden tap.)
     pub real_lamps: bool,
+    pub engine: EngineView,
     pub look: CarLook,
     pub plate: String,
     pub tapped: bool,
@@ -1222,6 +1234,13 @@ impl World {
                     wheel_spin: car.wheel_spin,
                     lamps,
                     real_lamps: car.full.is_some() || (car.curb > 0.0 && car.v == 0.0),
+                    engine: match &car.full {
+                        Some(full) => {
+                            let s = full.vehicle.state();
+                            EngineView::Real { rpm: s.engine_rpm, throttle: s.throttle }
+                        }
+                        None => EngineView::Pulling(car.accel),
+                    },
                     look: car.look.clone(),
                     plate: car.plate.clone(),
                     tapped: car.tapped() && !self.anonymous_taps,

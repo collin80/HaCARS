@@ -367,6 +367,13 @@ hacars/
   - Headlights draw a beam on the road. Only the cars nearest the camera get a real light as well: 2, 6 or 12 of them, depending on the graphics setting.
   - The simulation doesn't know the time, so no bus data changes. After dark, simple cars are drawn with their headlights on, whatever their driver's habit. A fully simulated car shows what its body module does, so the switch and forged frames still work. A test checks that no such car drives unlit in a dark mission, where it would stand out.
   - The frame rate on integrated graphics isn't measured yet. That's step 6.
+- **2026-12-12: M7: sound** (step 5 of §14).
+  - `audio.rs` plays the car **on camera**: two engine loops that crossfade and follow the revs, tyre noise that follows the speed, and the indicator relay. It fades with the camera's distance and stops while paused. The console clicks, and has sounds for a right answer, a wrong one, a finished mission and a failed one (`Game::cues`).
+  - A tapped car's engine note comes from its real revs. An untapped car has none, so its note comes from driving the same gearbox at its speed. A test keeps the two close, so a tap can't be heard.
+  - The first asset files: `crates/hacars/assets/sounds/`. All are synthesised by `scripts/make-sounds.py`, which needs only Python and always makes the same files, so there's nothing to license. They're WAV, about 0.5 MB in all.
+  - `audio::assets_dir` looks next to the program first, then in the source tree. Missing files or no sound device only mean silence.
+  - A volume setting. Scripted screenshots are silent unless `HACARS_SOUND` is set.
+  - On Linux, building now needs the ALSA headers.
 
 ## 7. Risks & Mitigations
 
@@ -504,17 +511,17 @@ The story bible is [`STORY.md`](STORY.md): cast, timeline, what's revealed when,
 
 The test for everything here is the milestone's own: ready to show other people.
 
-**Already there:** the campaign story for Acts 0 to 5, DBC export, saved progress, a settings screen (step 2) and night (step 4). **Missing:** sound.
+**Already there:** the campaign story for Acts 0 to 5, DBC export, saved progress, a settings screen (step 2), night (step 4) and sound (step 5).
 
 Each step can be built and committed on its own.
 
 1. **Playtest and fix.** Play every mission by hand, starting with *Shut the hatch*, *New locks* and *Signed off*, which only tests have played. Best done by someone new to the game. It runs alongside the other steps.
-2. **Safe saves and settings.** *Done 2026-12-12, except volume, which comes with step 5.* The first to build: later steps need somewhere to keep their settings, and playtesters need progress they can trust.
+2. **Safe saves and settings.** *Done 2026-12-12, volume with step 5.* The first to build: later steps need somewhere to keep their settings, and playtesters need progress they can trust.
    - Write the save to a temporary file and rename it. Keep a copy of a save that can't be read: today the game starts fresh and the next save overwrites it. Add a progress reset that asks first, and keeps `makes_seed`.
    - A settings screen, stored apart from progress: text size, volume, graphics quality, colours that work for colour-blind players, and the free-play car and city.
 3. **Finish the story.** *Done 2026-12-12.* The two decisions below, a log where messages can be read again, and an ending screen.
 4. **Night.** *Done 2026-12-12.* Each mission has a fixed time of day; free play lets the player choose. Headlight beams, street lamps, lit windows, with few dynamic lights. **Visual only:** traffic must not switch its headlights on because it's dark, or the bus data of existing missions changes.
-5. **Sound.** With a volume setting. The first asset files (see below): an engine loop whose pitch follows the real revs, indicator clicks, tyres and interface sounds. Needs Bevy's `audio` feature. Sound follows the **car on camera**, never the selected tap, or it gives away the fleet missions.
+5. **Sound.** *Done 2026-12-12.* With a volume setting. The first asset files (see below): an engine loop whose pitch follows the real revs, indicator clicks, tyres and interface sounds. Needs Bevy's `audio` feature. Sound follows the **car on camera**, never the selected tap, or it gives away the fleet missions.
 6. **Show-ready check.** 1080p at 60 fps on integrated graphics, one full run on a fresh save, and screenshots in the README.
 
 **Asset files** (decided 2026-12-12). Until now the scene had none. Now it may:
