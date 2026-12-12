@@ -198,7 +198,7 @@ hacars/
 | **M5** | Fleet & Gateway | Act 3 (gateway, ISO-TP/UDS, security access, IDS) + Act 4 fleet missions; procedural makes; story writing begins | Acts 0–4 playable as training missions |
 | **M6** | Modern Architecture | Act 5: CAN FD gameplay, E2E profiles, authenticated messages, deeper UDS; FD over the bridge | The professional-level content is playable |
 | **M7** | Story & Polish | Campaign story layered onto missions, audio, day/night, save/load, settings, DBC export | Ready to show other people |
-| **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging | Release builds on all three platforms |
+| **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14) | Release builds on all three platforms |
 
 **M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
 
@@ -478,4 +478,36 @@ The **attack half** of Act 5 is built and playable (see the 2026-12-12 log entry
 The story bible is [`STORY.md`](STORY.md): cast, timeline, what's revealed when, and the rules for writing mission text. It combines the three early ideas (a new hire at a test range, a tampered ride-share fleet, and switching from attack to defence) into one campaign.
 
 - Missions stay **data-driven** (RON), so dialogue can be added without code changes: a mission's `intro` and `outro` are lists of lines with a `speaker` and a `text`.
-- `story_flags` (choices that matter later) wait for M7.
+- `story_flags` (choices that matter later) come with M7, step 3 (§14).
+
+---
+
+## 14. M7: Story & Polish (planned 2026-12-12)
+
+The test for everything here is the milestone's own: ready to show other people.
+
+**Already there:** the campaign story for Acts 0 to 5, DBC export, and saved progress. **Missing:** sound, night, settings, and a way to pick the free-play car without a command-line flag.
+
+Each step can be built and committed on its own.
+
+1. **Playtest and fix.** Play every mission by hand, starting with *Shut the hatch*, *New locks* and *Signed off*, which only tests have played. Best done by someone new to the game. It runs alongside the other steps.
+2. **Safe saves and settings.** The first to build: later steps need somewhere to keep their settings, and playtesters need progress they can trust.
+   - Write the save to a temporary file and rename it. Keep a copy of a save that can't be read: today the game starts fresh and the next save overwrites it. Add a progress reset that asks first, and keeps `makes_seed`.
+   - A settings screen, stored apart from progress: text size, volume, graphics quality, colours that work for colour-blind players, and the free-play car and city.
+3. **Finish the story.** The two decisions below, a log where messages can be read again, and an ending screen.
+4. **Night.** Each mission has a fixed time of day; free play lets the player choose. Headlight beams, street lamps, lit windows, with few dynamic lights. **Visual only:** traffic must not switch its headlights on because it's dark, or the bus data of existing missions changes.
+5. **Sound.** The first asset files (see below): an engine loop whose pitch follows the real revs, indicator clicks, tyres and interface sounds. Needs Bevy's `audio` feature. Sound follows the **car on camera**, never the selected tap, or it gives away the fleet missions.
+6. **Show-ready check.** 1080p at 60 fps on integrated graphics, one full run on a fresh save, and screenshots in the README.
+
+**Asset files** (decided 2026-12-12). Until now the scene had none. Now it may:
+- **While developing: loose files** in `crates/hacars/assets/`, loaded by path through Bevy's `AssetServer`. The folder comes with step 5, the first that needs it.
+- **In releases: one pack file** (M8), a ZIP with our own extension such as `hacars.pak`, read by a small `AssetReader` of ours. It's registered as the default asset source before `DefaultPlugins`, so the paths in the code stay the same. If the pack turns out small, it can be built into the program instead.
+- **Finding the folder:** Bevy looks next to the program unless cargo started it, so `target/debug/hacars` run directly (as for the scripted screenshots) wouldn't find `crates/hacars/assets/`. Set the location ourselves. A missing file must not stop the game: it warns and goes on without.
+- **Licences:** CC0 or similarly free only, with the source of every file in `assets/CREDITS.md`.
+- **What stays in code:** the generated city, the mission text (compiled in), and for now the cars, whose paint, wheels and lamps are driven from code. glTF models are possible later; Bevy's loader is already in the build.
+
+**Story decisions** (details in `STORY.md`, section 10):
+- **John resigns.** The lab's new disclosure policy is the last thing he does there.
+- **The player decides whether to tell Brandt that Hilda has made contact.** The answer is a `story_flag` in the saved progress. It changes later lines, never a puzzle, a hint or which missions open.
+
+**Not in M7:** challenge modes, daily seeds, DBC import and door animations. Packaging is M8. Checking CAN FD over a live vcan is still M6 and needs Linux.
