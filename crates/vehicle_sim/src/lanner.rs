@@ -12,6 +12,8 @@
 //!   message was left without, so it can still be forged.
 //! - The weakness is where the key is kept. The cluster needs it to check those
 //!   messages, and its diagnostics will [read it out](NETWORK_KEY_DID) to anyone.
+//! - A cluster [setting](KEY_READOUT_DID) puts the key behind security access.
+//!   Cars leave the factory without it.
 //! - The cure for a leaked key is a new one: the cluster has a workshop
 //!   [routine](ROTATE_KEY_ROUTINE) that re-keys the whole car.
 //! - The radio sits on a classic bus, and gets only classic messages.
@@ -23,7 +25,7 @@ use std::time::Duration;
 
 use can_core::{AuthSpec, BusId, CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
 
-use crate::diag::{DidSource, MemoryRegion, Routine};
+use crate::diag::{DidSource, MemoryRegion, Routine, Setting};
 use crate::ids::IdsSpec;
 use crate::layout::{BusSpec, EcuKind, MessageSpec, Route, Semantic, SignalRole, VehicleLayout, open_to_diagnostics};
 use crate::reference::kestrel_diag;
@@ -37,6 +39,8 @@ pub const MEDIA: BusId = BusId(2);
 pub const NETWORK_KEY_DID: u16 = 0x0410;
 /// Where the same key sits in the cluster's memory (ReadMemoryByAddress).
 pub const NETWORK_KEY_ADDRESS: u32 = 0x2000_0410;
+/// Whether the key can be read by anyone (1) or only once unlocked (0).
+pub const KEY_READOUT_DID: u16 = 0x0412;
 /// The cluster's routine that gives the car a new network key.
 pub const ROTATE_KEY_ROUTINE: u16 = 0x0411;
 
@@ -49,6 +53,7 @@ pub fn kestrel_lanner() -> VehicleLayout {
         d.key.xor ^= 0x6A35;
         if d.ecu == EcuKind::Cluster {
             d.dids.push((NETWORK_KEY_DID, DidSource::NetworkKey));
+            d.dids.push((KEY_READOUT_DID, DidSource::Setting(Setting::KeyReadout)));
             // The same key also sits in plain memory, so ReadMemoryByAddress
             // reaches it even if someone ever hid the data identifier.
             d.memory.push(MemoryRegion { start: NETWORK_KEY_ADDRESS, source: DidSource::NetworkKey });

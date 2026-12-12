@@ -154,6 +154,9 @@ pub enum Check {
     /// The player keeps forging with a key the car has since replaced, and the
     /// car mustn't meet `goal`. Frames it would never have believed don't count.
     Resist { goal: Goal, hold: f64 },
+    /// Try to read the network key both ways, by data ID and by address, and be
+    /// refused both times.
+    KeyReadRefused,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

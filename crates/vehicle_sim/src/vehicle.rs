@@ -12,7 +12,7 @@ use can_core::auth::complete_freshness;
 use can_core::uds::FUNCTIONAL_ID;
 use can_core::{Bus, BusEvent, BusId, CanFrame, CanId, MacKey, NodeId, RollingCounter, SimTime};
 
-use crate::diag::{Context, DiagServer, Routine};
+use crate::diag::{Context, DiagServer, KeyRefusals, Routine};
 use crate::diag_router::DiagRouter;
 use crate::dynamics::{self, VehicleParams};
 use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
@@ -79,6 +79,8 @@ pub struct VehicleStats {
     /// When the car last refused a frame from the player only because its key
     /// had been changed: with an earlier key it would have believed it.
     pub last_outdated: Option<SimTime>,
+    /// What came of reading the network key over diagnostics.
+    pub key_refusals: KeyRefusals,
 }
 
 #[derive(Clone, Debug)]
@@ -400,6 +402,7 @@ impl Vehicle {
                 key: &self.key.bytes(),
                 rng: &mut self.diag_rng,
                 started: None,
+                key_refusals: &mut self.stats.key_refusals,
             };
             server.on_frame(&event.frame, event.timestamp, &mut ctx);
             started = ctx.started.or(started);

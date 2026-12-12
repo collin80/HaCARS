@@ -336,6 +336,10 @@ hacars/
   - Transmit used to refuse any key that didn't fit the latest frames. It now also looks for older frames the key fits, so a retired key is refused by the car rather than by the tool.
   - The cluster's seed rule (rotate by 12, XOR `1414`) can be done by hand: move the last hex digit to the front. The briefing gives it, because the player is there with permission.
   - Codex: `routine-control`, `re-keying`.
+- **2026-12-12: M6: closing the key leak.** New mission "Shut the hatch", before "New locks": read the key, close the leak, and be refused. Next: flashing.
+  - `Setting::KeyReadout`, data ID `0412` on the Lanner's cluster. `01`, the factory setting, is as before. With `00` the network key needs an unlocked ECU, by data ID and by address alike. The older cars don't have it. A scan of `04xx` finds one more data ID than it did.
+  - `Check::KeyReadRefused` looks at `VehicleStats::key_refusals`: for each way to the key, whether the last attempt was refused. The car keeps that, not the UDS tab, so clearing the conversation doesn't matter and real tools count. The player has to leave the unlocked session first, because an unlocked tester may still read the key.
+  - The switch of sides and Kestrel's workshop notes moved to this mission. "New locks" now happens on a car whose hatch is still open, since its player has to read the key first.
 
 ## 7. Risks & Mitigations
 
@@ -409,7 +413,7 @@ Comes after the Fleet act and introduces current automotive practice (all fictio
 ### Status and remaining work (M6)
 The **attack half** of Act 5 is built and playable (see the 2026-12-12 log entry): four parked Lanner missions from reading a 64-byte FD frame to forging an authenticated one, ending at the leaked key. What follows is the **defender finale**, where the player switches sides and hardens the car against their own Acts 2–5 attacks, as `STORY.md` describes. Decided direction: the full finale including flashing, and attacks that are *demonstrably refused* rather than merely a config read-back.
 
-**Done (2026-12-12):** the vertical slice: RoutineControl, key rotation, `Resist`, *New locks* and its tests. **Left:** the close-the-leak setting, flashing, `KeyReadRefused`, *Shut the hatch*, *Signed off*, and the `secure-programming` Codex entry. *New locks* ends by pointing out that `0410` gives away the new key too; check that text once *Shut the hatch* comes before it.
+**Done (2026-12-12):** the vertical slice: RoutineControl, key rotation, `Resist`, *New locks* and its tests; then the close-the-leak setting, `KeyReadRefused` and *Shut the hatch*. **Left:** flashing, *Signed off*, and the `secure-programming` Codex entry.
 
 **Phase 1 — sim foundations (`can_core` + `vehicle_sim`).**
 - **RoutineControl (`0x31`)** in `can_core::uds` (`routine_request`, `describe`) and `diag.rs`, gated on extended session + unlock.

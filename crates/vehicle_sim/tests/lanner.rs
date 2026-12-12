@@ -7,7 +7,7 @@ use can_core::auth::noisy_tail;
 use can_core::isotp::{IsoTpConfig, IsoTpLink};
 use can_core::{BusEvent, BusId, CanFrame, CanId, MacKey, find_checksums, find_counters};
 use vehicle_sim::lanner::{
-    BODY, DRIVE, MEDIA, NETWORK_KEY_ADDRESS, NETWORK_KEY_DID, ROTATE_KEY_ROUTINE, kestrel_lanner,
+    BODY, DRIVE, KEY_READOUT_DID, MEDIA, NETWORK_KEY_ADDRESS, NETWORK_KEY_DID, ROTATE_KEY_ROUTINE, kestrel_lanner,
 };
 use vehicle_sim::reference::kestrel_sparrow;
 use vehicle_sim::{DemoDriver, DriverInput, LayoutError, RejectReason, Semantic, TurnStalk, Vehicle, VehicleConfig};
@@ -412,6 +412,48 @@ fn a_new_key_takes_a_session_and_an_unlocked_cluster() {
     assert_eq!(ask_cluster(&mut v, &[0x22, 4, 0x10])[3..], second, "still given away");
     ask_cluster(&mut v, &start);
     assert!(![key, second].contains(&v.network_key()), "another one every time");
+}
+
+/// One setting closes both ways to the key, for everyone but an unlocked tester.
+#[test]
+fn the_key_can_be_put_behind_security_access() {
+    use can_core::uds::{read_memory_request, read_request, write_request};
+    use vehicle_sim::diag::KeyRefusals;
+    let mut v = lanner(3);
+    let key = v.network_key();
+    let (by_id, by_address) = (read_request(NETWORK_KEY_DID), read_memory_request(NETWORK_KEY_ADDRESS, 16));
+    let one_byte = read_memory_request(NETWORK_KEY_ADDRESS + 7, 1);
+    let refused = |v: &Vehicle| v.stats().key_refusals;
+    let close = write_request(KEY_READOUT_DID, &[0]);
+
+    assert_eq!(ask_cluster(&mut v, &read_request(KEY_READOUT_DID)), [0x62, 4, 0x12, 1], "open from the factory");
+    ask_cluster(&mut v, &[0x10, 3]);
+    assert_eq!(ask_cluster(&mut v, &close), [0x7F, 0x2E, 0x33]);
+    unlock_cluster(&mut v);
+    assert_eq!(ask_cluster(&mut v, &write_request(KEY_READOUT_DID, &[2])), [0x7F, 0x2E, 0x31]);
+    assert_eq!(ask_cluster(&mut v, &close), [0x6E, 4, 0x12]);
+
+    // Still unlocked, so it's still readable.
+    assert_eq!(ask_cluster(&mut v, &by_id)[3..], key);
+    assert_eq!(ask_cluster(&mut v, &by_address)[1..], key);
+    assert_eq!(refused(&v), KeyRefusals::default());
+
+    ask_cluster(&mut v, &[0x10, 1]);
+    assert_eq!(ask_cluster(&mut v, &by_id), [0x7F, 0x22, 0x33]);
+    assert_eq!(refused(&v), KeyRefusals { by_data_id: true, by_address: false });
+    // Not even next to something harmless, or a byte at a time.
+    assert_eq!(ask_cluster(&mut v, &[0x22, 4, 0, 4, 0x10]), [0x7F, 0x22, 0x33]);
+    assert_eq!(ask_cluster(&mut v, &one_byte), [0x7F, 0x23, 0x33]);
+    assert_eq!(ask_cluster(&mut v, &by_address), [0x7F, 0x23, 0x33]);
+    assert_eq!(refused(&v), KeyRefusals { by_data_id: true, by_address: true });
+    assert_eq!(ask_cluster(&mut v, &[0x22, 4, 0])[0], 0x62, "the rest is as open as before");
+
+    // Whoever can unlock the cluster can open it again.
+    unlock_cluster(&mut v);
+    ask_cluster(&mut v, &write_request(KEY_READOUT_DID, &[1]));
+    ask_cluster(&mut v, &[0x10, 1]);
+    assert_eq!(ask_cluster(&mut v, &by_id)[3..], key);
+    assert!(!refused(&v).by_data_id);
 }
 
 /// The car goes on working, the old key is worthless, and the new one isn't.

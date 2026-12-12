@@ -184,6 +184,24 @@ pub(super) fn mission_card(
                             hold
                         )));
                     }
+                    Check::KeyReadRefused => {
+                        let refused = latest.car.stats.key_refusals;
+                        ui.horizontal_wrapped(|ui| {
+                            for (way, refused) in
+                                [("By data ID", refused.by_data_id), ("By address", refused.by_address)]
+                            {
+                                ui.label(format!("{way}:"));
+                                if refused {
+                                    ui.colored_label(GOOD, "refused");
+                                } else {
+                                    ui.weak("not refused yet");
+                                }
+                            }
+                            if ui.small_button("Open UDS").clicked() {
+                                actions.push(Action::OpenTab(Tab::Uds));
+                            }
+                        });
+                    }
                     Check::Resist { goal, hold } => {
                         ui.horizontal_wrapped(|ui| {
                             ui.label("Keep sending with the old key. Frames that were never any good don't count.");

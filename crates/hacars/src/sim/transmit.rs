@@ -288,7 +288,7 @@ mod tests {
             .log()
             .filter_map(|e| if let Entry::Response(r) = &e.entry { Some(r.clone()) } else { None })
             .collect();
-        assert_eq!(answers.iter().map(|a| a[2]).collect::<Vec<_>>(), [0x00, 0x10], "{answers:?}");
+        assert_eq!(answers.iter().map(|a| a[2]).collect::<Vec<_>>(), [0x00, 0x10, 0x12], "{answers:?}");
         let key = MacKey::new(answers[1][3..].try_into().unwrap());
         assert_eq!(full.vehicle.network_key(), key.bytes());
         assert_eq!(Target::Ecu(3).id(), CanId::Standard(0x7E3));

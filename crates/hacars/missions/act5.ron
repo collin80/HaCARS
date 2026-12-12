@@ -161,6 +161,51 @@ Which is where this stops being an attack, and starts being the report that shou
             ],
         ),
         (
+            id: "a5-shut-the-hatch",
+            title: "Shut the hatch",
+            car: Lanner,
+            scenario: Parked,
+            bus: Some(0),
+            intro: [
+                (speaker: Kestrel, text: "The Range is authorised to service this vehicle. The workshop procedure is attached."),
+                (speaker: John, text: "First time they've ever sent us anything but a lawyer's letter. Let's use it."),
+            ],
+            briefing: "You've changed sides. You know how the Lanner's network key gets out: the cluster reads it to anyone who asks. Now stop it.
+
+This time you're expected, and Kestrel has sent the workshop's notes for the cluster, 7E3. To unlock it, take the seed, move its last hex digit to the front, and XOR the result with 1414. (Seed 12AB turns into B12A, and the key is A53E.) Data ID 0412 then decides who may read the network key: 01 is anyone, which is how the car leaves the factory, and 00 is only a tester that has unlocked the cluster.
+
+Don't take the notes' word for it. A fix counts when the attack that used to work doesn't any more, and you know two ways to that key. Try them both, as somebody who hasn't unlocked anything.",
+            objectives: [
+                (
+                    prompt: "Show the leak is there: read this car's network key and type its 16 bytes.",
+                    check: ReadKey,
+                    hints: [
+                        "It's the same leak as in Proof of sender, but every car has its own key.",
+                        "In the UDS tab, ask the cluster, 7E3, for the data ID that gave you the key last time.",
+                        "Read data ID 0410 from 7E3 and type the 16 bytes that follow 62 04 10.",
+                    ],
+                ),
+                (
+                    prompt: "Close the leak, then try to read the key by data ID and by address. Both must be refused.",
+                    check: KeyReadRefused,
+                    hints: [
+                        "Writing takes an extended session and an unlocked ECU, as in Shared secret, and the rule for the key is in the briefing. Once you've written the setting, remember who you are: an unlocked tester may still read everything.",
+                        "Ask 7E3: Extended, tick \"Keep the session alive\", then Get seed. Move the seed's last digit to the front, put that and 14 14 into the XOR calculator, press \"Use as key\", and send the key. Then data ID 0412, value 00, Write.",
+                        "Press Default to leave the session, which locks the cluster again. Now read data ID 0410, and read memory at 20000410 for 16 bytes. Both answers should say security access denied.",
+                    ],
+                ),
+            ],
+            debrief: "Two ways in, one lock, and both now answer 33: security access denied. Trying both was the point. Had the setting covered only the data ID, the memory read would have gone on handing out the key behind it, and a test of the front door alone would have passed.
+
+You also had to stop being the mechanic before the test meant anything. While you were unlocked, the cluster told you everything, as it should.
+
+It's a setting, though, not a cure. Whoever knows the workshop's rule can unlock the cluster and set it back to 01. And it does nothing about the keys already read: yours still signs a perfect 200 km/h.",
+            outro: [
+                (speaker: Kestrel, text: "The readout is closed. We consider the matter resolved."),
+                (speaker: John, text: "They said that last time."),
+            ],
+        ),
+        (
             id: "a5-new-locks",
             title: "New locks",
             car: Lanner,
@@ -168,14 +213,14 @@ Which is where this stops being an attack, and starts being the report that shou
             bus: Some(0),
             codex: ["routine-control", "re-keying"],
             intro: [
-                (speaker: Kestrel, text: "The Range is authorised to service this vehicle. The workshop procedure is attached."),
+                (speaker: Anton, text: "So the key can't be read any more. What about the people who already have it?"),
                 (speaker: Hilda, text: "1. The key is out. 2. Nobody can take it back. 3. So make it worthless."),
             ],
-            briefing: "You've changed sides. The key that signs the Lanner's speed has leaked, and a copied key can't be un-copied. What you can do is change the lock: give the car a new key, so that every copy of the old one is just sixteen bytes.
+            briefing: "Shutting the hatch keeps the next thief out. It does nothing about a key that has already been read, and a copied key can't be un-copied. What you can do is change the lock: give the car a new key, so that every copy of the old one is just sixteen bytes.
 
-This time you're expected, and Kestrel has sent the workshop's notes for the cluster, 7E3. To unlock it, take the seed, move its last hex digit to the front, and XOR the result with 1414. (Seed 12AB turns into B12A, and the key is A53E.) Once it's unlocked, routine 0411 draws a new network key and gives it to every ECU in the car.
+This Lanner came off the line before anybody changed its settings, so its key is still there for the asking. The cluster, 7E3, unlocks as before: take the seed, move its last hex digit to the front, and XOR the result with 1414. (Seed 12AB turns into B12A, and the key is A53E.) Once it's unlocked, routine 0411 draws a new network key and gives it to every ECU in the car.
 
-Don't take the notes' word for it. A fix counts when the attack that used to work doesn't any more. So attack first, as you did last time, with the key this car gives away today. Then change the lock underneath your own forgery.",
+The same rule applies: a fix counts when the old attack fails. So attack first, as you did last time, with the key this car gives away today. Then change the lock underneath your own forgery.",
             objectives: [
                 (
                     prompt: "Show the attack works: at least 200 km/h on the cluster for two seconds, using the key this car has now.",
@@ -200,7 +245,7 @@ Don't take the notes' word for it. A fix counts when the attack that used to wor
 
 The new key was drawn inside the car and never crossed the bus. Every ECU that signs or checks got it at the same moment, because a car where half of them have the old key has no speedometer at all.
 
-And this is only half a repair. Read 0410 again: the cluster hands over the new key as politely as it did the old one. Changing the lock makes the stolen copy worthless, and taking the key off the doormat stops the next theft. A car needs both.",
+On this car it's only half a repair, because its hatch is still open. Read 0410 again: the cluster hands over the new key as politely as it did the old one. Changing the lock makes the stolen copy worthless, and shutting the hatch stops the next theft. A car needs both.",
             outro: [
                 (speaker: Hilda, text: "I had a demonstration planned for launch day. I'd sooner they saw this one."),
                 (speaker: John, text: "Write it up. All of it, and her name goes first."),

@@ -95,6 +95,8 @@ pub struct Scene<'a> {
     pub escaped: bool,
     /// The car is refusing forgeries that it would have believed before its key was changed.
     pub outdated: bool,
+    /// Both ways to read the network key were refused when last tried.
+    pub key_refused: bool,
 }
 
 /// How long a refused forgery counts as "now".
@@ -223,7 +225,7 @@ impl Game {
             Check::ReadKey => grade::grade_key(&self.network_key, answer),
             Check::PickTap | Check::PickCar => return, // see report()
             Check::FlipBits(_) => return,              // checked live by the lesson widget
-            Check::Cause { .. } | Check::Resist { .. } => return, // checked live by tick_goals
+            Check::Cause { .. } | Check::Resist { .. } | Check::KeyReadRefused => return, // checked live by tick_goals
         };
         let correct = verdict == Verdict::Correct;
         if correct && matches!(mission.objectives[i].check, Check::FindSignal(_)) {
@@ -295,6 +297,12 @@ impl Game {
             let (goal, hold, resist) = match &objective.check {
                 Check::Cause { goal, hold } => (goal, hold, false),
                 Check::Resist { goal, hold } => (goal, hold, true),
+                Check::KeyReadRefused => {
+                    if scene.key_refused && scene.on_target {
+                        newly_done.push(i);
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             if active.done[i] {
@@ -367,6 +375,7 @@ fn tick_goals(mut game: ResMut<Game>, latest: Res<Latest>, time: Res<Time>) {
         on_target: game.target.is_none() || game.target == latest.active,
         escaped: latest.escaped,
         outdated: latest.car.stats.last_outdated.is_some_and(|t| latest.car.now - t < OUTDATED_FOR),
+        key_refused: latest.car.stats.key_refusals.by_data_id && latest.car.stats.key_refusals.by_address,
     };
     // The player can give the car a new key, and that's then the right answer.
     if scene.on_target
@@ -545,7 +554,15 @@ mod tests {
     use super::*;
 
     fn scene(outputs: &VehicleOutputs) -> Scene<'_> {
-        Scene { outputs, state: None, alerted: false, on_target: true, escaped: false, outdated: false }
+        Scene {
+            outputs,
+            state: None,
+            alerted: false,
+            on_target: true,
+            escaped: false,
+            outdated: false,
+            key_refused: false,
+        }
     }
 
     fn playing(id: &str) -> Game {
@@ -636,6 +653,16 @@ mod tests {
         assert_eq!(held(&game), 0.0, "it was believed");
         game.tick_goals(&Scene { outdated: true, ..scene(&calm) }, 10.0);
         assert!(game.active.as_ref().unwrap().done[1]);
+    }
+
+    #[test]
+    fn the_key_has_to_be_refused_not_just_unread() {
+        let mut game = playing("a5-shut-the-hatch");
+        let calm = VehicleOutputs::default();
+        game.tick_goals(&scene(&calm), 1.0);
+        assert!(!game.active.as_ref().unwrap().done[1]);
+        game.tick_goals(&Scene { key_refused: true, ..scene(&calm) }, 0.1);
+        assert_eq!(game.active.as_ref().unwrap().done, [false, true]);
     }
 
     #[test]

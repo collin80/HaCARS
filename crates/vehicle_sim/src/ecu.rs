@@ -246,12 +246,14 @@ impl Ecu for BodyControlModule {
     fn setting(&self, setting: Setting) -> Option<u8> {
         match setting {
             Setting::AutoLockKph => Some(self.auto_lock_kph),
+            Setting::KeyReadout => None,
         }
     }
 
     fn set_setting(&mut self, setting: Setting, value: u8) {
         match setting {
             Setting::AutoLockKph => self.auto_lock_kph = value,
+            Setting::KeyReadout => {}
         }
     }
 
@@ -275,11 +277,13 @@ pub struct InstrumentCluster {
     gear: Option<Gear>,
     last_speed: Option<SimTime>,
     odometer_km: f64,
+    /// See [`Setting::KeyReadout`]. Cars leave the factory with it open.
+    key_readout: u8,
 }
 
 impl InstrumentCluster {
     pub fn new(odometer_km: f64) -> Self {
-        Self { speed_kph: 0.0, rpm: 0.0, gear: None, last_speed: None, odometer_km }
+        Self { speed_kph: 0.0, rpm: 0.0, gear: None, last_speed: None, odometer_km, key_readout: 1 }
     }
 }
 
@@ -313,6 +317,20 @@ impl Ecu for InstrumentCluster {
             self.speed_kph = 0.0;
         }
         self.odometer_km += self.speed_kph * dt.as_secs_f64() / 3600.0;
+    }
+
+    fn setting(&self, setting: Setting) -> Option<u8> {
+        match setting {
+            Setting::KeyReadout => Some(self.key_readout),
+            Setting::AutoLockKph => None,
+        }
+    }
+
+    fn set_setting(&mut self, setting: Setting, value: u8) {
+        match setting {
+            Setting::KeyReadout => self.key_readout = value,
+            Setting::AutoLockKph => {}
+        }
     }
 
     fn report(&self, out: &mut VehicleOutputs) {

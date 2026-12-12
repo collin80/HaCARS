@@ -3,7 +3,7 @@
 An educational 3D game (Rust + Bevy) about reverse engineering and manipulating automotive CAN bus traffic.
 See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 
-## Status: M5 ("Fleet & Gateway") done: Acts 0 to 4 are playable, with their story. M6 (Act 5, modern cars) is under way: a CAN FD car with end-to-end protection and authenticated messages, diagnostics over CAN FD (reach the ECUs even from the classic bus), and reading memory by address. Act 5's attack missions are now playable — read a 64-byte frame, forge the one message that still trusts a tidy frame, and find the leaked key that forges the signed ones. The defence has begun: give the car a new key and watch your own forgery fail. The rest of the finale is still to come
+## Status: M5 ("Fleet & Gateway") done: Acts 0 to 4 are playable, with their story. M6 (Act 5, modern cars) is under way: a CAN FD car with end-to-end protection and authenticated messages, diagnostics over CAN FD (reach the ECUs even from the classic bus), and reading memory by address. Act 5's attack missions are now playable — read a 64-byte frame, forge the one message that still trusts a tidy frame, and find the leaked key that forges the signed ones. The defence has begun: close the leak, give the car a new key, and watch your own attacks fail. The rest of the finale is still to come
 
 | Crate | What it is |
 |---|---|

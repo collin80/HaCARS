@@ -210,3 +210,35 @@ fn new_locks() {
         assert!(fooled == 0 && refused > 1900, "seed {seed}: {fooled}, {refused}");
     }
 }
+
+/// Close the leak, stop being the mechanic, and find both ways to the key shut.
+#[test]
+fn shut_the_hatch() {
+    let by_address = can_core::uds::read_memory_request(0x2000_0410, 16);
+    for seed in 0..4 {
+        let mut p = Play::start("a5-shut-the-hatch", seed);
+        assert_eq!((p.check(0), p.check(1)), (&Check::ReadKey, &Check::KeyReadRefused));
+        assert!(p.world.view_bus(DRIVE));
+        p.run(500);
+        let refused = |p: &Play| {
+            let r = p.world.active_snapshot().stats.key_refusals;
+            (r.by_data_id, r.by_address)
+        };
+        let key = p.world.active_full().unwrap().vehicle.network_key();
+        assert_eq!(p.ask(CLUSTER, &[0x22, 0x04, 0x10])[0][3..], key);
+
+        p.ask(CLUSTER, &[0x10, 3]);
+        let answer = p.ask(CLUSTER, &[0x27, 1]).remove(0);
+        let [hi, lo] = briefed_key([answer[2], answer[3]]);
+        assert_eq!(p.ask(CLUSTER, &[0x27, 2, hi, lo]), [[0x67, 2]]);
+        assert_eq!(p.ask(CLUSTER, &[0x2E, 0x04, 0x12, 0]), [[0x6E, 0x04, 0x12]]);
+        assert_eq!(p.ask(CLUSTER, &[0x22, 0x04, 0x10])[0][3..], key, "still unlocked");
+        assert_eq!(refused(&p), (false, false));
+
+        p.ask(CLUSTER, &[0x10, 1]);
+        assert_eq!(p.ask(CLUSTER, &[0x22, 0x04, 0x10]), [[0x7F, 0x22, 0x33]]);
+        assert_eq!(refused(&p), (true, false), "one way isn't both");
+        assert_eq!(p.ask(CLUSTER, &by_address), [[0x7F, 0x23, 0x33]]);
+        assert_eq!(refused(&p), (true, true), "seed {seed}");
+    }
+}

@@ -28,12 +28,16 @@ pub const LOCKOUT: Duration = Duration::from_secs(10);
 pub enum Setting {
     /// The speed at which the body module locks the doors (km/h).
     AutoLockKph,
+    /// Whether the network key can be read without unlocking (1), as it left
+    /// the factory, or only by an unlocked tester (0).
+    KeyReadout,
 }
 
 impl Setting {
     fn allows(self, value: u8) -> bool {
         match self {
             Self::AutoLockKph => (5..=120).contains(&value),
+            Self::KeyReadout => value <= 1,
         }
     }
 }
@@ -61,6 +65,13 @@ pub enum DidSource {
 pub enum Routine {
     /// Draw a new network key and give it to every ECU.
     RotateNetworkKey,
+}
+
+/// For each way to the network key, whether the last to try it was refused.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyRefusals {
+    pub by_data_id: bool,
+    pub by_address: bool,
 }
 
 /// How a key follows from a seed. Deliberately weak, like many early ones.
@@ -114,6 +125,7 @@ pub(crate) struct Context<'a> {
     pub rng: &'a mut SimRng,
     /// Set to the routine that was started, for the car to carry out.
     pub started: Option<Routine>,
+    pub key_refusals: &'a mut KeyRefusals,
 }
 
 #[derive(Clone, Debug)]
@@ -218,7 +230,12 @@ impl DiagServer {
         }
     }
 
-    fn read(&self, body: &[u8], ctx: &Context) -> Result<Vec<u8>, Nrc> {
+    /// Whether the key stays behind the lock for this tester.
+    fn withholds(&self, source: &DidSource, ctx: &Context) -> bool {
+        *source == DidSource::NetworkKey && !self.unlocked && ctx.ecu.setting(Setting::KeyReadout) == Some(0)
+    }
+
+    fn read(&self, body: &[u8], ctx: &mut Context) -> Result<Vec<u8>, Nrc> {
         if body.is_empty() || body.len() % 2 != 0 {
             return Err(Nrc::IncorrectLength);
         }
@@ -229,6 +246,12 @@ impl DiagServer {
                 vec![self.session as u8]
             } else {
                 let Some((_, source)) = ctx.spec.dids.iter().find(|(d, _)| *d == number) else { continue };
+                if *source == DidSource::NetworkKey {
+                    ctx.key_refusals.by_data_id = self.withholds(source, ctx);
+                    if ctx.key_refusals.by_data_id {
+                        return Err(Nrc::SecurityAccessDenied);
+                    }
+                }
                 value_of(source, ctx)
             };
             out.extend(id);
@@ -240,7 +263,7 @@ impl DiagServer {
 
     /// ReadMemoryByAddress: like reading a data identifier, but by raw address.
     /// Open, like reading is, which is exactly how a secret in memory leaks.
-    fn read_memory(&self, body: &[u8], ctx: &Context) -> Result<Vec<u8>, Nrc> {
+    fn read_memory(&self, body: &[u8], ctx: &mut Context) -> Result<Vec<u8>, Nrc> {
         let (address, size) = uds::memory_address_and_size(body).ok_or(Nrc::IncorrectLength)?;
         if size == 0 || size > MAX_MEMORY_READ {
             return Err(Nrc::RequestOutOfRange);
@@ -250,6 +273,12 @@ impl DiagServer {
             let end = region.start + bytes.len() as u32;
             let last = address.checked_add(size).ok_or(Nrc::RequestOutOfRange)?;
             if address >= region.start && last <= end {
+                if region.source == DidSource::NetworkKey {
+                    ctx.key_refusals.by_address = self.withholds(&region.source, ctx);
+                    if ctx.key_refusals.by_address {
+                        return Err(Nrc::SecurityAccessDenied);
+                    }
+                }
                 let from = (address - region.start) as usize;
                 return Ok([&[sid::READ_MEMORY + sid::RESPONSE], &bytes[from..from + size as usize]].concat());
             }
