@@ -12,3 +12,5 @@ pub mod progress;
 mod act3_tests;
 #[cfg(test)]
 mod act4_tests;
+#[cfg(test)]
+mod act5_tests;

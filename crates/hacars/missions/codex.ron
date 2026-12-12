@@ -194,4 +194,28 @@ Publish so that owners can protect themselves, and think hard before you hand ou
 And if you're the one who gets the report: answer it.",
         real_world: Some("curl https://example.com/.well-known/security.txt      # where many companies say how to report a flaw (RFC 9116)"),
     ),
+    (
+        id: "can-fd",
+        title: "CAN FD",
+        body: "CAN with Flexible Data-rate: the same bus, but a frame can carry up to 64 bytes instead of 8, and the data part is sent at a higher bit rate. The length field no longer counts bytes one by one past 8; it steps 12, 16, 20, 24, 32, 48, 64, so not every size is legal. A classic controller can't read these frames and will treat them as errors, so a car keeps its FD messages on buses where every node understands them. Makers use the room to pack a whole subsystem's state into one message.",
+        real_world: Some("ip link set vcan0 mtu 72                 # an interface that carries CAN FD\ncansend vcan0 0A1##1112233...            # the ## marks an FD frame"),
+    ),
+    (
+        id: "e2e",
+        title: "End-to-end protection",
+        body: "A receiver that trusts any well-formed frame will believe a forgery. End-to-end protection adds three things to a message so a receiver can tell a current, intact frame from a stale or corrupt one: a checksum over the data, a counter that steps every frame, and a data ID, a per-message constant that goes into the checksum but is never sent. Two messages with the same bytes then have different checksums, so a frame copied from one ID can't be replayed onto another. It catches mistakes and stale frames. It does not prove who sent the frame: anyone who works out the scheme can produce all three. That takes authentication.",
+        real_world: Some("// modelled on AUTOSAR E2E profiles (CRC + counter + Data ID)"),
+    ),
+    (
+        id: "secoc",
+        title: "Authenticated messages",
+        body: "To prove a frame came from a node that holds a secret key, the sender appends a MAC: a message authentication code, computed with the key over the frame's contents and a freshness value. The freshness value counts up and never repeats, so a captured frame can't be replayed even once its counter has come round again. Only a few bytes of the MAC are sent, and only the messages that matter are protected, to leave room and time. Capturing frames tells you nothing about the key; without it you cannot make a MAC that checks out. The whole scheme is only as safe as the key: if it can be read out somewhere, the protection is gone.",
+        real_world: Some("// modelled on AUTOSAR SecOC (truncated MAC + freshness value)"),
+    ),
+    (
+        id: "memory-read",
+        title: "Reading memory",
+        body: "UDS service 23, ReadMemoryByAddress, hands back the bytes at an address in an ECU's memory. It's meant for development and for reading fault data, and like reading a data identifier it often needs no session and no unlocking. If a secret lives in plain memory, this reaches it even when the data identifier that also exposes it is taken away. A control that only reads looks harmless, which is exactly why what sits behind it matters.",
+        real_world: Some("// UDS 0x23: request address + length, receive the raw bytes"),
+    ),
 ]

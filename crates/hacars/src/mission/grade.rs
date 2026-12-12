@@ -80,6 +80,23 @@ pub fn grade_text<S: AsRef<str>>(answers: &[S], text: &str) -> Verdict {
     }
 }
 
+/// Grades the car's 16-byte network key, typed as hex. Spaces, colons and a
+/// single `0x` are ignored, so a value pasted from the diagnostics readout fits.
+pub fn grade_key(key: &[u8; 16], text: &str) -> Verdict {
+    let t = text.trim();
+    let t = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
+    let hex: String = t.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if hex.len() != 32 {
+        return Verdict::Wrong("A key is 16 bytes: 32 hex digits. Read the whole thing out of the diagnostics.".into());
+    }
+    let given: Vec<u8> = (0..16).map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap()).collect();
+    if given == key {
+        Verdict::Correct
+    } else {
+        Verdict::Wrong("Those aren't the car's key bytes. Read them again from the cluster.".into())
+    }
+}
+
 /// Checks a reading against the value in the most recent frame of the right
 /// message, which is what the player can see too.
 pub fn grade_reading(
@@ -201,6 +218,17 @@ mod tests {
         let text = |t| super::grade_text(&["ABS 2.07"], t) == super::Verdict::Correct;
         assert!(text("abs2.07") && text("\"ABS 2.07\"") && !text("ABS 2.08") && !text(""));
         assert_eq!(super::grade_text(&["4B4D"], "0x4b4d"), super::Verdict::Correct);
+    }
+
+    #[test]
+    fn keys() {
+        let key: [u8; 16] = std::array::from_fn(|i| (i as u8) * 17);
+        // The same bytes, however they're spaced or cased.
+        assert_eq!(grade_key(&key, "00112233445566778899AABBCCDDEEFF"), Verdict::Correct);
+        assert_eq!(grade_key(&key, "00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff"), Verdict::Correct);
+        assert_eq!(grade_key(&key, "0x00112233445566778899aabbccddeeff"), Verdict::Correct);
+        wrong(grade_key(&key, "00112233445566778899AABBCCDDEE"), "32 hex digits");
+        wrong(grade_key(&key, "ffffffffffffffffffffffffffffffff"), "key bytes");
     }
 
     use super::*;

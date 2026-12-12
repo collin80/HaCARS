@@ -42,7 +42,7 @@ impl Play {
     }
 
     /// Asks with the UDS tool and returns the answers.
-    fn ask(&mut self, target: Target, request: &[u8]) -> Vec<Vec<u8>> {
+    pub(super) fn ask(&mut self, target: Target, request: &[u8]) -> Vec<Vec<u8>> {
         let now = self.world.now();
         self.tester().clear_log();
         self.tester().request(target, request, now);

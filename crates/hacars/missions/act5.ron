@@ -1,0 +1,163 @@
+// Act 5: "Modern Architecture". Kestrel's next platform, the CAN FD Lanner,
+// wants proof of who sent each message. The player reads a 64-byte frame, forges
+// the one message that still trusts a tidy frame, hits the wall where the rest
+// are signed, finds the key the cluster gives away, and forges a signed frame
+// with it. The weakness is never the maths; it's where the key is kept.
+(
+    number: 5,
+    title: "Modern Architecture",
+    blurb: "A newer car answers the old tricks with proof of sender: a checksum isn't enough any more, there's a signature. Read a frame that holds a whole subsystem, find what it takes to forge a signed message, and learn that the only flaw left is a leaked key.",
+    missions: [
+        (
+            id: "a5-first-fd",
+            title: "The next platform",
+            car: Lanner,
+            scenario: Parked,
+            bus: Some(0),
+            codex: ["can-fd"],
+            intro: [
+                (speaker: John, text: "Kestrel's next car, the Lanner, is here before it ships. It wants proof of who sent each message, not just a well-formed frame. We get to test it the way everyone else will."),
+                (speaker: Narrator, text: "This time Hilda's old report is on the table, not buried."),
+            ],
+            briefing: "You're parked in the silver Lanner on Market Avenue. Its Drive and Body buses are CAN FD: a frame holds up to 64 bytes, not 8, so each ECU packs almost everything it knows into one message.
+
+To your signal database this is a make of its own, Kestrel Next, and nothing you saved for the older cars fits it. So start over, as in Act 1, but with everything you've learned since. You have the pedals and the radar gun.
+
+Find the engine speed.",
+            objectives: [
+                (
+                    prompt: "Define this car's engine-speed signal in the Signals tab.",
+                    check: FindSignal(["EngineRpm"]),
+                    hints: [
+                        "Nothing you saved for a Kestrel fits this make. Work as in Act 1: in Park, press the throttle, and watch which bytes climb with the revs and settle back when you lift off.",
+                        "It's the engine's frame on the Drive bus, 0A1: 64 bytes, nearly all of them constant. The revs are two bytes well inside the frame, not at the front. Try both byte orders on the plot; the right one is smooth.",
+                        "0A1, bytes 8 and 9, little-endian, 16 bits, scale 0.25. At idle they read B8 0B: 0x0BB8 = 3000, times 0.25 = 750 rpm.",
+                    ],
+                ),
+            ],
+            debrief: "The revs are bytes 8 and 9 of 0A1, little-endian, times 0.25. On the old cars that message was eight bytes; here it carries the whole powertrain, most of it never moving. CAN FD buys the room, and makers fill it.
+
+The lookalikes were in the same frame: byte 12 is the throttle, which follows your foot at once, and byte 17 is engine load. The method is unchanged. Only the frames got bigger.
+
+The first two bytes aren't a value. They're a checksum, and the next byte counts up. This car guards its messages.",
+            outro: [
+                (speaker: John, text: "Same ideas, bigger frames. Nothing you knew about Kestrels carried over to this one."),
+            ],
+        ),
+        (
+            id: "a5-e2e",
+            title: "End to end",
+            car: Lanner,
+            scenario: Parked,
+            bus: Some(0),
+            codex: ["e2e"],
+            intro: [
+                (speaker: Anton, text: "If it's really safer, show me the old tricks don't work on it. Start with the revs, the way you showed me on the Sparrow."),
+            ],
+            briefing: "Make the Lanner's cluster show a lie, as you did in Act 2: force the engine speed up while the car sits still.
+
+It won't be as easy. The engine's frame protects itself now, the way the unknown make did in Act 4: a checksum over the data, a counter that steps every frame, and a data ID folded into the checksum that never appears on the bus. A plain forged frame is thrown out.
+
+Crack it, then out-send the real engine.",
+            objectives: [
+                (
+                    prompt: "Make the cluster show at least 4000 rpm for three seconds.",
+                    check: Cause(goal: ClusterRpmAtLeast(4000.0), hold: 3.0),
+                    hints: [
+                        "Build the engine frame by hand and it's refused. The note under Transmit says why: the checksum, or the counter. Both have to be right on every frame.",
+                        "Run Crack on 0A1 with a batch of captured frames. It recovers a CRC-16, the counter in byte 2, and the hidden data ID that goes into the CRC. Turn on Auto counter and Auto checksum so each frame you send is fresh and valid.",
+                        "Build 0A1 with your EngineRpm signal set to 5000, let the counter continue the sequence seen on the bus, and send repeating every 5 ms or faster onto the Drive bus.",
+                    ],
+                ),
+            ],
+            debrief: "Same lie as Act 2, over three new checks. The data ID is the only new idea: a constant that both ends know and fold into the checksum, so a frame copied onto another ID fails. Crack runs the CRC backwards to recover it from a handful of frames.
+
+None of it proves who sent the frame. Anyone who works out the scheme can produce the checksum, the counter and the data ID, which is exactly what you just did.
+
+The engine's message trusted you because it asks for nothing more. Try the same on the speed, and you'll meet what does.",
+            outro: [
+                (speaker: John, text: "The engine still believes a tidy frame. One message was left the old way; the ones that move the car weren't."),
+            ],
+        ),
+        (
+            id: "a5-signed",
+            title: "Proof of sender",
+            car: Lanner,
+            scenario: Parked,
+            bus: Some(0),
+            codex: ["secoc", "memory-read"],
+            intro: [
+                (speaker: Anton, text: "Now the speed. Do to this car what was done to mine."),
+                (speaker: John, text: "It won't be the same. This one asks the sender to prove who it is."),
+            ],
+            briefing: "Forge the speed the way you forged the revs, and every frame is refused, however carefully you fix the counter and checksum. The speed message, 0B2, carries something the engine's didn't.
+
+That something is a signature: a MAC, made with a secret key the sender holds. Capturing frames will never give you the key. But this car keeps the key somewhere it shouldn't, and its diagnostics will hand it over.
+
+First see the signature. Then go and read the key.",
+            objectives: [
+                (
+                    prompt: "How many bytes at the end of the speed frame 0B2 are a signature no checksum explains?",
+                    check: Number(answer: 4, tolerance: 0),
+                    hints: [
+                        "Forge 0B2 with the counter and checksum right, as you did for the revs, and it's still thrown out. Something in the frame isn't accounted for.",
+                        "Run Crack on 0B2. Besides the CRC and the counter, it flags a run of bytes at the very end that no checksum explains. That run is the MAC.",
+                        "Count the bytes in that tail: there are four. The engine's frame, 0A1, has none, which is why it gave way.",
+                    ],
+                ),
+                (
+                    prompt: "Read the car's network key and type its 16 bytes.",
+                    check: ReadKey,
+                    hints: [
+                        "A MAC takes the car's secret key. The cluster has to hold it to check these messages, and a cluster only shows things; it was never meant to guard a secret.",
+                        "In the UDS tab, read the cluster at 7E3. Data identifier 0410 returns the 16-byte key, with no session and no unlocking. ReadMemoryByAddress at address 20000410 reaches the same bytes.",
+                        "Read 0410, then type the 16 bytes it returns, in order, as hex.",
+                    ],
+                ),
+            ],
+            debrief: "The signature is AES-CMAC over the frame and a freshness value that never repeats, so a captured frame can't even be replayed. The maths is sound. You didn't break it; you walked around it.
+
+The key protects the brakes and the speed, and it sat behind a diagnostic on the cluster, the one ECU that only displays things. Reading a data identifier needs nothing, and reading memory needs nothing either, so taking the identifier away wouldn't have helped: the key was in plain memory too.
+
+A secret is only as safe as the quietest place it's kept.",
+            outro: [
+                (speaker: Hilda, text: "You found the key where I said it would be, four years ago. My name is Hilda. We should talk before they announce these cars."),
+            ],
+        ),
+        (
+            id: "a5-forge-auth",
+            title: "Signed, sealed",
+            car: Lanner,
+            scenario: Parked,
+            bus: Some(0),
+            intro: [
+                (speaker: Hilda, text: "The signature is sound. The key is not. Show them what one leaked key is worth."),
+            ],
+            briefing: "You have the key. Now make the parked Lanner's cluster show 200 km/h, the same lie as the Sparrow in Act 2, on a car that was built so you couldn't.
+
+The speed frame needs its MAC, and the MAC needs the key and the right freshness value. The counter you see on the bus is only the low byte of it; the rest counts up out of sight, and Crack can recover it from a captured frame once you give it the key.
+
+Sign the frame, and out-send the real ABS.",
+            objectives: [
+                (
+                    prompt: "Make the cluster show at least 200 km/h for three seconds.",
+                    check: Cause(goal: ClusterSpeedAtLeast(200.0), hold: 3.0),
+                    hints: [
+                        "Transmit has an Auto MAC option. Paste in the key you read, and it signs each frame on 0B2 for you.",
+                        "Give Crack the key and a captured 0B2 frame and it finds the full freshness value. Build 0B2 with your VehicleSpeed signal set to 220, and let the counter and freshness continue from the bus.",
+                        "Send repeating every 4 ms or faster onto the Drive bus. If frames start being rejected, the real ABS has caught up: recapture, let Crack find the freshness again, and continue.",
+                    ],
+                ),
+            ],
+            debrief: "A signed message, forged, on a car designed to refuse exactly that. The scheme held to the end. Only the key let you in, and the key was never the maths; it was a line in a diagnostic and a word in memory.
+
+That's the shape of almost every real break: not the cipher, but a key left somewhere it could be read, a service left open, a secret shared by every car of a make. A fix isn't a better MAC. It's keeping the key where nothing hands it out, and giving each car its own.
+
+Which is where this stops being an attack, and starts being the report that should have been answered.",
+            outro: [
+                (speaker: Narrator, text: "The speedometer reads 220 on a car that hasn't moved. Brandt reopens the file that afternoon."),
+                (speaker: John, text: "I should have sent it on. There were people I could have told, and I didn't."),
+            ],
+        ),
+    ],
+)

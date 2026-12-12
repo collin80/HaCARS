@@ -1,0 +1,133 @@
+//! Act 5 must be solvable the way its hints say, on the CAN FD Lanner.
+
+use can_core::{BusId, ByteOrder, MacKey, NodeId};
+use vehicle_sim::Semantic;
+use vehicle_sim::lanner::kestrel_lanner;
+
+use super::act3_tests::Play;
+use super::data::{Check, Goal};
+use super::grade::{Verdict, grade_key, grade_signal};
+use super::progress::PlayerSignal;
+use crate::sim::tester::Target;
+
+/// The cluster answers UDS on 7E3.
+const CLUSTER: Target = Target::Ecu(3);
+
+/// Drive, the FD bus that carries the engine's and the ABS's frames.
+const DRIVE: BusId = BusId(0);
+
+/// The engine speed can be defined off the 64-byte FD frame, as in Act 1.
+#[test]
+fn first_fd() {
+    let layout = kestrel_lanner();
+    let (msg, def) = layout.find(Semantic::EngineRpm).unwrap();
+    for seed in 0..4 {
+        let mut p = Play::start("a5-first-fd", seed);
+        let snap = p.world.active_snapshot();
+        assert!(snap.player_driving && snap.make == "Kestrel Next", "{} {}", snap.make, snap.model);
+
+        let mine = PlayerSignal {
+            id: msg.def.id.to_string(),
+            start_bit: def.start_bit,
+            length: def.length,
+            big_endian: def.byte_order == ByteOrder::BigEndian,
+            scale: def.scale,
+            ..Default::default()
+        };
+        assert_eq!(grade_signal(&layout, &[Semantic::EngineRpm], &mine), Verdict::Correct);
+        // The hints promise a big frame, with the revs well inside it.
+        assert_eq!((def.start_bit, def.length, def.scale), (64, 16, 0.25));
+
+        assert!(p.world.view_bus(DRIVE));
+        p.run(500);
+        let frame = p.log.iter().rev().find(|e| e.bus == DRIVE && e.frame.id() == msg.def.id).unwrap().frame;
+        assert!(frame.is_fd() && frame.len() == 64, "the engine rides in one 64-byte CAN FD frame");
+    }
+}
+
+/// The engine's frame has only end-to-end protection, so cracking the CRC and
+/// counter is enough to forge the revs, exactly as in Act 2.
+#[test]
+fn forge_rpm_with_crc_and_counter() {
+    let layout = kestrel_lanner();
+    let (msg, _) = layout.find(Semantic::EngineRpm).unwrap();
+    let rpm = msg.find(Semantic::EngineRpm).unwrap();
+    let counter = msg.counter_signal().unwrap();
+    let checksum = msg.checksum.unwrap();
+
+    let mut p = Play::start("a5-e2e", 1);
+    assert!(p.world.view_bus(DRIVE));
+    p.run(1000);
+    let last = p.log.iter().rev().find(|e| e.bus == DRIVE && e.frame.id() == msg.def.id).unwrap().frame;
+    let mut n = counter.extract_raw(last.data()).unwrap();
+
+    let mut held = 0;
+    for _ in 0..1000 {
+        let mut f = msg.def.empty_frame().unwrap();
+        rpm.encode(f.data_mut(), 5000.0).unwrap();
+        n = n.wrapping_add(1);
+        counter.insert_raw(f.data_mut(), n).unwrap();
+        checksum.apply(f.data_mut());
+        p.world.inject_active(DRIVE, f, NodeId::ATTACKER);
+        p.run(5);
+        held += u32::from(Goal::ClusterRpmAtLeast(4000.0).met(&p.world.active_snapshot().outputs));
+    }
+    assert!(held > 800, "cluster showed 4000+ rpm only {held} of 1000 times");
+}
+
+/// The speed frame's tail is a four-byte MAC, and the cluster hands the key out.
+#[test]
+fn the_key_is_there_for_the_reading() {
+    for seed in [3u64, 8] {
+        let mut p = Play::start("a5-signed", seed);
+        assert!(p.world.view_bus(DRIVE));
+        // Objective 0 counts the MAC bytes; objective 1 reads the key.
+        assert_eq!(*p.check(0), Check::Number { answer: 4.0, tolerance: 0.0 });
+        assert_eq!(*p.check(1), Check::ReadKey);
+
+        let key = p.world.active_full().unwrap().vehicle.network_key();
+        // Read data identifier 0410 from the cluster, as the hint says.
+        let answers = p.ask(CLUSTER, &[0x22, 0x04, 0x10]);
+        let reply = answers.iter().find(|r| r.starts_with(&[0x62, 0x04, 0x10])).expect("the cluster answers 0410");
+        assert_eq!(&reply[3..], &key[..], "seed {seed}: the readout is the key");
+
+        // Typing those 16 bytes, however spaced, is accepted.
+        let hex: String = key.iter().map(|b| format!("{b:02X} ")).collect();
+        assert_eq!(grade_key(&key, &hex), Verdict::Correct);
+    }
+}
+
+/// With the key, the authenticated speed frame can be forged: the capstone.
+#[test]
+fn forge_speed_with_the_key() {
+    let layout = kestrel_lanner();
+    let (msg, _) = layout.find(Semantic::VehicleSpeed).unwrap();
+    let speed = msg.find(Semantic::VehicleSpeed).unwrap();
+    let counter = msg.counter_signal().unwrap();
+    let auth = msg.auth.unwrap();
+    let checksum = msg.checksum.unwrap();
+
+    for seed in [1u64, 7] {
+        let mut p = Play::start("a5-forge-auth", seed);
+        assert!(p.world.view_bus(DRIVE));
+        let key = MacKey::new(p.world.active_full().unwrap().vehicle.network_key());
+        p.run(1000);
+        // The key and one captured frame give the full freshness value.
+        let last = p.log.iter().rev().find(|e| e.bus == DRIVE && e.frame.id() == msg.def.id).unwrap().frame;
+        let mut n = u64::from(auth.find_freshness(&key, msg.def.id, last.data(), counter).unwrap());
+
+        let mut held = 0;
+        for _ in 0..1000 {
+            let mut f = msg.def.empty_frame().unwrap();
+            speed.encode(f.data_mut(), 220.0).unwrap();
+            n += 1;
+            counter.insert_raw(f.data_mut(), n % 256).unwrap();
+            assert!(auth.apply(&key, msg.def.id, f.data_mut(), n as u32));
+            checksum.apply(f.data_mut());
+            p.world.inject_active(DRIVE, f, NodeId::ATTACKER);
+            p.run(4);
+            held += u32::from(Goal::ClusterSpeedAtLeast(200.0).met(&p.world.active_snapshot().outputs));
+        }
+        assert!(held > 800, "seed {seed}: cluster showed 200+ km/h only {held} of 1000 times");
+    }
+}

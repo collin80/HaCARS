@@ -139,6 +139,9 @@ pub enum Check {
     Text(Vec<String>),
     /// Type the car's VIN, which differs from game to game.
     Vin,
+    /// Type the car's network key (16 bytes, hex), read out of its diagnostics.
+    /// Like [`Vin`](Check::Vin), the answer differs from game to game.
+    ReadKey,
     /// Report the tap being viewed as the one on the target car.
     PickTap,
     /// Report the selected car as the target.
@@ -171,6 +174,8 @@ pub enum Speaker {
     Brandt,
     /// The car maker's official statements.
     Kestrel,
+    /// The researcher who wrote the Codex. She makes contact openly in Act 5.
+    Hilda,
     /// The messages nobody has put a name to.
     Unsigned,
 }
@@ -183,6 +188,7 @@ impl Speaker {
             Self::Anton => Some("Anton"),
             Self::Brandt => Some("Sgt. Brandt"),
             Self::Kestrel => Some("Kestrel"),
+            Self::Hilda => Some("Hilda"),
             Self::Unsigned => Some("Unsigned message"),
         }
     }
@@ -280,12 +286,13 @@ pub struct Campaign {
     pub codex: Vec<CodexEntry>,
 }
 
-const ACT_FILES: [(&str, &str); 5] = [
+const ACT_FILES: [(&str, &str); 6] = [
     ("act0.ron", include_str!("../../missions/act0.ron")),
     ("act1.ron", include_str!("../../missions/act1.ron")),
     ("act2.ron", include_str!("../../missions/act2.ron")),
     ("act3.ron", include_str!("../../missions/act3.ron")),
     ("act4.ron", include_str!("../../missions/act4.ron")),
+    ("act5.ron", include_str!("../../missions/act5.ron")),
 ];
 const CODEX_FILE: &str = include_str!("../../missions/codex.ron");
 

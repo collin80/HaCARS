@@ -115,6 +115,7 @@ pub(super) fn mission_card(
                     | Check::IdSet(_)
                     | Check::Text(_)
                     | Check::Vin
+                    | Check::ReadKey
                     | Check::Number { .. }
                     | Check::ReadValue { .. } => {
                         ui.horizontal(|ui| {

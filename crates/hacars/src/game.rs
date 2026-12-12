@@ -44,6 +44,7 @@ impl Plugin for GamePlugin {
             progress,
             layout: kestrel_sparrow(),
             vin: String::new(),
+            network_key: [0; 16],
             target: None,
             roster: Vec::new(),
             flees_at: None,
@@ -121,6 +122,8 @@ pub struct Game {
     pub layout: VehicleLayout,
     /// Its VIN, likewise.
     pub vin: String,
+    /// Its network key, for grading a key-read objective. Never shown.
+    pub network_key: [u8; 16],
     /// The car a fleet mission is about.
     pub target: Option<CarId>,
     /// The cars a fleet mission lists for the player.
@@ -211,6 +214,7 @@ impl Game {
             Check::IdSet(ids) => grade::grade_id_set(ids, answer),
             Check::Text(answers) => grade::grade_text(answers, answer),
             Check::Vin => grade::grade_text(&[&self.vin], answer),
+            Check::ReadKey => grade::grade_key(&self.network_key, answer),
             Check::PickTap | Check::PickCar => return, // see report()
             Check::FlipBits(_) => return,              // checked live by the lesson widget
             Check::Cause { .. } => return,             // checked live by tick_goals
@@ -474,6 +478,7 @@ fn start_pending(
     if let Some(full) = graded {
         game.layout = full.vehicle.layout().clone();
         game.vin = full.vehicle.vin().to_string();
+        game.network_key = full.vehicle.network_key();
     }
     let world_is_untapped = world.active().is_none();
     sim.0.restart(world);
@@ -534,6 +539,7 @@ mod tests {
             progress: Progress::default(),
             layout: kestrel_sparrow(),
             vin: String::new(),
+            network_key: [0; 16],
             target: None,
             roster: Vec::new(),
             flees_at: None,
