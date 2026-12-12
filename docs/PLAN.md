@@ -329,6 +329,13 @@ hacars/
   - `act5_tests.rs` plays all four headlessly over several seeds, the way the hints say: it defines the rpm signal, cracks and floods the CRC-only engine frame, reads the key off data ID 0410 through the in-game UDS tester, and forges the signed speed frame with the key and the recovered freshness. The sim mechanics underneath were already proven in `vehicle_sim/tests/lanner.rs`.
   - Still for M6: the defence/fix finale (RoutineControl, flashing, and a way for the player to harden the car), which the story's "switch of sides" needs. Not built yet.
 - **2026-12-12: Builds on macOS (Apple Silicon).** The whole workspace compiles and the game runs on an M1 Mac. `can_bridge` already gates SocketCAN behind `cfg(target_os = "linux")` and stubs the rest (`BridgeError::Unsupported`), so the only Linux-only part is the real-tool vcan bridge; the game and `hacars-cli` work everywhere. README now states the supported platforms.
+- **2026-12-12: M6: the defender finale, first slice.** The player changes sides: the new mission "New locks" has them forge the Lanner's speed, give the car a new key, and watch the same forgery fail. Next: closing the key leak and flashing.
+  - New UDS service **RoutineControl** (`0x31`), start only, in an extended session on an unlocked ECU. ECUs without routines (`DiagSpec::routines`) still answer "service not supported". The Lanner's cluster has one, `0411`, which draws a new network key. New keys have dice of their own, so nothing else changes. The UDS tab has a "Routine" control.
+  - After a re-key the receivers start from where the real senders are. Otherwise a forger who had run ahead would leave the car refusing its own ABS, with the forged speed stuck on the cluster.
+  - `Check::Resist` needs evidence, or junk frames would pass it. The car remembers its retired keys and where its receivers stood, and `VehicleStats::last_outdated` says when it last refused a frame that a retired key would have got through. If the car believes a forgery even once, the timer starts over; the mission doesn't fail, because forging first and re-keying underneath is the best way to play it.
+  - Transmit used to refuse any key that didn't fit the latest frames. It now also looks for older frames the key fits, so a retired key is refused by the car rather than by the tool.
+  - The cluster's seed rule (rotate by 12, XOR `1414`) can be done by hand: move the last hex digit to the front. The briefing gives it, because the player is there with permission.
+  - Codex: `routine-control`, `re-keying`.
 
 ## 7. Risks & Mitigations
 
@@ -400,7 +407,9 @@ Comes after the Fleet act and introduces current automotive practice (all fictio
 **Design consequence now:** `can_core::CanFrame` supports classic CAN and CAN FD from the start (`data` up to 64 bytes, `fd` and `brs` flags, valid FD lengths only), and the bus timing model accounts for the faster data phase. That avoids a painful refactor later.
 
 ### Status and remaining work (M6)
-The **attack half** of Act 5 is built and playable (see the 2026-12-12 log entry): four parked Lanner missions from reading a 64-byte FD frame to forging an authenticated one, ending at the leaked key. What's left is the **defender finale**, where the player switches sides and hardens the car against their own Acts 2–5 attacks, as `STORY.md` describes. Decided direction: the full finale including flashing, and attacks that are *demonstrably refused* rather than merely a config read-back.
+The **attack half** of Act 5 is built and playable (see the 2026-12-12 log entry): four parked Lanner missions from reading a 64-byte FD frame to forging an authenticated one, ending at the leaked key. What follows is the **defender finale**, where the player switches sides and hardens the car against their own Acts 2–5 attacks, as `STORY.md` describes. Decided direction: the full finale including flashing, and attacks that are *demonstrably refused* rather than merely a config read-back.
+
+**Done (2026-12-12):** the vertical slice: RoutineControl, key rotation, `Resist`, *New locks* and its tests. **Left:** the close-the-leak setting, flashing, `KeyReadRefused`, *Shut the hatch*, *Signed off*, and the `secure-programming` Codex entry. *New locks* ends by pointing out that `0410` gives away the new key too; check that text once *Shut the hatch* comes before it.
 
 **Phase 1 — sim foundations (`can_core` + `vehicle_sim`).**
 - **RoutineControl (`0x31`)** in `can_core::uds` (`routine_request`, `describe`) and `diag.rs`, gated on extended session + unlock.
@@ -409,7 +418,7 @@ The **attack half** of Act 5 is built and playable (see the 2026-12-12 log entry
 - **Flashing (`0x34`/`0x36`/`0x37`).** RequestDownload → block length, TransferData (sequence), RequestTransferExit → finalize; a completed transfer to the cluster's firmware region removes the key-read exposure permanently.
 
 **Phase 2 — mission mechanics (`hacars`).** Two new `Check`s:
-- `Resist { goal, hold }` — the inverse of `Cause`: passes when forged frames are present on the target ID but the car does **not** meet `goal` for `hold` seconds, and fails if it ever does. Needs the `Scene` to expose "attacker frames seen recently" so it can't be passed by doing nothing. Graded live in `tick_goals`.
+- `Resist { goal, hold }` — the inverse of `Cause`: passes when forged frames are present on the target ID but the car does **not** meet `goal` for `hold` seconds, and starts over if it ever does. Needs the `Scene` to expose "attacker frames seen recently" so it can't be passed by doing nothing. Graded live in `tick_goals`.
 - `KeyReadRefused` — watches the UDS tester read `0410` (and the memory address) and get a negative response. Light: no scene/attacker plumbing.
 
 **Phase 3 — content (appended to `act5.ron`; still Act 5).** A logical escalation, since the in-story attacker already holds the leaked key:

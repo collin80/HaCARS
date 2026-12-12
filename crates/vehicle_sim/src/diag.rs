@@ -2,14 +2,14 @@
 //!
 //! It answers requests and otherwise stays silent, so a car nobody is
 //! diagnosing has exactly the traffic it had before. Reading is open to
-//! anyone. Writing takes an **extended session** and an **unlocked** ECU: ask
-//! for a seed, answer with the right key. Three wrong keys shut the door for
+//! anyone. Writing, and starting a routine, take an **extended session** and an
+//! **unlocked** ECU: ask for a seed, answer with the right key. Three wrong keys shut the door for
 //! ten seconds, and a session nobody keeps alive ends after five.
 
 use std::time::Duration;
 
 use can_core::isotp::{IsoTpConfig, IsoTpLink, Pdu};
-use can_core::uds::{self, FUNCTIONAL_ID, Nrc, SUPPRESS_RESPONSE, Session, did, sid};
+use can_core::uds::{self, FUNCTIONAL_ID, Nrc, SUPPRESS_RESPONSE, Session, did, routine, sid};
 use can_core::{CanFrame, CanId, SimTime};
 
 use crate::ecu::Ecu;
@@ -56,6 +56,13 @@ pub enum DidSource {
     Setting(Setting),
 }
 
+/// A job an ECU does when told to with RoutineControl.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Routine {
+    /// Draw a new network key and give it to every ECU.
+    RotateNetworkKey,
+}
+
 /// How a key follows from a seed. Deliberately weak, like many early ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyAlgorithm {
@@ -92,6 +99,8 @@ pub struct DiagSpec {
     pub dids: Vec<(u16, DidSource)>,
     /// Memory ReadMemoryByAddress can reach. Empty on most ECUs.
     pub memory: Vec<MemoryRegion>,
+    /// Routines RoutineControl can start. Empty on most ECUs.
+    pub routines: Vec<(u16, Routine)>,
     pub key: KeyAlgorithm,
 }
 
@@ -103,6 +112,8 @@ pub(crate) struct Context<'a> {
     pub vin: &'a str,
     pub key: &'a [u8; 16],
     pub rng: &'a mut SimRng,
+    /// Set to the routine that was started, for the car to carry out.
+    pub started: Option<Routine>,
 }
 
 #[derive(Clone, Debug)]
@@ -202,6 +213,7 @@ impl DiagServer {
             sid::READ_MEMORY => self.read_memory(body, ctx).map(Some),
             sid::SECURITY_ACCESS => self.security(body, now, ctx).map(Some),
             sid::WRITE_DATA => self.write(body, ctx).map(Some),
+            sid::ROUTINE_CONTROL if !ctx.spec.routines.is_empty() => self.routine(body, ctx),
             _ => Err(Nrc::ServiceNotSupported),
         }
     }
@@ -307,6 +319,26 @@ impl DiagServer {
         }
         ctx.ecu.set_setting(setting, value);
         Ok(vec![sid::WRITE_DATA + sid::RESPONSE, hi, lo])
+    }
+
+    /// RoutineControl. The routines here are over at once, so they can only be started.
+    fn routine(&self, body: &[u8], ctx: &mut Context) -> Result<Option<Vec<u8>>, Nrc> {
+        if self.session != Session::Extended {
+            return Err(Nrc::ServiceNotSupportedInSession);
+        }
+        let &[sub, hi, lo] = body else { return Err(Nrc::IncorrectLength) };
+        let action = sub & !SUPPRESS_RESPONSE;
+        if action != routine::START {
+            return Err(Nrc::SubFunctionNotSupported);
+        }
+        let number = u16::from_be_bytes([hi, lo]);
+        let found = ctx.spec.routines.iter().find(|(n, _)| *n == number);
+        let &(_, routine) = found.ok_or(Nrc::RequestOutOfRange)?;
+        if !self.unlocked {
+            return Err(Nrc::SecurityAccessDenied);
+        }
+        ctx.started = Some(routine);
+        Ok((sub == action).then(|| vec![sid::ROUTINE_CONTROL + sid::RESPONSE, action, hi, lo]))
     }
 }
 

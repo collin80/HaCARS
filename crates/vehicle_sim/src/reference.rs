@@ -93,6 +93,7 @@ pub(crate) fn kestrel_diag() -> Vec<DiagSpec> {
         response: id(RESPONSE_BASE + n),
         dids: [&[(did::PART_NUMBER, Text(part.into())), (did::SOFTWARE_VERSION, Text(software.into()))], own].concat(),
         memory: Vec::new(),
+        routines: Vec::new(),
         key: KeyAlgorithm { rotate, xor },
     };
     vec![

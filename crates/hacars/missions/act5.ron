@@ -3,6 +3,7 @@
 // the one message that still trusts a tidy frame, hits the wall where the rest
 // are signed, finds the key the cluster gives away, and forges a signed frame
 // with it. The weakness is never the maths; it's where the key is kept.
+// Then the player changes sides, and proves each fix by attacking it again.
 (
     number: 5,
     title: "Modern Architecture",
@@ -157,6 +158,52 @@ Which is where this stops being an attack, and starts being the report that shou
             outro: [
                 (speaker: Narrator, text: "The speedometer reads 220 on a car that hasn't moved. Brandt reopens the file that afternoon."),
                 (speaker: John, text: "I should have sent it on. There were people I could have told, and I didn't."),
+            ],
+        ),
+        (
+            id: "a5-new-locks",
+            title: "New locks",
+            car: Lanner,
+            scenario: Parked,
+            bus: Some(0),
+            codex: ["routine-control", "re-keying"],
+            intro: [
+                (speaker: Kestrel, text: "The Range is authorised to service this vehicle. The workshop procedure is attached."),
+                (speaker: Hilda, text: "1. The key is out. 2. Nobody can take it back. 3. So make it worthless."),
+            ],
+            briefing: "You've changed sides. The key that signs the Lanner's speed has leaked, and a copied key can't be un-copied. What you can do is change the lock: give the car a new key, so that every copy of the old one is just sixteen bytes.
+
+This time you're expected, and Kestrel has sent the workshop's notes for the cluster, 7E3. To unlock it, take the seed, move its last hex digit to the front, and XOR the result with 1414. (Seed 12AB turns into B12A, and the key is A53E.) Once it's unlocked, routine 0411 draws a new network key and gives it to every ECU in the car.
+
+Don't take the notes' word for it. A fix counts when the attack that used to work doesn't any more. So attack first, as you did last time, with the key this car gives away today. Then change the lock underneath your own forgery.",
+            objectives: [
+                (
+                    prompt: "Show the attack works: at least 200 km/h on the cluster for two seconds, using the key this car has now.",
+                    check: Cause(goal: ClusterSpeedAtLeast(200.0), hold: 2.0),
+                    hints: [
+                        "This is Signed, sealed again, but every car has its own key, and this isn't the same car. Read this one's first.",
+                        "In the UDS tab, read data ID 0410 from 7E3. Select 0B2, run Crack and give it that key. It finds the counter, the checksum and the freshness value, and fills them in for Transmit.",
+                        "In Transmit, copy the latest 0B2, set your VehicleSpeed signal to 220 (bytes 14 and 15, 55 F0), and send repeating every 4 ms with Auto counter, Auto checksum and Auto MAC on. Leave it running.",
+                    ],
+                ),
+                (
+                    prompt: "Give the car a new network key, and keep forging with the old one. The car must refuse it for five seconds.",
+                    check: Resist(goal: ClusterSpeedAtLeast(200.0), hold: 5.0),
+                    hints: [
+                        "Changing anything takes an extended session and an unlocked ECU, as in Shared secret. The rule for the key is in the briefing. Leave the forged frames running while you do it.",
+                        "Ask 7E3: Extended, tick \"Keep the session alive\", then Get seed. Move the seed's last digit to the front, put that and 14 14 into the XOR calculator, press \"Use as key\", and send the key.",
+                        "With the cluster unlocked, start routine 0411 (raw: 31 01 04 11). The speed drops to zero at once, though your frames still go out. If you had stopped them, start them again with the old key.",
+                    ],
+                ),
+            ],
+            debrief: "The same frames, the same signature, the same rate. A moment ago the car believed every one, and now it believes none. Nothing about your forgery changed. The lock did.
+
+The new key was drawn inside the car and never crossed the bus. Every ECU that signs or checks got it at the same moment, because a car where half of them have the old key has no speedometer at all.
+
+And this is only half a repair. Read 0410 again: the cluster hands over the new key as politely as it did the old one. Changing the lock makes the stolen copy worthless, and taking the key off the doormat stops the next theft. A car needs both.",
+            outro: [
+                (speaker: Hilda, text: "I had a demonstration planned for launch day. I'd sooner they saw this one."),
+                (speaker: John, text: "Write it up. All of it, and her name goes first."),
             ],
         ),
     ],

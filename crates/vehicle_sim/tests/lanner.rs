@@ -6,7 +6,9 @@ use std::time::Duration;
 use can_core::auth::noisy_tail;
 use can_core::isotp::{IsoTpConfig, IsoTpLink};
 use can_core::{BusEvent, BusId, CanFrame, CanId, MacKey, find_checksums, find_counters};
-use vehicle_sim::lanner::{BODY, DRIVE, MEDIA, NETWORK_KEY_ADDRESS, NETWORK_KEY_DID, kestrel_lanner};
+use vehicle_sim::lanner::{
+    BODY, DRIVE, MEDIA, NETWORK_KEY_ADDRESS, NETWORK_KEY_DID, ROTATE_KEY_ROUTINE, kestrel_lanner,
+};
 use vehicle_sim::reference::kestrel_sparrow;
 use vehicle_sim::{DemoDriver, DriverInput, LayoutError, RejectReason, Semantic, TurnStalk, Vehicle, VehicleConfig};
 
@@ -354,6 +356,118 @@ fn the_key_can_be_read_from_memory() {
         }
     }
     assert_eq!(answer, Some(Ok(vec![0x7F, 0x23, 0x31])), "reading past the key is refused");
+}
+
+/// Asks the cluster from the Drive bus and returns its answer.
+fn ask_cluster(v: &mut Vehicle, request: &[u8]) -> Vec<u8> {
+    let (tx, rx) = (CanId::Standard(0x7E3), CanId::Standard(0x7EB));
+    let mut link = IsoTpLink::new(IsoTpConfig::new(tx, rx));
+    link.send(request, v.now()).unwrap();
+    for _ in 0..200 {
+        let (mut frames, mut out) = (Vec::new(), Vec::new());
+        link.poll(v.now(), &mut frames).unwrap();
+        for f in frames {
+            v.inject(DRIVE, f);
+        }
+        v.advance(MS, &DriverInput::default(), &mut out);
+        for e in out.iter().filter(|e| e.bus == DRIVE && e.frame.id() == rx) {
+            if let Some(answer) = link.on_frame(&e.frame, e.timestamp) {
+                return answer.unwrap();
+            }
+        }
+    }
+    panic!("no answer to {request:02X?}");
+}
+
+fn unlock_cluster(v: &mut Vehicle) {
+    assert_eq!(ask_cluster(v, &[0x10, 3])[0], 0x50);
+    let seed = ask_cluster(v, &[0x27, 1]);
+    let rule = kestrel_lanner().diag[3].key;
+    let [hi, lo] = rule.key(u16::from_be_bytes([seed[2], seed[3]])).to_be_bytes();
+    assert_eq!(ask_cluster(v, &[0x27, 2, hi, lo]), [0x67, 2]);
+}
+
+fn rotate_key(v: &mut Vehicle) {
+    unlock_cluster(v);
+    let request = can_core::uds::start_routine_request(ROTATE_KEY_ROUTINE);
+    assert_eq!(ask_cluster(v, &request), [0x71, 1, 4, 0x11]);
+}
+
+#[test]
+fn a_new_key_takes_a_session_and_an_unlocked_cluster() {
+    let mut v = lanner(3);
+    let key = v.network_key();
+    let start = can_core::uds::start_routine_request(ROTATE_KEY_ROUTINE);
+    assert_eq!(ask_cluster(&mut v, &start), [0x7F, 0x31, 0x7F]);
+    ask_cluster(&mut v, &[0x10, 3]);
+    assert_eq!(ask_cluster(&mut v, &start), [0x7F, 0x31, 0x33]);
+    unlock_cluster(&mut v);
+    for (request, nrc) in [(&[0x31, 1, 4][..], 0x13), (&[0x31, 2, 4, 0x11], 0x12), (&[0x31, 1, 4, 0x12], 0x31)] {
+        assert_eq!(ask_cluster(&mut v, request), [0x7F, 0x31, nrc], "{request:02X?}");
+    }
+    assert_eq!(v.network_key(), key, "nothing has changed yet");
+    assert_eq!(ask_cluster(&mut v, &start), [0x71, 1, 4, 0x11]);
+    let second = v.network_key();
+    assert_ne!(second, key);
+    assert_eq!(ask_cluster(&mut v, &[0x22, 4, 0x10])[3..], second, "still given away");
+    ask_cluster(&mut v, &start);
+    assert!(![key, second].contains(&v.network_key()), "another one every time");
+}
+
+/// The car goes on working, the old key is worthless, and the new one isn't.
+#[test]
+fn a_new_key_stops_the_old_one() {
+    for seed in [5, 6] {
+        let mut v = lanner(seed);
+        let mut out = Vec::new();
+        v.advance(Duration::from_secs(1), &DriverInput::default(), &mut out);
+        let layout = kestrel_lanner();
+        let spec = layout.find(Semantic::VehicleSpeed).unwrap().0;
+        let find = |key: &MacKey, out: &[BusEvent]| {
+            let seen = last_of(out, Semantic::VehicleSpeed);
+            spec.auth.unwrap().find_freshness(key, spec.def.id, seen.data(), spec.counter_signal().unwrap())
+        };
+        let old = MacKey::new(v.network_key());
+        let n = u64::from(find(&old, &out).unwrap()) + 1;
+        let (fooled, n) = flood(&mut v, &SPEED, n, Some(&old));
+        assert!(fooled > 1600);
+        assert_eq!(v.stats().last_outdated, None);
+
+        rotate_key(&mut v);
+        // The forger had run ahead of the real sender, which is heard again at once.
+        out.clear();
+        v.advance(100 * MS, &DriverInput::default(), &mut out);
+        assert!(v.outputs().cluster_speed_kph < 1.0);
+        let before = v.stats().frames_rejected;
+        v.advance(Duration::from_secs(1), &DriverInput::default(), &mut out);
+        assert_eq!(v.stats().frames_rejected, before);
+
+        let (fooled, _) = flood(&mut v, &SPEED, n, Some(&old));
+        assert_eq!(fooled, 0);
+        assert!(v.now() - v.stats().last_outdated.unwrap() < 10 * MS, "only the new key stopped it");
+
+        let new = MacKey::new(v.network_key());
+        let n = u64::from(find(&new, &out).unwrap()) + 1;
+        // Some real frames went by during the flood, so begin a little further on.
+        let (fooled, _) = flood(&mut v, &SPEED, n + 201, Some(&new));
+        assert!(fooled > 1400, "the leak still matters: {fooled}");
+    }
+}
+
+/// Frames that never would have worked say nothing about the new key.
+#[test]
+fn only_a_forgery_that_used_to_work_counts_as_outdated() {
+    for (rotate, wrong_key) in [(false, true), (true, true), (true, false)] {
+        let mut v = lanner(5);
+        let old = MacKey::new(v.network_key());
+        v.advance(Duration::from_secs(1), &DriverInput::default(), &mut Vec::new());
+        if rotate {
+            rotate_key(&mut v);
+        }
+        let key = if wrong_key { MacKey::new([1; 16]) } else { old };
+        flood(&mut v, &SPEED, 0, Some(&key)); // the right key is no use without the freshness
+        assert_eq!(v.stats().last_outdated, None, "rotate {rotate}, wrong key {wrong_key}");
+    }
 }
 
 /// The player's first clue: bytes at the end that no checksum explains.

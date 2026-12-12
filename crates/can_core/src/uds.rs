@@ -13,6 +13,7 @@ pub mod sid {
     pub const READ_DATA: u8 = 0x22;
     pub const SECURITY_ACCESS: u8 = 0x27;
     pub const WRITE_DATA: u8 = 0x2E;
+    pub const ROUTINE_CONTROL: u8 = 0x31;
     pub const TESTER_PRESENT: u8 = 0x3E;
     pub const NEGATIVE: u8 = 0x7F;
     /// Added to a request's service ID in its positive response.
@@ -25,6 +26,13 @@ pub mod did {
     pub const PART_NUMBER: u16 = 0xF187;
     pub const SOFTWARE_VERSION: u16 = 0xF189;
     pub const VIN: u16 = 0xF190;
+}
+
+/// What to do with a routine: the sub-function of RoutineControl.
+pub mod routine {
+    pub const START: u8 = 1;
+    pub const STOP: u8 = 2;
+    pub const RESULTS: u8 = 3;
 }
 
 /// In a sub-function byte: "don't answer if it worked".
@@ -128,6 +136,12 @@ pub fn write_request(did: u16, value: &[u8]) -> Vec<u8> {
     [&[sid::WRITE_DATA], &did.to_be_bytes()[..], value].concat()
 }
 
+/// A RoutineControl request that starts a routine.
+pub fn start_routine_request(routine: u16) -> Vec<u8> {
+    let [hi, lo] = routine.to_be_bytes();
+    vec![sid::ROUTINE_CONTROL, routine::START, hi, lo]
+}
+
 /// A ReadMemoryByAddress request for `size` bytes at `address`, with a
 /// four-byte address and two-byte size (the format identifier `0x24`).
 pub fn read_memory_request(address: u32, size: u16) -> Vec<u8> {
@@ -153,6 +167,7 @@ fn service_name(service: u8) -> Option<&'static str> {
         sid::READ_DATA => "Read data",
         sid::SECURITY_ACCESS => "Security access",
         sid::WRITE_DATA => "Write data",
+        sid::ROUTINE_CONTROL => "Routine control",
         sid::TESTER_PRESENT => "Tester present",
         _ => return None,
     })
@@ -198,6 +213,19 @@ pub fn describe(payload: &[u8]) -> String {
                 (false, false) => _ = write!(out, ": try key {}", hex(data)),
                 (false, true) => out += ": unlocked",
             };
+        }
+        (sid::ROUTINE_CONTROL, [sub, hi, lo, data @ ..]) => {
+            let (ask, done) = match sub & !SUPPRESS_RESPONSE {
+                routine::START => ("start", "started"),
+                routine::STOP => ("stop", "stopped"),
+                routine::RESULTS => ("results of", "results"),
+                _ => ("unknown action on", "unknown action"),
+            };
+            let id = u16::from_be_bytes([*hi, *lo]);
+            let _ = if positive { write!(out, ": {id:04X} {done}") } else { write!(out, ": {ask} {id:04X}") };
+            if !data.is_empty() {
+                let _ = write!(out, ", {}", hex(data));
+            }
         }
         (sid::READ_MEMORY, body) if !positive => {
             if let Some((address, size)) = memory_address_and_size(body) {
@@ -251,15 +279,20 @@ mod tests {
             (&[0x27, 0x02, 0xAB, 0xCD], "Security access: try key AB CD"),
             (&[0x67, 0x02], "Security access: unlocked"),
             (&[0x7F, 0x27, 0x35], "Refused security access: invalid key (35)"),
-            (&[0x7F, 0x31, 0x99], "Refused service 31: unknown reason (99)"),
+            (&[0x31, 0x01, 0x04, 0x11], "Routine control: start 0411"),
+            (&[0x71, 0x01, 0x04, 0x11], "Routine control: 0411 started"),
+            (&[0x71, 0x03, 0x04, 0x11, 0x00], "Routine control: 0411 results, 00"),
+            (&[0x7F, 0x31, 0x33], "Refused routine control: security access denied (33)"),
+            (&[0x7F, 0x19, 0x99], "Refused service 19: unknown reason (99)"),
             (&[0x7E, 0x00], "Tester present"),
-            (&[0x31, 0x01], "Service 31"),
+            (&[0x19, 0x01], "Service 19"),
             (&[], "empty"),
         ] {
             assert_eq!(describe(bytes), text);
         }
         assert_eq!(read_request(did::VIN), [0x22, 0xF1, 0x90]);
         assert_eq!(write_request(0x0300, &[30]), [0x2E, 3, 0, 30]);
+        assert_eq!(start_routine_request(0x0411), [0x31, 1, 4, 0x11]);
         assert_eq!(read_memory_request(0x2000_0410, 16), [0x23, 0x24, 0x20, 0, 4, 0x10, 0, 16]);
         assert_eq!(memory_address_and_size(&[0x24, 0x20, 0, 4, 0x10, 0, 16]), Some((0x2000_0410, 16)));
         assert_eq!(memory_address_and_size(&[0x24, 0x20, 0, 4, 0x10, 0]), None);

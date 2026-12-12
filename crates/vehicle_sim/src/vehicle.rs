@@ -12,7 +12,7 @@ use can_core::auth::complete_freshness;
 use can_core::uds::FUNCTIONAL_ID;
 use can_core::{Bus, BusEvent, BusId, CanFrame, CanId, MacKey, NodeId, RollingCounter, SimTime};
 
-use crate::diag::{Context, DiagServer};
+use crate::diag::{Context, DiagServer, Routine};
 use crate::diag_router::DiagRouter;
 use crate::dynamics::{self, VehicleParams};
 use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
@@ -76,6 +76,9 @@ pub struct VehicleStats {
     /// Counted per bus: a bad frame the gateway forwards is rejected on both sides.
     pub frames_rejected: u64,
     pub last_rejection: Option<Rejection>,
+    /// When the car last refused a frame from the player only because its key
+    /// had been changed: with an earlier key it would have believed it.
+    pub last_outdated: Option<SimTime>,
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +95,21 @@ struct RxCheck {
     last_counter: Option<u64>,
     /// The lowest freshness value still accepted.
     freshness: u32,
+}
+
+/// A key the car no longer uses, and where its receivers stood at the time.
+/// It decides nothing. It tells a forgery that a new key stopped from one that
+/// never would have worked.
+struct RetiredKey {
+    key: MacKey,
+    rx: Vec<Vec<RxCheck>>,
+}
+
+/// Only so many are remembered.
+const MAX_RETIRED_KEYS: usize = 16;
+
+fn draw_key(rng: &mut SimRng) -> MacKey {
+    MacKey::new((u128::from(rng.next_u64()) << 64 | u128::from(rng.next_u64())).to_be_bytes())
 }
 
 pub struct Vehicle {
@@ -114,9 +132,13 @@ pub struct Vehicle {
     vin: String,
     /// Every ECU that sends or checks authenticated messages has this one key.
     key: MacKey,
+    /// Oldest first.
+    retired_keys: Vec<RetiredKey>,
     rng: SimRng,
     /// Separate, so diagnostics don't change the timing of everything else.
     diag_rng: SimRng,
+    /// Separate too: new keys come from here.
+    key_rng: SimRng,
     now: SimTime,
     outputs: VehicleOutputs,
     stats: VehicleStats,
@@ -129,7 +151,7 @@ impl Vehicle {
         let ecus = EcuKind::ALL.iter().map(|&k| standard_ecu(k, config.odometer_km)).collect();
         // Random phase offsets, so messages aren't all sent on the same millisecond.
         let mut auth_rng = SimRng::new(config.seed ^ 0x5EC0_C0DE);
-        let key = (u128::from(auth_rng.next_u64()) << 64 | u128::from(auth_rng.next_u64())).to_be_bytes();
+        let key = draw_key(&mut auth_rng);
         let tx: Vec<TxSchedule> = layout
             .messages
             .iter()
@@ -164,9 +186,11 @@ impl Vehicle {
             router: DiagRouter::new(&layout),
             ids: layout.ids.map(Ids::new),
             vin: make_vin(&layout.make, &layout.model, config.seed),
-            key: MacKey::new(key),
+            key,
+            retired_keys: Vec::new(),
             rng,
             diag_rng: SimRng::new(config.seed ^ 0xD1A6),
+            key_rng: SimRng::new(config.seed ^ 0x4E3B_0411),
             now: config.start,
             outputs: VehicleOutputs::default(),
             stats: VehicleStats::default(),
@@ -219,6 +243,24 @@ impl Vehicle {
     /// The secret behind its authenticated messages. Every car has its own.
     pub fn network_key(&self) -> [u8; 16] {
         self.key.bytes()
+    }
+
+    /// Gives every ECU a new network key. The receivers start afresh from where
+    /// the real senders are, or after a forgery that ran ahead they'd go on
+    /// refusing the real messages.
+    fn rotate_network_key(&mut self) {
+        let key = std::mem::replace(&mut self.key, draw_key(&mut self.key_rng));
+        if self.retired_keys.len() == MAX_RETIRED_KEYS {
+            self.retired_keys.remove(0);
+        }
+        self.retired_keys.push(RetiredKey { key, rx: self.rx.clone() });
+        for rx in &mut self.rx {
+            for ((check, spec), tx) in rx.iter_mut().zip(&self.layout.messages).zip(&self.tx) {
+                if spec.auth.is_some() {
+                    *check = RxCheck { last_counter: None, freshness: tx.counter as u32 };
+                }
+            }
+        }
     }
 
     /// The car's intrusion detection, if it has any.
@@ -344,6 +386,7 @@ impl Vehicle {
     /// Hands a frame to the diagnostic servers it's addressed to.
     fn diagnose(&mut self, event: &BusEvent) {
         let id = event.frame.id();
+        let mut started = None;
         for (spec, server) in self.layout.diag.iter().zip(&mut self.diag) {
             let addressed = id == spec.request || id == CanId::Standard(FUNCTIONAL_ID);
             if !addressed || self.layout.bus_of(spec.ecu) != Some(event.bus) {
@@ -356,8 +399,14 @@ impl Vehicle {
                 vin: &self.vin,
                 key: &self.key.bytes(),
                 rng: &mut self.diag_rng,
+                started: None,
             };
             server.on_frame(&event.frame, event.timestamp, &mut ctx);
+            started = ctx.started.or(started);
+        }
+        match started {
+            Some(Routine::RotateNetworkKey) => self.rotate_network_key(),
+            None => {}
         }
     }
 
@@ -401,6 +450,15 @@ impl Vehicle {
                     origin: event.origin,
                     reason,
                 });
+                let forged = matches!(event.origin, NodeId::ATTACKER | NodeId::EXTERNAL);
+                if forged && spec.auth.is_some() {
+                    let (bus, frame) = (event.bus.index(), &event.frame);
+                    let believed =
+                        |old: &mut RetiredKey| check_frame(spec, frame, &old.key, &mut old.rx[bus][index]).is_ok();
+                    if self.retired_keys.iter_mut().any(believed) {
+                        self.stats.last_outdated = Some(event.timestamp);
+                    }
+                }
                 return;
             }
         }

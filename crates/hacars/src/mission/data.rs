@@ -150,6 +150,10 @@ pub enum Check {
     FlipBits(u8),
     /// Make the car do something, and hold it for `hold` seconds.
     Cause { goal: Goal, hold: f64 },
+    /// The other way round: the car must withstand an attack for `hold` seconds.
+    /// The player keeps forging with a key the car has since replaced, and the
+    /// car mustn't meet `goal`. Frames it would never have believed don't count.
+    Resist { goal: Goal, hold: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

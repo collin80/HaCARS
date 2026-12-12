@@ -184,6 +184,23 @@ pub(super) fn mission_card(
                             hold
                         )));
                     }
+                    Check::Resist { goal, hold } => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Keep sending with the old key. Frames that were never any good don't count.");
+                            for (name, tab) in [("UDS", Tab::Uds), ("Transmit", Tab::Tx)] {
+                                if ui.small_button(format!("Open {name}")).clicked() {
+                                    actions.push(Action::OpenTab(tab));
+                                }
+                            }
+                        });
+                        let frac = (active.held[i] / *hold as f32).clamp(0.0, 1.0);
+                        ui.add(egui::ProgressBar::new(frac).desired_height(14.0).text(format!(
+                            "refusing the {}: {:.1}/{}s",
+                            goal_label(*goal),
+                            active.held[i].min(*hold as f32),
+                            hold
+                        )));
+                    }
                 }
                 if let Some(fb) = &active.feedback[i] {
                     ui.colored_label(BAD, fb);

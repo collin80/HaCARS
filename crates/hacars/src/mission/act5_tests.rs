@@ -4,11 +4,14 @@ use can_core::{BusId, ByteOrder, MacKey, NodeId};
 use vehicle_sim::Semantic;
 use vehicle_sim::lanner::kestrel_lanner;
 
+use std::time::Duration;
+
 use super::act3_tests::Play;
 use super::data::{Check, Goal};
 use super::grade::{Verdict, grade_key, grade_signal};
 use super::progress::PlayerSignal;
 use crate::sim::tester::Target;
+use crate::sim::transmit::{AutoAuth, AutoCounter, TxJob};
 
 /// The cluster answers UDS on 7E3.
 const CLUSTER: Target = Target::Ecu(3);
@@ -129,5 +132,81 @@ fn forge_speed_with_the_key() {
             held += u32::from(Goal::ClusterSpeedAtLeast(200.0).met(&p.world.active_snapshot().outputs));
         }
         assert!(held > 800, "seed {seed}: cluster showed 200+ km/h only {held} of 1000 times");
+    }
+}
+
+/// The seed-to-key rule the way the briefing puts it.
+fn briefed_key(seed: [u8; 2]) -> [u8; 2] {
+    let digits = format!("{:02X}{:02X}", seed[0], seed[1]);
+    let moved = format!("{}{}", &digits[3..], &digits[..3]);
+    (u16::from_str_radix(&moved, 16).unwrap() ^ 0x1414).to_be_bytes()
+}
+
+/// Forge with the leaked key, change the key underneath, and watch it fail.
+#[test]
+fn new_locks() {
+    assert_eq!(briefed_key([0x12, 0xAB]), [0xA5, 0x3E], "the briefing's example");
+    let layout = kestrel_lanner();
+    let (msg, speed) = layout.find(Semantic::VehicleSpeed).unwrap();
+    let counter = msg.counter_signal().unwrap();
+    let auth = msg.auth.unwrap();
+
+    for seed in 0..4 {
+        let mut p = Play::start("a5-new-locks", seed);
+        let Check::Cause { goal, .. } = *p.check(0) else { panic!() };
+        let Check::Resist { goal: resisted, .. } = *p.check(1) else { panic!() };
+        assert_eq!(goal, resisted, "the same attack before and after");
+        assert!(p.world.view_bus(DRIVE));
+        p.run(1000);
+
+        let answer = p.ask(CLUSTER, &[0x22, 0x04, 0x10]).remove(0);
+        let key = MacKey::new(answer[3..].try_into().unwrap());
+        let last = p.log.iter().rev().find(|e| e.bus == DRIVE && e.frame.id() == msg.def.id).unwrap().frame;
+        let found = auth.find_freshness(&key, msg.def.id, last.data(), counter).unwrap();
+        let mut frame = last;
+        speed.encode(frame.data_mut(), 220.0).unwrap();
+        assert_eq!(frame.data()[14..16], [0x55, 0xF0], "as the hint says");
+        let now = p.world.now();
+        let job = TxJob {
+            frame,
+            period: Duration::from_millis(4),
+            next_due: now,
+            counter: Some(AutoCounter { def: counter.clone(), value: u64::from(found) + 1, step: 1 }),
+            checksum: msg.checksum,
+            auth: Some(AutoAuth { spec: auth, key }),
+            sent: 0,
+        };
+        p.world.active_full_mut().unwrap().viewed_tx_mut().start(job.clone(), now);
+
+        // How many of `ms` milliseconds the car was fooled, and how many it refused the old key.
+        let watch = |p: &mut Play, ms: u32| {
+            let (mut fooled, mut refused) = (0, 0);
+            for _ in 0..ms {
+                p.run(1);
+                let car = p.world.active_snapshot();
+                fooled += u32::from(goal.met(&car.outputs));
+                let recent = |t| car.now - t < Duration::from_millis(250);
+                refused += u32::from(car.stats.last_outdated.is_some_and(recent));
+            }
+            (fooled, refused)
+        };
+        let (fooled, refused) = watch(&mut p, 3000);
+        assert!(fooled > 2400 && refused == 0, "seed {seed}: {fooled}, {refused}");
+
+        // Unlock and re-key, with the forgery still running.
+        assert_eq!(p.ask(CLUSTER, &[0x10, 3]).len(), 1);
+        let answer = p.ask(CLUSTER, &[0x27, 1]).remove(0);
+        let [hi, lo] = briefed_key([answer[2], answer[3]]);
+        assert_eq!(p.ask(CLUSTER, &[0x27, 2, hi, lo]), [[0x67, 2]]);
+        assert_eq!(p.ask(CLUSTER, &[0x31, 1, 0x04, 0x11]), [[0x71, 1, 0x04, 0x11]]);
+        assert_eq!(watch(&mut p, 6000), (0, 6000), "seed {seed}");
+
+        // Stopping and starting again with the old key does as well.
+        p.world.active_full_mut().unwrap().viewed_tx_mut().jobs.clear();
+        assert!(watch(&mut p, 1000).1 < 300, "no attack, no proof");
+        let now = p.world.now();
+        p.world.active_full_mut().unwrap().viewed_tx_mut().start(job, now);
+        let (fooled, refused) = watch(&mut p, 2000);
+        assert!(fooled == 0 && refused > 1900, "seed {seed}: {fooled}, {refused}");
     }
 }

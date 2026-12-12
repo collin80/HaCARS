@@ -211,6 +211,8 @@ pub struct CarSnapshot {
     pub dashboard: bool,
     /// Injection and rejection tallies, for the Transmit tool's feedback.
     pub stats: VehicleStats,
+    /// The key behind its authenticated messages, for grading. Never shown.
+    pub network_key: Option<[u8; 16]>,
 }
 
 /// How a driver drives.
@@ -1274,6 +1276,7 @@ impl World {
             snap.bus_busy = full.vehicle.bus(full.bus).map_or(Duration::ZERO, |b| b.stats().busy);
             snap.player_driving = matches!(full.driver, Driver::Player(_));
             snap.stats = *full.vehicle.stats();
+            snap.network_key = Some(full.vehicle.network_key());
         }
         snap
     }

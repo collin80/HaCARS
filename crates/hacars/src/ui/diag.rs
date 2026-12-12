@@ -2,7 +2,7 @@
 //! answers (`isotpsend` and `isotprecv` with the bytes explained).
 
 use bevy_egui::egui::{self, RichText, Ui};
-use can_core::uds::{self, did, hex, read_memory_request, read_request, sid, write_request};
+use can_core::uds::{self, did, hex, read_memory_request, read_request, sid, start_routine_request, write_request};
 
 use super::tools::TxCommand;
 use super::{ATTACKER, BAD, DIM, GOOD, UiState, WARN};
@@ -27,6 +27,7 @@ pub(super) struct DiagDraft {
     raw: String,
     mem_addr: String,
     mem_size: String,
+    routine: String,
     /// The XOR calculator's two inputs.
     xor: [String; 2],
 }
@@ -41,6 +42,7 @@ impl Default for DiagDraft {
             raw: "22 F1 90".into(),
             mem_addr: "20000410".into(),
             mem_size: "16".into(),
+            routine: String::new(),
             xor: Default::default(),
         }
     }
@@ -166,6 +168,17 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, cmds:
             && let Some((address, size)) = read
         {
             ask(read_memory_request(address, size));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Routine");
+        hex_field(ui, &mut d.routine, 50.0, "ID");
+        let id = parse_did(&d.routine);
+        let button = ui.add_enabled(id.is_some(), egui::Button::new("Start"));
+        if button.on_hover_text("31 01 and the routine's ID: has the ECU do a job").clicked()
+            && let Some(id) = id
+        {
+            ask(start_routine_request(id));
         }
     });
     ui.horizontal(|ui| {

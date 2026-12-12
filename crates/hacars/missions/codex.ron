@@ -218,4 +218,16 @@ And if you're the one who gets the report: answer it.",
         body: "UDS service 23, ReadMemoryByAddress, hands back the bytes at an address in an ECU's memory. It's meant for development and for reading fault data, and like reading a data identifier it often needs no session and no unlocking. If a secret lives in plain memory, this reaches it even when the data identifier that also exposes it is taken away. A control that only reads looks harmless, which is exactly why what sits behind it matters.",
         real_world: Some("// UDS 0x23: request address + length, receive the raw bytes"),
     ),
+    (
+        id: "routine-control",
+        title: "Routine control",
+        body: "UDS service 31 has an ECU do a job instead of handing over data: test a pump, calibrate a sensor, erase memory before an update. 31 01 and a two-byte routine ID starts one, 31 02 stops it, and 31 03 asks how it went. The answer begins with 71. Routines change things, some of them for good, so they usually need an extended session and an unlocked ECU. Which ones exist is up to the maker, and it's in the workshop's documents rather than in any standard.",
+        real_world: Some("echo \"31 01 04 11\" | isotpsend -s 7E3 -d 7EB vcan0      # start routine 0411"),
+    ),
+    (
+        id: "re-keying",
+        title: "Changing a leaked key",
+        body: "A secret that has been copied stays copied. You can't find every copy, but you can make them useless by changing what they open. Three things matter. The new key must not cross the bus in the clear, or whoever is listening has that one too. Every ECU must change together, or they stop believing each other. And the leak itself has to be closed, or the new key goes the way of the old. Prove it afterwards: run the old attack again and watch it fail. Cars need a planned way to do this before they're sold, because keys do leak.",
+        real_world: Some("// compare AUTOSAR's Key Manager, and SHE, where a new key is loaded encrypted under an older one"),
+    ),
 ]

@@ -5,6 +5,7 @@
 //! the tap, so every mission begins from the same place.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
@@ -92,7 +93,12 @@ pub struct Scene<'a> {
     /// The viewed car is the one the mission is about.
     pub on_target: bool,
     pub escaped: bool,
+    /// The car is refusing forgeries that it would have believed before its key was changed.
+    pub outdated: bool,
 }
+
+/// How long a refused forgery counts as "now".
+const OUTDATED_FOR: Duration = Duration::from_millis(250);
 
 /// Where the player is in one mission.
 #[derive(Clone, Debug)]
@@ -104,7 +110,7 @@ pub struct ActiveMission {
     pub feedback: Vec<Option<String>>,
     /// Hints revealed per objective.
     pub hints: Vec<usize>,
-    /// Seconds a `Cause` objective's goal has been held so far.
+    /// Seconds a `Cause` or `Resist` objective has been held so far.
     pub held: Vec<f32>,
     pub finished: bool,
     pub show_debrief: bool,
@@ -217,7 +223,7 @@ impl Game {
             Check::ReadKey => grade::grade_key(&self.network_key, answer),
             Check::PickTap | Check::PickCar => return, // see report()
             Check::FlipBits(_) => return,              // checked live by the lesson widget
-            Check::Cause { .. } => return,             // checked live by tick_goals
+            Check::Cause { .. } | Check::Resist { .. } => return, // checked live by tick_goals
         };
         let correct = verdict == Verdict::Correct;
         if correct && matches!(mission.objectives[i].check, Check::FindSignal(_)) {
@@ -267,9 +273,9 @@ impl Game {
         }
     }
 
-    /// Advances every `Cause` objective: grows its held timer while the car
-    /// meets the goal, resets it otherwise, and marks it done once held long
-    /// enough.
+    /// Advances every `Cause` and `Resist` objective: grows its held timer while
+    /// the car does what's asked, shrinks it otherwise, and marks it done once
+    /// held long enough.
     pub fn tick_goals(&mut self, scene: &Scene, dt: f32) {
         let out = scene.outputs;
         let Some(mission) = self.mission().cloned() else { return };
@@ -286,7 +292,11 @@ impl Game {
         active.seen_locked |= out.doors_locked;
         let mut newly_done = Vec::new();
         for (i, objective) in mission.objectives.iter().enumerate() {
-            let Check::Cause { goal, hold } = &objective.check else { continue };
+            let (goal, hold, resist) = match &objective.check {
+                Check::Cause { goal, hold } => (goal, hold, false),
+                Check::Resist { goal, hold } => (goal, hold, true),
+                _ => continue,
+            };
             if active.done[i] {
                 continue;
             }
@@ -298,6 +308,20 @@ impl Game {
             let met = goal.met(out)
                 && !scene.state.is_some_and(|s| goal.genuine(s))
                 && (*goal != Goal::DoorsUnlocked || active.seen_locked);
+            if resist {
+                // One success is all an attacker needs, so this starts over.
+                active.held[i] = if met {
+                    0.0
+                } else if scene.outdated && scene.on_target {
+                    (active.held[i] + dt).min(hold)
+                } else {
+                    (active.held[i] - dt).max(0.0)
+                };
+                if active.held[i] >= hold {
+                    newly_done.push(i);
+                }
+                continue;
+            }
             if met && !scene.on_target && *goal == Goal::Hazards {
                 active.feedback[i] = Some("That car is flashing, but it's not the one you're after.".into());
             }
@@ -342,7 +366,14 @@ fn tick_goals(mut game: ResMut<Game>, latest: Res<Latest>, time: Res<Time>) {
         alerted,
         on_target: game.target.is_none() || game.target == latest.active,
         escaped: latest.escaped,
+        outdated: latest.car.stats.last_outdated.is_some_and(|t| latest.car.now - t < OUTDATED_FOR),
     };
+    // The player can give the car a new key, and that's then the right answer.
+    if scene.on_target
+        && let Some(key) = latest.car.network_key
+    {
+        game.network_key = key;
+    }
     game.tick_goals(&scene, time.delta_secs());
 }
 
@@ -514,7 +545,7 @@ mod tests {
     use super::*;
 
     fn scene(outputs: &VehicleOutputs) -> Scene<'_> {
-        Scene { outputs, state: None, alerted: false, on_target: true, escaped: false }
+        Scene { outputs, state: None, alerted: false, on_target: true, escaped: false, outdated: false }
     }
 
     fn playing(id: &str) -> Game {
@@ -587,6 +618,24 @@ mod tests {
         game.record(0, Verdict::Correct);
         let active = game.active.as_ref().unwrap();
         assert!(active.failed == Some(Failure::Noticed) && !active.done[0]);
+    }
+
+    /// Only a forgery that the old key would have got through counts, and the car
+    /// mustn't believe it even once.
+    #[test]
+    fn resisting_takes_an_attack_that_used_to_work() {
+        let mut game = playing("a5-new-locks");
+        let held = |g: &Game| g.active.as_ref().unwrap().held[1];
+        let showing = |cluster_speed_kph| VehicleOutputs { cluster_speed_kph, ..Default::default() };
+        let (calm, fooled) = (showing(0.0), showing(220.0));
+        game.tick_goals(&scene(&calm), 1.0);
+        assert_eq!(held(&game), 0.0, "no attack, no proof");
+        game.tick_goals(&Scene { outdated: true, ..scene(&calm) }, 1.0);
+        assert_eq!(held(&game), 1.0);
+        game.tick_goals(&Scene { outdated: true, ..scene(&fooled) }, 0.1);
+        assert_eq!(held(&game), 0.0, "it was believed");
+        game.tick_goals(&Scene { outdated: true, ..scene(&calm) }, 10.0);
+        assert!(game.active.as_ref().unwrap().done[1]);
     }
 
     #[test]

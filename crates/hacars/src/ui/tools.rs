@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use bevy_egui::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use can_core::auth::complete_freshness;
 use can_core::log::parse_frame;
 use can_core::{
     AuthSpec, CanFrame, CanId, ChecksumAlgorithm, ChecksumGuess, ChecksumSpec, CounterGuess, MacKey, SignalDef, SimTime,
@@ -765,11 +766,28 @@ fn find_freshness(auth: &AutoAuth, id: CanId, counter: &SignalDef, capture: &Cap
     recent.into_iter().find_map(|(_, f)| auth.spec.find_freshness(&auth.key, id, f.data(), counter))
 }
 
+/// The same for a key that the car has replaced since: the freshness value of
+/// the last captured frame it fits, if the log goes back far enough. A retired
+/// key should fail at the car, not here.
+fn find_old_freshness(auth: &AutoAuth, id: CanId, counter: &SignalDef, capture: &Capture) -> Option<u32> {
+    let mut frames = capture.log.iter().map(|e| e.frame).filter(|f| f.id() == id);
+    let mut last = auth.spec.find_freshness(&auth.key, id, frames.next()?.data(), counter)?;
+    for f in frames {
+        let Some(sent) = counter.extract_raw(f.data()) else { continue };
+        let next = complete_freshness(last, sent, counter.length);
+        if auth.spec.verify(&auth.key, id, f.data(), next) {
+            last = next;
+        }
+    }
+    Some(last)
+}
+
 /// Gives a send with a MAC its freshness value.
 fn freshen(job: &mut TxJob, capture: &Capture) -> Result<(), String> {
     let (Some(auth), Some(counter)) = (&job.auth, &mut job.counter) else { return Ok(()) };
     let id = job.frame.id();
     let found = find_freshness(auth, id, &counter.def, capture)
+        .or_else(|| find_old_freshness(auth, id, &counter.def, capture))
         .ok_or_else(|| format!("Not sent: no captured {id} frame has a MAC this key could have made."))?;
     counter.value = u64::from(found) + counter.step;
     Ok(())
@@ -1300,6 +1318,26 @@ mod tests {
         assert!(freshen(&mut job, &capture).is_err());
         d.auth_key.clear();
         assert!(build_from_draft(&d, &capture).is_err());
+    }
+
+    /// After a re-key the old key still sends, for the car to refuse.
+    #[test]
+    fn a_retired_key_goes_on_where_it_left_off() {
+        let spec = AuthSpec { first: 2, mac_len: 4 };
+        let id = CanId::Standard(0x0B2);
+        let mut capture = Capture::default();
+        for n in 0x43F0..0x4420u32 {
+            let key = MacKey::new(if n < 0x4405 { [7; 16] } else { [8; 16] });
+            let mut frame = CanFrame::fd(id, &[0; 16], true).unwrap();
+            frame.data_mut()[2] = n as u8;
+            spec.apply(&key, id, frame.data_mut(), n);
+            let (timestamp, bus, origin) = (SimTime::ZERO, can_core::BusId(0), can_core::NodeId(1));
+            capture.push(&can_core::BusEvent { timestamp, bus, frame, origin });
+        }
+        let counter = SignalDef::little_endian("counter", 16, 8);
+        let find = |key| find_old_freshness(&AutoAuth { spec, key: MacKey::new(key) }, id, &counter, &capture);
+        assert_eq!(find([7; 16]), Some(0x4404));
+        assert_eq!(find([9; 16]), None);
     }
 
     #[test]
