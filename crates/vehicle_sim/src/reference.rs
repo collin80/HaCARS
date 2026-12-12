@@ -15,6 +15,7 @@ use can_core::uds::{FUNCTIONAL_ID, REQUEST_BASE, RESPONSE_BASE, did};
 use can_core::{BusId, CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
 
 use crate::diag::{DiagSpec, DidSource, KeyAlgorithm, Setting};
+use crate::ids::IdsSpec;
 use crate::layout::{BusSpec, EcuKind, MessageSpec, Route, Semantic, SignalRole, VehicleLayout};
 
 fn id(raw: u16) -> CanId {
@@ -38,6 +39,7 @@ pub fn kestrel_sparrow() -> VehicleLayout {
         messages: kestrel_messages(),
         routes: Vec::new(),
         diag: kestrel_diag(),
+        ids: None,
     }
 }
 
@@ -46,7 +48,7 @@ pub const POWERTRAIN: BusId = BusId(0);
 pub const BODY: BusId = BusId(1);
 pub const INFOTAINMENT: BusId = BusId(2);
 
-/// Three buses behind a gateway. The same platform as the Sparrow, so the
+/// Three buses behind a gateway with intrusion detection. The same platform as the Sparrow, so the
 /// messages are the same; what differs is where each one can be seen, and
 /// where a spoofed one has any effect.
 pub fn kestrel_merlin() -> VehicleLayout {
@@ -74,6 +76,7 @@ pub fn kestrel_merlin() -> VehicleLayout {
             route(0x6B0, INFOTAINMENT, BODY),
         ],
         diag: kestrel_diag(),
+        ids: Some(IdsSpec::default()),
     };
     open_to_diagnostics(&mut layout);
     layout

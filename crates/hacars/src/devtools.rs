@@ -21,18 +21,23 @@
 //! - `HACARS_BUS=2` then shows the third bus of that car, if it has one;
 //! - `HACARS_UDS="0:22F190;2:1003"` then sends those requests from the viewed
 //!   bus (ECU number, or `*` for all, then hex), half a second apart;
+//! - `HACARS_FLOOD="25F#0000010000000000"` then sends that frame every 5 ms;
 //! - `HACARS_ORBIT="2.4,0.25,7"` aims the orbit camera (yaw, pitch, distance).
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+
+use can_core::log::parse_frame;
 
 use crate::camera::{CameraMode, CameraRig, Focus};
 use crate::game::Game;
 use crate::mission::grade::Verdict;
 use crate::mission::progress::PlayerSignal;
 use crate::sim::tester::Target;
+use crate::sim::transmit::TxJob;
 use crate::sync::{Latest, Sim};
 use crate::ui::fleet::TapNotes;
 use crate::ui::{Tab, UiState};
@@ -111,6 +116,14 @@ fn auto_tap(
     if let (Some(bus), Some(id)) = (std::env::var("HACARS_BUS").ok().and_then(|b| b.parse().ok()), focus.selected) {
         g.world.set_active(id);
         g.world.view_bus(can_core::BusId(bus));
+    }
+    if let Some(frame) = std::env::var("HACARS_FLOOD").ok().and_then(|f| parse_frame(&f).ok()) {
+        let now = g.world.now();
+        if let Some(full) = g.world.active_full_mut() {
+            let period = Duration::from_millis(5);
+            let job = TxJob { frame, period, next_due: now, counter: None, checksum: None, sent: 0 };
+            full.viewed_tx_mut().start(job, now);
+        }
     }
     commands.remove_resource::<AutoTap>();
 }

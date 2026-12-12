@@ -160,4 +160,10 @@
         body: "Before an ECU lets you change anything, you ask for a seed (27 01): a random number. You send back the key that belongs to it (27 02), and if it's right the ECU unlocks until the session ends. The secret is how the key follows from the seed. If that's something simple, like an XOR with a constant, one captured seed and key give it away. After a few wrong keys the ECU refuses to play for a while.",
         real_world: Some("candump vcan0,7E0:7F0      # watch a tester's seed and key go by"),
     ),
+    (
+        id: "ids",
+        title: "Intrusion detection",
+        body: "Some gateways watch for trouble. CAN traffic is very regular, so the simplest detector just counts: if a message that normally comes 50 times a second suddenly comes 250 times, someone is adding frames. It also notices IDs that don't belong on a bus. What it doesn't do is read the frames. One well-made frame that does its job at once, or a diagnostic request at an ordinary pace, looks like any other day.",
+        real_world: Some("cansniffer vcan0      # you can spot a flood the same way: by its rate"),
+    ),
 ]

@@ -14,6 +14,7 @@ use can_core::{Bus, BusEvent, BusId, CanFrame, CanId, NodeId, RollingCounter, Si
 use crate::diag::{Context, DiagServer};
 use crate::dynamics::{self, VehicleParams};
 use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
+use crate::ids::Ids;
 use crate::layout::{EcuKind, GATEWAY_NODE, LayoutError, MessageSpec, SignalRole, VehicleLayout};
 use crate::rng::SimRng;
 use crate::state::{DriverInput, Gear, VehicleState};
@@ -97,6 +98,7 @@ pub struct Vehicle {
     rx: Vec<Vec<RxCheck>>,
     /// Indexed like `layout.diag`.
     diag: Vec<DiagServer>,
+    ids: Option<Ids>,
     vin: String,
     rng: SimRng,
     /// Separate, so diagnostics don't change the timing of everything else.
@@ -130,6 +132,7 @@ impl Vehicle {
             tx,
             rx,
             diag: layout.diag.iter().map(DiagServer::new).collect(),
+            ids: layout.ids.map(Ids::new),
             vin: make_vin(&layout.model, config.seed),
             rng,
             diag_rng: SimRng::new(config.seed ^ 0xD1A6),
@@ -180,6 +183,11 @@ impl Vehicle {
     /// The vehicle identification number, as the ECUs report it.
     pub fn vin(&self) -> &str {
         &self.vin
+    }
+
+    /// The car's intrusion detection, if it has any.
+    pub fn ids(&self) -> Option<&Ids> {
+        self.ids.as_ref()
     }
 
     /// The diagnostic state of each ECU that has any.
@@ -240,6 +248,9 @@ impl Vehicle {
             }
             out[first_new..].sort_by_key(|e| e.timestamp);
             for event in &out[first_new..] {
+                if let Some(ids) = &mut self.ids {
+                    ids.watch(event, &self.layout);
+                }
                 self.forward(event);
                 self.deliver(event);
                 self.diagnose(event);

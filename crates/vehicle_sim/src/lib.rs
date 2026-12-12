@@ -14,6 +14,7 @@
 //!   what the gateway forwards (ground truth)
 //! - [`diag`]: the ECUs' diagnostic side (UDS)
 //! - [`ecu`]: the ECUs that read the physical state, send frames and react to frames
+//! - [`ids`]: the gateway's intrusion detection
 //! - [`vehicle`]: ties it together on its [`can_core::Bus`]es, gateway included
 //! - [`driver`]: a scripted demo driver
 //! - [`reference`](mod@reference): the hand-made reference cars used for early missions
@@ -22,6 +23,7 @@ pub mod diag;
 pub mod driver;
 pub mod dynamics;
 pub mod ecu;
+pub mod ids;
 pub mod layout;
 pub mod reference;
 pub mod rng;

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use can_core::uds::Session;
 use can_core::{NodeId, SimTime};
+use vehicle_sim::ids::AlertKind;
 use vehicle_sim::{EcuKind, GATEWAY_NODE, RejectReason, Vehicle};
 
 /// An indicator counts as "blinking" while it has been lit within this window,
@@ -46,6 +47,7 @@ pub struct Watcher {
     cluster_lying: bool,
     /// Session and unlocked, per diagnostic ECU.
     diag: Vec<(Session, bool)>,
+    alerts_reported: u64,
     rejections_reported: u64,
     last_reject_report: Option<SimTime>,
 }
@@ -105,6 +107,21 @@ impl Watcher {
                     (Session::Extended, true) => "unlocked",
                 };
                 writeln!(out, "{stamp} diagnostics: {} {state}", ecu.code())?;
+            }
+        }
+
+        if let Some(ids) = v.ids() {
+            let new = (ids.total() - self.alerts_reported) as usize;
+            self.alerts_reported = ids.total();
+            for a in ids.alerts().skip(ids.alerts().len().saturating_sub(new)) {
+                let why = match a.kind {
+                    AlertKind::TooFast => "sent too often",
+                    AlertKind::Impostor => "only the gateway should send this here",
+                    AlertKind::UnknownId => "IDs this bus doesn't use",
+                    AlertKind::Diagnostics => "too many diagnostic frames",
+                };
+                let bus = &v.layout().buses[a.bus.index()].name;
+                writeln!(out, "{stamp} INTRUSION ALERT: {} on the {bus} bus: {why} (limit {}/s)", a.id, a.limit)?;
             }
         }
 

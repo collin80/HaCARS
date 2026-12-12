@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use can_core::{BusEvent, BusId, CanFrame, NodeId, SimTime};
+use vehicle_sim::ids::Alert;
 use vehicle_sim::reference::{kestrel_merlin, kestrel_sparrow};
 use vehicle_sim::rng::SimRng;
 use vehicle_sim::{
@@ -170,6 +171,8 @@ pub struct CarSnapshot {
     /// The car's buses, and the one being viewed.
     pub buses: Vec<BusInfo>,
     pub bus: BusId,
+    /// What the car's intrusion detection has noticed, oldest first. `None` if it has none.
+    pub alerts: Option<Vec<Alert>>,
     /// Total time the viewed bus has been busy, for computing load.
     pub bus_busy: Duration,
     /// The car's true physical state (for the HUD and plot overlays).
@@ -1005,6 +1008,7 @@ impl World {
                 .map(|(b, tx)| BusInfo { name: b.name.clone(), bitrate: b.config.nominal_bitrate, sending: !tx.idle() })
                 .collect();
             snap.bus = full.bus;
+            snap.alerts = full.vehicle.ids().map(|ids| ids.alerts().copied().collect());
             snap.bus_busy = full.vehicle.bus(full.bus).map_or(Duration::ZERO, |b| b.stats().busy);
             snap.state = Some(state.clone());
             snap.player_driving = matches!(full.driver, Driver::Player(_));

@@ -17,6 +17,7 @@ use can_core::uds::FUNCTIONAL_ID;
 use can_core::{BusConfig, BusId, CanFrame, CanId, ChecksumSpec, DbError, MessageDef, NodeId, SignalDb, SignalDef};
 
 use crate::diag::DiagSpec;
+use crate::ids::IdsSpec;
 use crate::state::VehicleState;
 
 /// The gateway, as the origin of the frames it forwards.
@@ -304,6 +305,8 @@ pub struct VehicleLayout {
     pub routes: Vec<Route>,
     /// The ECUs that answer diagnostic requests.
     pub diag: Vec<DiagSpec>,
+    /// The gateway's intrusion detection, if it has any.
+    pub ids: Option<IdsSpec>,
 }
 
 impl VehicleLayout {

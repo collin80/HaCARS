@@ -28,6 +28,7 @@ use bevy::window::PrimaryWindow;
 use bevy_egui::egui::{self, Color32, LayerId, RichText, Ui, UiBuilder};
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPrimaryContextPass, PrimaryEguiContext};
 use can_core::{BusEvent, CanId};
+use vehicle_sim::ids::{Alert, AlertKind};
 
 use crate::camera::{CameraRig, Focus, MainCamera};
 use crate::controls::{self, TimeCommand};
@@ -502,6 +503,7 @@ fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &G
             ui.label(RichText::new(format!("Radar gun: {:5.1} km/h", car.speed_kph)).monospace().size(17.0))
                 .on_hover_text("The car's true speed, measured from outside");
             cluster_readout(ui, latest);
+            ids_readout(ui, latest);
             ui.label(format!("On: {}", car.place));
             if let Some(m) = game.mission() {
                 ui.small(m.scenario.label());
@@ -512,6 +514,44 @@ fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &G
         });
     });
     area.response.rect.bottom()
+}
+
+/// What the gateway's intrusion detection makes of it all. A real attacker
+/// wouldn't get to see this.
+fn ids_readout(ui: &mut Ui, latest: &Latest) {
+    let car = &latest.car;
+    let Some(alerts) = &car.alerts else { return };
+    let bus = |a: &Alert| car.buses.get(a.bus.index()).map_or("?", |b| b.name.as_str()).to_string();
+    let history: Vec<String> = alerts
+        .iter()
+        .rev()
+        .take(8)
+        .map(|a| format!("{:.1} s  {} on {}: {}", a.at.as_secs_f64(), a.id, bus(a), alert_text(a)))
+        .collect();
+    let response = match alerts.last() {
+        None => ui.colored_label(DIM, "IDS: nothing noticed"),
+        Some(a) if car.now - a.at < IDS_HOT => {
+            ui.colored_label(BAD, RichText::new(format!("IDS ALERT: {} on {}", a.id, bus(a))).strong())
+        }
+        Some(_) if alerts.len() == 1 => ui.colored_label(WARN, "IDS: 1 alert"),
+        Some(_) => ui.colored_label(WARN, format!("IDS: {} alerts", alerts.len())),
+    };
+    response.on_hover_text(format!(
+        "The gateway's intrusion detection counts how often each ID is sent.\n{}",
+        if history.is_empty() { "It has seen nothing unusual.".into() } else { history.join("\n") }
+    ));
+}
+
+/// How long an alert stays red in the HUD.
+const IDS_HOT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn alert_text(a: &Alert) -> String {
+    match a.kind {
+        AlertKind::TooFast => format!("sent too often (limit {}/s)", a.limit),
+        AlertKind::Impostor => "only the gateway should send this here".into(),
+        AlertKind::UnknownId => "IDs this bus doesn't use".into(),
+        AlertKind::Diagnostics => format!("too many diagnostic frames (limit {}/s)", a.limit),
+    }
 }
 
 /// The tapped car's instrument cluster and door locks, as its own ECUs believe

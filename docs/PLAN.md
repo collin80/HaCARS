@@ -260,7 +260,12 @@ hacars/
   - The Merlin's gateway passes diagnostics between all buses, so the engine can be questioned from Infotainment. That is the way in for Act 3.
   - Game: a **UDS** tab (ECU picker, sessions, seed and key, read and write by data ID, raw requests, keep-alive, the conversation explained). It's open in free play; no mission unlocks it yet. Three Codex entries.
   - Checked live: the kernel's own ISO-TP (`isotpsend`/`isotprecv`) reads the VIN from the simulated car.
-  - Next: the IDS, then the Act 3 missions. Those still need: a way to limit a tap to one bus ("Segmented" puts the player on Infotainment only), and a workshop tester in the car whose seed/key exchanges can be captured ("Security access").
+- **2026-12-11: M5: intrusion detection.**
+  - `vehicle_sim::ids`, in the Merlin's gateway (the Sparrow has none). It counts frames per ID and bus over a sliding second and never looks at the contents. Limits: 20 % over the normal rate plus 2 frames/s; just 2/s for a forwarded ID coming from anyone but the gateway, and for all unknown IDs together (so a sweep is caught); 30/s per diagnostic ID. The same trouble is reported again only after 5 s of calm.
+  - It only watches. Nothing is blocked; a mission can fail on an alert, or a later make could cut off the offending bus.
+  - Quiet ways through, for "Quiet please": a single valid 0C4 saying "Park" unlocks the doors of a car that has stopped (on the move, the next speed message locks them again), and UDS at a normal pace is never flagged.
+  - The HUD shows its state, `hacars-cli` reports alerts, and there's a Codex entry.
+  - Next: the Act 3 missions. Those still need: a way to limit a tap to one bus ("Segmented" puts the player on Infotainment only), and a workshop tester in the car whose seed/key exchanges can be captured ("Security access").
 
 ## 7. Risks & Mitigations
 
