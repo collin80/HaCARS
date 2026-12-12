@@ -377,7 +377,7 @@ fn tap_panel(
         Tab::Plot => tools::plot_view(ui, latest, capture, state),
         Tab::Tx => tools::transmit_view(ui, latest, capture, state, game, tx_commands),
         Tab::Solve => tools::solver_view(ui, capture, state),
-        Tab::Uds => diag::diag_view(ui, latest, state, tx_commands),
+        Tab::Uds => diag::diag_view(ui, latest, state, game.has_cluster_update(), tx_commands),
     }
 }
 

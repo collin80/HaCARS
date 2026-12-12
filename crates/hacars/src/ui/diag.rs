@@ -3,6 +3,7 @@
 
 use bevy_egui::egui::{self, RichText, Ui};
 use can_core::uds::{self, did, hex, read_memory_request, read_request, sid, start_routine_request, write_request};
+use vehicle_sim::lanner::{CLUSTER_FIRMWARE, CLUSTER_UPDATE_VERSION};
 
 use super::tools::TxCommand;
 use super::{ATTACKER, BAD, DIM, GOOD, UiState, WARN};
@@ -14,6 +15,8 @@ pub(super) enum DiagCommand {
     Request(Target, Vec<u8>),
     /// Read all 256 data IDs with this high byte.
     Scan(u8, u8),
+    /// Send this ECU the maker's update for the Lanner's cluster.
+    UpdateCluster(u8),
     KeepAlive(Option<Target>),
     ClearLog,
 }
@@ -75,7 +78,8 @@ fn hex_field(ui: &mut Ui, text: &mut String, width: f32, hint: &str) {
     ui.add(egui::TextEdit::singleline(text).desired_width(width).hint_text(hint).font(egui::TextStyle::Monospace));
 }
 
-pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, cmds: &mut Vec<TxCommand>) {
+/// `update`: the player has the maker's update for the Lanner's cluster.
+pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, update: bool, cmds: &mut Vec<TxCommand>) {
     ui.label("Ask an ECU questions. It only speaks when spoken to, and long answers arrive in pieces (ISO-TP).");
     let d = &mut state.diag;
     let mut ask = |request: Vec<u8>| cmds.push(TxCommand::Diag(DiagCommand::Request(d.target, request)));
@@ -181,6 +185,20 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, cmds:
             ask(start_routine_request(id));
         }
     });
+    let mut flash = None;
+    if update {
+        ui.horizontal(|ui| {
+            ui.label("Update");
+            ui.monospace(format!("{CLUSTER_UPDATE_VERSION}, {} bytes, signed by Kestrel", CLUSTER_FIRMWARE.size));
+            let ecu = if let Target::Ecu(n) = d.target { Some(n) } else { None };
+            let button = ui.add_enabled(ecu.is_some(), egui::Button::new("Flash"));
+            let button =
+                button.on_hover_text("34 to announce it, 36 for each block, 37 to finish. Needs an unlocked ECU");
+            if button.on_disabled_hover_text("Pick one ECU first").clicked() {
+                flash = ecu;
+            }
+        });
+    }
     ui.horizontal(|ui| {
         ui.label("Or raw");
         hex_field(ui, &mut d.raw, 200.0, "22 F1 90");
@@ -210,6 +228,7 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, cmds:
     });
     d.target = target;
     cmds.extend(scans.into_iter().map(|(ecu, page)| TxCommand::Diag(DiagCommand::Scan(ecu, page))));
+    cmds.extend(flash.map(|ecu| TxCommand::Diag(DiagCommand::UpdateCluster(ecu))));
     ui.horizontal(|ui| {
         let keeping = latest.keeping_alive;
         let mut on = keeping.is_some();

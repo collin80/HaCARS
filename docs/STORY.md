@@ -1,6 +1,6 @@
 # HaCARs: Story Bible
 
-The reference for everyone who writes mission text: who the characters are, what happened, and when the player finds out. Mission objectives, hints and answers don't change for the story. Acts 0 to 4 are written and in the game (`crates/hacars/missions/`); Act 5 is an outline.
+The reference for everyone who writes mission text: who the characters are, what happened, and when the player finds out. Mission objectives, hints and answers don't change for the story. All of it is written and in the game (`crates/hacars/missions/`).
 
 **This document spoils everything.**
 
@@ -135,7 +135,7 @@ Debrief: Brandt asks for everything the lab has on remote service. In the archiv
 
 **This is the end of what M5 ships**, so it has to work as a cliffhanger.
 
-### Act 5: Modern Architecture (M6, outline only)
+### Act 5: Modern Architecture
 - Kestrel's next generation, the **Lanner**, wants proof of who sent each message. The Range gets to test it before it ships, this time with Hilda's report on the table.
 - Hilda makes contact openly. She has one more demonstration planned, on the day the new cars are announced. You need to show her that it isn't needed any more.
 - The switch of sides from the plan: you configure the defences, and the attacks they have to stop are your own from Acts 2 to 4.
@@ -157,7 +157,7 @@ A short real-world note (permission, law, where to report) is in the Codex as *W
 
 **Format.** Each mission has an optional `intro` and `outro`, lists of lines such as `(speaker: John, text: "...")`. They're shown above the briefing and below the debrief, visibly separate from them. The speakers are the `Speaker` enum in `mission/data.rs`: `John`, `Anton`, `Brandt`, `Kestrel`, `Unsigned` (the messages from the other tester) and `Narrator` (no name shown). Hilda gets her own when she makes contact in Act 5.
 
-- **Length:** at most 60 words for an intro and 40 for an outro. The incident, *The getaway* and the end of Act 4 may use double.
+- **Length:** at most 60 words for an intro and 40 for an outro. The incident, *The getaway* and the ends of Acts 4 and 5 may use double.
 - **Skippable:** a player who ignores every story line can still finish every mission. Facts needed to solve one stay in the briefing.
 - **Technical text stays put.** Briefings change only where they contradict the story: the opening lines of *Who's who*, *Odometer hunt* and *The getaway*, and who owns the Merlin in Act 3.
 - **No spoilers for the puzzle.** Story lines follow the same rule as wrong-answer feedback: never the answer, or the car, or the tap.
@@ -171,10 +171,10 @@ A short real-world note (permission, law, where to report) is in the Codex as *W
 
 ## 10. Open questions
 
-1. Does John keep his job at the end? Leaning no: he resigns, and the lab's new disclosure policy is his.
+1. Does John keep his job at the end? Leaning no: he resigns, and the lab's new disclosure policy is his. Act 5 as written leaves it open: his last line is a new rule, that nobody closes a report alone.
 2. Does the player get a choice in Act 5, such as whether to tell Brandt that Hilda has made contact? It would need `story_flags`, planned for M7.
 3. Should the unsigned messages be readable again later, for example in a log next to the Codex?
 
 ## 11. Next steps
 
-Act 5, with M6.
+The open questions above, with M7.

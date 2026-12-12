@@ -157,6 +157,8 @@ pub enum Check {
     /// Try to read the network key both ways, by data ID and by address, and be
     /// refused both times.
     KeyReadRefused,
+    /// Install a software update in one of the car's ECUs.
+    InstallUpdate,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -403,7 +405,7 @@ mod tests {
     #[test]
     fn story_lines_are_short_and_printable() {
         /// Turning points, which may take twice as long.
-        const LONG: [&str; 3] = ["a2-hazards-at-speed", "a4-getaway", "a4-mixed"];
+        const LONG: [&str; 4] = ["a2-hazards-at-speed", "a4-getaway", "a4-mixed", "a5-signed-off"];
         let c = Campaign::load().unwrap();
         for id in LONG {
             assert!(c.mission(id).is_some(), "no mission {id}");

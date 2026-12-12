@@ -10,7 +10,10 @@ use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use can_core::isotp::{IsoTpConfig, IsoTpLink, Pdu};
-use can_core::uds::{FUNCTIONAL_ID, REQUEST_BASE, RESPONSE_BASE, SUPPRESS_RESPONSE, read_request, sid};
+use can_core::uds::{
+    FUNCTIONAL_ID, REQUEST_BASE, RESPONSE_BASE, SUPPRESS_RESPONSE, download_request, read_request, sid,
+    transfer_request,
+};
 use can_core::{CanFrame, CanId, SimTime};
 
 /// The usual eight ECU addresses.
@@ -72,6 +75,49 @@ struct Scan {
     found: usize,
 }
 
+/// Sends an ECU new software: RequestDownload, the blocks, and TransferExit. The
+/// blocks aren't logged, only how it went.
+#[derive(Debug)]
+struct Flash {
+    ecu: u8,
+    image: Vec<u8>,
+    /// How much of it one block holds. The ECU says so in its first answer.
+    block_len: usize,
+    /// How many bytes it has confirmed.
+    done: usize,
+    /// The number of the last block sent.
+    block: u8,
+    next: Vec<u8>,
+    /// When `next` was sent.
+    asked: Option<SimTime>,
+}
+
+impl Flash {
+    /// Takes an answer and prepares the next request. `Ok(true)` when finished.
+    fn answered(&mut self, answer: &[u8]) -> Result<bool, ()> {
+        match *answer {
+            [0x74, 0x20, hi, lo] if self.block_len == 0 => {
+                self.block_len =
+                    usize::from(u16::from_be_bytes([hi, lo])).checked_sub(2).filter(|&n| n > 0).ok_or(())?;
+            }
+            [0x76, block] if block == self.block && self.done < self.image.len() => {
+                self.done = (self.done + self.block_len).min(self.image.len());
+            }
+            [0x77, ..] => return Ok(true),
+            _ => return Err(()),
+        }
+        self.next = if self.done < self.image.len() {
+            self.block = self.block.wrapping_add(1);
+            let end = (self.done + self.block_len).min(self.image.len());
+            transfer_request(self.block, &self.image[self.done..end])
+        } else {
+            vec![sid::TRANSFER_EXIT]
+        };
+        self.asked = None;
+        Ok(false)
+    }
+}
+
 #[derive(Debug)]
 pub struct Tester {
     channels: Vec<Channel>,
@@ -80,6 +126,7 @@ pub struct Tester {
     waiting: Option<(Target, SimTime)>,
     keepalive: Option<(Target, SimTime)>,
     scan: Option<Scan>,
+    flash: Option<Flash>,
     ready: Vec<CanFrame>,
 }
 
@@ -98,6 +145,7 @@ impl Tester {
             waiting: None,
             keepalive: None,
             scan: None,
+            flash: None,
             ready: Vec::new(),
         }
     }
@@ -125,7 +173,7 @@ impl Tester {
 
     /// Whether it has nothing to say unasked.
     pub fn idle(&self) -> bool {
-        self.keepalive.is_none() && self.scan.is_none()
+        self.keepalive.is_none() && self.scan.is_none() && self.flash.is_none()
     }
 
     pub fn set_keepalive(&mut self, target: Option<Target>, now: SimTime) {
@@ -147,6 +195,7 @@ impl Tester {
     /// Starts reading every data ID in `range` from one ECU.
     pub fn scan(&mut self, ecu: u8, range: RangeInclusive<u16>, now: SimTime) {
         let text = format!("looking for data IDs {:04X} to {:04X}", range.start(), range.end());
+        self.stop_flash(now, "update stopped");
         self.note(now, Target::Ecu(ecu).id(), Entry::Note(text));
         self.waiting = None;
         self.scan = Some(Scan { ecu, left: range, asked: None, found: 0 });
@@ -178,9 +227,44 @@ impl Tester {
         }
     }
 
-    /// Any other request ends a running scan.
+    /// Starts sending one ECU the software in `image`, to be written at `address`.
+    pub fn flash(&mut self, ecu: u8, address: u32, image: Vec<u8>, now: SimTime) {
+        self.stop_scan(now, "scan stopped");
+        self.stop_flash(now, "update stopped");
+        self.waiting = None;
+        let next = download_request(address, image.len() as u32);
+        self.note(now, Target::Ecu(ecu).id(), Entry::Request(next.clone()));
+        self.flash = Some(Flash { ecu, image, block_len: 0, done: 0, block: 0, next, asked: None });
+    }
+
+    fn stop_flash(&mut self, now: SimTime, why: &str) {
+        if let Some(flash) = self.flash.take() {
+            let text = format!("{why} after {} of {} bytes", flash.done, flash.image.len());
+            self.note(now, Target::Ecu(flash.ecu).id(), Entry::Note(text));
+        }
+    }
+
+    fn poll_flash(&mut self, now: SimTime) {
+        let Some(flash) = &mut self.flash else { return };
+        if let Some(asked) = flash.asked {
+            if now > asked + PATIENCE {
+                self.stop_flash(now, "no answer, update stopped");
+            }
+            return;
+        }
+        flash.asked = Some(now);
+        let (target, request) = (Target::Ecu(flash.ecu), flash.next.clone());
+        if let Err(why) = self.send(target, &request, now) {
+            self.stop_flash(now, &format!("update stopped: {why}"));
+        } else if request[0] == sid::TRANSFER_EXIT {
+            self.note(now, target.id(), Entry::Request(request));
+        }
+    }
+
+    /// Any other request ends a running scan or update.
     pub fn request(&mut self, target: Target, payload: &[u8], now: SimTime) {
         self.stop_scan(now, "scan stopped");
+        self.stop_flash(now, "update stopped");
         self.note(now, target.id(), Entry::Request(payload.to_vec()));
         if let Err(why) = self.send(target, payload, now) {
             self.note(now, target.id(), Entry::Problem(why));
@@ -242,6 +326,32 @@ impl Tester {
             }
             scan.found += 1;
         }
+        if let Some(flash) = self.flash.as_mut().filter(|f| u32::from(f.ecu) == n)
+            && let Some(Ok(answer)) = &result
+        {
+            let first = flash.block_len == 0;
+            let outcome = flash.answered(answer);
+            let (size, block_len) = (flash.image.len(), flash.block_len);
+            match outcome {
+                Ok(false) if !first => return, // one more block, not worth a line
+                Ok(false) => {
+                    self.note(now, frame.id(), Entry::Response(answer.clone()));
+                    let blocks = size.div_ceil(block_len);
+                    let text = format!("sending {blocks} blocks of up to {block_len} bytes");
+                    self.note(now, Target::Ecu(n as u8).id(), Entry::Note(text));
+                }
+                Ok(true) => {
+                    self.flash = None;
+                    self.note(now, frame.id(), Entry::Response(answer.clone()));
+                    self.note(now, frame.id(), Entry::Note("update installed, the ECU has restarted".into()));
+                }
+                Err(()) => {
+                    self.note(now, frame.id(), Entry::Response(answer.clone()));
+                    self.stop_flash(now, "update refused");
+                }
+            }
+            return;
+        }
         match result {
             Some(Ok(payload)) => self.note(now, frame.id(), Entry::Response(payload)),
             Some(Err(e)) => self.note(now, frame.id(), Entry::Problem(e.to_string())),
@@ -253,12 +363,14 @@ impl Tester {
     pub fn poll(&mut self, now: SimTime, out: &mut Vec<CanFrame>) {
         if let Some((target, due)) = self.keepalive
             && now >= due
+            && self.flash.is_none()
         {
             // Not logged: it would bury everything else. If the link is busy, so is the session.
             let _ = self.send(target, &[sid::TESTER_PRESENT, SUPPRESS_RESPONSE], now);
             self.keepalive = Some((target, now + KEEPALIVE));
         }
         self.poll_scan(now);
+        self.poll_flash(now);
         for i in 0..self.channels.len() {
             let link = &mut self.channels[i].link;
             let id = link.config().tx_id;

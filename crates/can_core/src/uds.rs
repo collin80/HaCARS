@@ -14,6 +14,9 @@ pub mod sid {
     pub const SECURITY_ACCESS: u8 = 0x27;
     pub const WRITE_DATA: u8 = 0x2E;
     pub const ROUTINE_CONTROL: u8 = 0x31;
+    pub const REQUEST_DOWNLOAD: u8 = 0x34;
+    pub const TRANSFER_DATA: u8 = 0x36;
+    pub const TRANSFER_EXIT: u8 = 0x37;
     pub const TESTER_PRESENT: u8 = 0x3E;
     pub const NEGATIVE: u8 = 0x7F;
     /// Added to a request's service ID in its positive response.
@@ -74,11 +77,14 @@ pub enum Nrc {
     InvalidKey = 0x35,
     ExceededAttempts = 0x36,
     TimeDelayNotExpired = 0x37,
+    TransferDataSuspended = 0x71,
+    GeneralProgrammingFailure = 0x72,
+    WrongBlockSequenceCounter = 0x73,
     ServiceNotSupportedInSession = 0x7F,
 }
 
 impl Nrc {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 13] = [
         Self::ServiceNotSupported,
         Self::SubFunctionNotSupported,
         Self::IncorrectLength,
@@ -88,6 +94,9 @@ impl Nrc {
         Self::InvalidKey,
         Self::ExceededAttempts,
         Self::TimeDelayNotExpired,
+        Self::TransferDataSuspended,
+        Self::GeneralProgrammingFailure,
+        Self::WrongBlockSequenceCounter,
         Self::ServiceNotSupportedInSession,
     ];
 
@@ -106,6 +115,9 @@ impl Nrc {
             Self::InvalidKey => "invalid key",
             Self::ExceededAttempts => "exceeded number of attempts",
             Self::TimeDelayNotExpired => "required time delay not expired",
+            Self::TransferDataSuspended => "transfer suspended",
+            Self::GeneralProgrammingFailure => "programming failure",
+            Self::WrongBlockSequenceCounter => "wrong block number",
             Self::ServiceNotSupportedInSession => "service not supported in this session",
         }
     }
@@ -142,6 +154,16 @@ pub fn start_routine_request(routine: u16) -> Vec<u8> {
     vec![sid::ROUTINE_CONTROL, routine::START, hi, lo]
 }
 
+/// A RequestDownload request: `size` bytes are to be written at `address`, as they are.
+pub fn download_request(address: u32, size: u32) -> Vec<u8> {
+    [&[sid::REQUEST_DOWNLOAD, 0x00, 0x44][..], &address.to_be_bytes(), &size.to_be_bytes()].concat()
+}
+
+/// One block of a download. Blocks are numbered from 1, and 00 follows FF.
+pub fn transfer_request(block: u8, data: &[u8]) -> Vec<u8> {
+    [&[sid::TRANSFER_DATA, block], data].concat()
+}
+
 /// A ReadMemoryByAddress request for `size` bytes at `address`, with a
 /// four-byte address and two-byte size (the format identifier `0x24`).
 pub fn read_memory_request(address: u32, size: u16) -> Vec<u8> {
@@ -168,6 +190,9 @@ fn service_name(service: u8) -> Option<&'static str> {
         sid::SECURITY_ACCESS => "Security access",
         sid::WRITE_DATA => "Write data",
         sid::ROUTINE_CONTROL => "Routine control",
+        sid::REQUEST_DOWNLOAD => "Request download",
+        sid::TRANSFER_DATA => "Transfer data",
+        sid::TRANSFER_EXIT => "Transfer exit",
         sid::TESTER_PRESENT => "Tester present",
         _ => return None,
     })
@@ -227,6 +252,18 @@ pub fn describe(payload: &[u8]) -> String {
                 let _ = write!(out, ", {}", hex(data));
             }
         }
+        (sid::REQUEST_DOWNLOAD, [_format, body @ ..]) if !positive => {
+            if let Some((address, size)) = memory_address_and_size(body) {
+                let _ = write!(out, ": {size} bytes to {address:08X}");
+            }
+        }
+        (sid::REQUEST_DOWNLOAD, [0x20, hi, lo]) => {
+            let _ = write!(out, ": go ahead, at most {} bytes a message", u16::from_be_bytes([*hi, *lo]));
+        }
+        (sid::TRANSFER_DATA, [block, ..]) => {
+            let _ = write!(out, ": block {block}{}", if positive { " received" } else { "" });
+        }
+        (sid::TRANSFER_EXIT, _) if positive => out += ": done",
         (sid::READ_MEMORY, body) if !positive => {
             if let Some((address, size)) = memory_address_and_size(body) {
                 let _ = write!(out, " at {address:08X}, {size} bytes");
@@ -283,6 +320,12 @@ mod tests {
             (&[0x71, 0x01, 0x04, 0x11], "Routine control: 0411 started"),
             (&[0x71, 0x03, 0x04, 0x11, 0x00], "Routine control: 0411 results, 00"),
             (&[0x7F, 0x31, 0x33], "Refused routine control: security access denied (33)"),
+            (&[0x34, 0, 0x44, 8, 1, 0, 0, 0, 0, 4, 0], "Request download: 1024 bytes to 08010000"),
+            (&[0x74, 0x20, 0x00, 0x82], "Request download: go ahead, at most 130 bytes a message"),
+            (&[0x36, 0x02, 0xAA, 0xBB], "Transfer data: block 2"),
+            (&[0x76, 0x02], "Transfer data: block 2 received"),
+            (&[0x77], "Transfer exit: done"),
+            (&[0x7F, 0x37, 0x72], "Refused transfer exit: programming failure (72)"),
             (&[0x7F, 0x19, 0x99], "Refused service 19: unknown reason (99)"),
             (&[0x7E, 0x00], "Tester present"),
             (&[0x19, 0x01], "Service 19"),
@@ -292,6 +335,8 @@ mod tests {
         }
         assert_eq!(read_request(did::VIN), [0x22, 0xF1, 0x90]);
         assert_eq!(write_request(0x0300, &[30]), [0x2E, 3, 0, 30]);
+        assert_eq!(download_request(0x0801_0000, 1024), [0x34, 0, 0x44, 8, 1, 0, 0, 0, 0, 4, 0]);
+        assert_eq!(transfer_request(1, &[7, 8]), [0x36, 1, 7, 8]);
         assert_eq!(start_routine_request(0x0411), [0x31, 1, 4, 0x11]);
         assert_eq!(read_memory_request(0x2000_0410, 16), [0x23, 0x24, 0x20, 0, 4, 0x10, 0, 16]);
         assert_eq!(memory_address_and_size(&[0x24, 0x20, 0, 4, 0x10, 0, 16]), Some((0x2000_0410, 16)));

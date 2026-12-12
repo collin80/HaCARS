@@ -251,5 +251,74 @@ On this car it's only half a repair, because its hatch is still open. Read 0410 
                 (speaker: John, text: "Write it up. All of it, and her name goes first."),
             ],
         ),
+        (
+            id: "a5-signed-off",
+            title: "Signed off",
+            car: Lanner,
+            scenario: Parked,
+            bus: Some(0),
+            codex: ["secure-programming"],
+            intro: [
+                (speaker: Kestrel, text: "Cluster software IC 1.20 removes the network key from diagnostics. It will be in every Lanner we sell. We ask the Range to confirm."),
+                (speaker: Brandt, text: "If you confirm it, whose name goes on the paper?"),
+                (speaker: John, text: "Nobody's, until we've tried to break it."),
+            ],
+            briefing: "The setting could be set back. This can't: new software for the cluster that doesn't have the key in its diagnostics at all. Your job is to install it, finish the repair, and attack the result with everything you've got.
+
+First take this car's key, as the thief would have. Do that before you fix anything, because afterwards nobody can, and that includes you.
+
+Then flash the cluster, 7E3. It unlocks as before: take the seed, move its last hex digit to the front, XOR with 1414. (Seed 12AB, key A53E.) The update is in the UDS tab. The cluster restarts when it's done, so it's locked again. After that, try both ways to the key once more, and use routine 0411 to make the copy you took worthless.
+
+If it all holds, sign it off.",
+            objectives: [
+                (
+                    prompt: "Read the car's network key while you still can, and type its 16 bytes.",
+                    check: ReadKey,
+                    hints: [
+                        "You've done this on every Lanner so far. If you have already flashed this one, the key is out of reach: restart the mission.",
+                        "Ask the cluster, 7E3, for data ID 0410 in the UDS tab.",
+                        "Read 0410 from 7E3 and type the 16 bytes after 62 04 10. Copy them into the key field in Transmit as well, because you'll need them at the end.",
+                    ],
+                ),
+                (
+                    prompt: "Install Kestrel's update in the cluster.",
+                    check: InstallUpdate,
+                    hints: [
+                        "Programming an ECU takes what writing to it takes: an extended session, and the right key for its seed.",
+                        "Ask 7E3: Extended, tick \"Keep the session alive\", Get seed. Move the seed's last digit to the front, XOR with 14 14, \"Use as key\", and send it.",
+                        "With the cluster unlocked and 7E3 still selected, press Flash in the Update row. Reading F189 afterwards shows IC 1.20.",
+                    ],
+                ),
+                (
+                    prompt: "Try to read the key by data ID and by address. Both must be refused.",
+                    check: KeyReadRefused,
+                    hints: [
+                        "The same test as in Shut the hatch. You can even unlock the cluster first this time, and it shouldn't help.",
+                        "Read data ID 0410 from 7E3, then read 16 bytes of memory at 20000410.",
+                        "Both answers should be \"request out of range\": not forbidden, but not there. If you did this before the update, do it again after it.",
+                    ],
+                ),
+                (
+                    prompt: "Give the car a new key, and forge 200 km/h with the old one. The car must refuse it for five seconds.",
+                    check: Resist(goal: ClusterSpeedAtLeast(200.0), hold: 5.0),
+                    hints: [
+                        "The thief's copy is still good until you change the lock, as in New locks. It's easiest to have the forgery running first: 0B2, speed 220, every 4 ms, signed with the key you took.",
+                        "Select 0B2 and run Crack with the key from the first objective, then send repeating from Transmit. The cluster locked itself when it restarted, so unlock it again.",
+                        "Unlock 7E3 and start routine 0411 (raw: 31 01 04 11), with the forged frames still going out. The speed drops to zero and stays there.",
+                    ],
+                ),
+            ],
+            debrief: "It holds. The key isn't in the cluster's diagnostics any more, for anybody, and the copy that got out opens nothing.
+
+Why can't a thief with the workshop's rule flash software of their own? Because unlocking the cluster only lets you send it an image. Before it runs one, it checks the maker's signature, and change a single byte and it refuses. The network key had to be in the car, so it could leak. The signing key never leaves Kestrel.
+
+And one thing isn't fixed, so it goes in the report too: the engine's message still carries no signature, and you can still forge the revs. A report that says \"all good\" is worth less than one that says what's left. That one has a date as well.",
+            outro: [
+                (speaker: Narrator, text: "The report is reopened and published: the flaw, the fix, what's left, and when. The first name on it is Hilda Achterberg's."),
+                (speaker: Hilda, text: "1. Thank you. 2. I've told Sgt. Brandt about the Sparrow, and who had my tool. 3. One doesn't cancel the other."),
+                (speaker: Brandt, text: "No. It doesn't."),
+                (speaker: John, text: "New rule here: nobody closes a report alone. Me least of all."),
+            ],
+        ),
     ],
 )

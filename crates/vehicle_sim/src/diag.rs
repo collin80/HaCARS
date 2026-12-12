@@ -13,6 +13,7 @@ use can_core::uds::{self, FUNCTIONAL_ID, Nrc, SUPPRESS_RESPONSE, Session, did, r
 use can_core::{CanFrame, CanId, SimTime};
 
 use crate::ecu::Ecu;
+use crate::firmware::{FirmwareRegion, verified_version};
 use crate::layout::{EcuKind, Semantic};
 use crate::rng::SimRng;
 use crate::state::VehicleState;
@@ -56,6 +57,9 @@ pub enum DidSource {
     },
     /// The key the car's ECUs authenticate messages with. Meant for the factory.
     NetworkKey,
+    /// Where the network key was before a software update took it out. To a tester
+    /// it isn't there.
+    RemovedKey,
     /// One byte, writable.
     Setting(Setting),
 }
@@ -112,6 +116,8 @@ pub struct DiagSpec {
     pub memory: Vec<MemoryRegion>,
     /// Routines RoutineControl can start. Empty on most ECUs.
     pub routines: Vec<(u16, Routine)>,
+    /// Where it takes new software, if it does.
+    pub firmware: Option<FirmwareRegion>,
     pub key: KeyAlgorithm,
 }
 
@@ -126,6 +132,20 @@ pub(crate) struct Context<'a> {
     /// Set to the routine that was started, for the car to carry out.
     pub started: Option<Routine>,
     pub key_refusals: &'a mut KeyRefusals,
+    /// Set to the version of the software that was installed, for the car to switch to.
+    pub installed: Option<String>,
+}
+
+/// The longest TransferData request an ECU takes, with its two bytes of header.
+const MAX_BLOCK: usize = 130;
+
+/// New software on its way in. The old one runs until it's complete and checked.
+#[derive(Clone, Debug)]
+struct Download {
+    size: usize,
+    data: Vec<u8>,
+    /// The number of the last block received.
+    block: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -137,6 +157,7 @@ pub struct DiagServer {
     failures: u8,
     locked_out_until: Option<SimTime>,
     last_request: SimTime,
+    download: Option<Download>,
 }
 
 impl DiagServer {
@@ -150,6 +171,7 @@ impl DiagServer {
             failures: 0,
             locked_out_until: None,
             last_request: SimTime::ZERO,
+            download: None,
         }
     }
 
@@ -165,6 +187,7 @@ impl DiagServer {
         self.session = session;
         self.unlocked = false;
         self.seed = None;
+        self.download = None;
     }
 
     /// Takes a frame from the ECU's bus.
@@ -226,8 +249,68 @@ impl DiagServer {
             sid::SECURITY_ACCESS => self.security(body, now, ctx).map(Some),
             sid::WRITE_DATA => self.write(body, ctx).map(Some),
             sid::ROUTINE_CONTROL if !ctx.spec.routines.is_empty() => self.routine(body, ctx),
+            sid::REQUEST_DOWNLOAD | sid::TRANSFER_DATA | sid::TRANSFER_EXIT if ctx.spec.firmware.is_some() => {
+                if self.session != Session::Extended {
+                    return Err(Nrc::ServiceNotSupportedInSession);
+                }
+                match service {
+                    sid::REQUEST_DOWNLOAD => self.request_download(body, ctx),
+                    sid::TRANSFER_DATA => self.transfer(body),
+                    _ => self.transfer_exit(body, ctx),
+                }
+                .map(Some)
+            }
             _ => Err(Nrc::ServiceNotSupported),
         }
+    }
+
+    fn request_download(&mut self, body: &[u8], ctx: &Context) -> Result<Vec<u8>, Nrc> {
+        let (&format, place) = body.split_first().ok_or(Nrc::IncorrectLength)?;
+        let (address, size) = uds::memory_address_and_size(place).ok_or(Nrc::IncorrectLength)?;
+        if !self.unlocked {
+            return Err(Nrc::SecurityAccessDenied);
+        }
+        // Neither compressed nor encrypted, and only where the software goes.
+        if format != 0 || ctx.spec.firmware != Some(FirmwareRegion { address, size }) {
+            return Err(Nrc::RequestOutOfRange);
+        }
+        self.download = Some(Download { size: size as usize, data: Vec::new(), block: 0 });
+        let [hi, lo] = (MAX_BLOCK as u16).to_be_bytes();
+        Ok(vec![sid::REQUEST_DOWNLOAD + sid::RESPONSE, 0x20, hi, lo])
+    }
+
+    fn transfer(&mut self, body: &[u8]) -> Result<Vec<u8>, Nrc> {
+        let download = self.download.as_mut().ok_or(Nrc::RequestSequenceError)?;
+        let (&block, data) = body.split_first().ok_or(Nrc::IncorrectLength)?;
+        if data.is_empty() || data.len() + 2 > MAX_BLOCK {
+            return Err(Nrc::IncorrectLength);
+        }
+        // The last block once more means our answer got lost: say it again.
+        let repeated = block == download.block && !download.data.is_empty();
+        if !repeated {
+            if block != download.block.wrapping_add(1) {
+                return Err(Nrc::WrongBlockSequenceCounter);
+            }
+            if download.data.len() + data.len() > download.size {
+                return Err(Nrc::TransferDataSuspended);
+            }
+            download.data.extend(data);
+            download.block = block;
+        }
+        Ok(vec![sid::TRANSFER_DATA + sid::RESPONSE, block])
+    }
+
+    /// Checks the new software and, if the maker signed it, restarts with it.
+    fn transfer_exit(&mut self, body: &[u8], ctx: &mut Context) -> Result<Vec<u8>, Nrc> {
+        if !body.is_empty() {
+            return Err(Nrc::IncorrectLength);
+        }
+        let complete = |d: &mut Download| d.data.len() == d.size;
+        let download = self.download.take_if(complete).ok_or(Nrc::RequestSequenceError)?;
+        let version = verified_version(&download.data).ok_or(Nrc::GeneralProgrammingFailure)?;
+        ctx.installed = Some(version);
+        self.enter(Session::Default);
+        Ok(vec![sid::TRANSFER_EXIT + sid::RESPONSE])
     }
 
     /// Whether the key stays behind the lock for this tester.
@@ -251,6 +334,10 @@ impl DiagServer {
                     if ctx.key_refusals.by_data_id {
                         return Err(Nrc::SecurityAccessDenied);
                     }
+                }
+                if *source == DidSource::RemovedKey {
+                    ctx.key_refusals.by_data_id = true;
+                    continue;
                 }
                 value_of(source, ctx)
             };
@@ -278,6 +365,10 @@ impl DiagServer {
                     if ctx.key_refusals.by_address {
                         return Err(Nrc::SecurityAccessDenied);
                     }
+                }
+                if region.source == DidSource::RemovedKey {
+                    ctx.key_refusals.by_address = true;
+                    break;
                 }
                 let from = (address - region.start) as usize;
                 return Ok([&[sid::READ_MEMORY + sid::RESPONSE], &bytes[from..from + size as usize]].concat());
@@ -375,6 +466,7 @@ fn value_of(source: &DidSource, ctx: &Context) -> Vec<u8> {
     match source {
         DidSource::Vin => ctx.vin.as_bytes().to_vec(),
         DidSource::NetworkKey => ctx.key.to_vec(),
+        DidSource::RemovedKey => vec![0; ctx.key.len()],
         DidSource::Text(text) => text.as_bytes().to_vec(),
         &DidSource::Live { semantic, bytes, scale, offset } => {
             let max = ((1u64 << (8 * bytes)) - 1) as f64;

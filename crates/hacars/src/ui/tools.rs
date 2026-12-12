@@ -14,6 +14,7 @@ use can_core::{
     AuthSpec, CanFrame, CanId, ChecksumAlgorithm, ChecksumGuess, ChecksumSpec, CounterGuess, MacKey, SignalDef, SimTime,
 };
 use vehicle_sim::RejectReason;
+use vehicle_sim::lanner::{CLUSTER_FIRMWARE, cluster_update};
 
 use super::diag::{DiagCommand, parse_hex};
 use super::tap::lerp;
@@ -673,6 +674,9 @@ pub(super) fn apply_tx(tx: &mut Transmitter, now: SimTime, cmd: TxCommand) {
         TxCommand::Diag(DiagCommand::Scan(ecu, page)) => {
             let first = u16::from(page) << 8;
             tx.tester.scan(ecu, first..=first | 0xFF, now);
+        }
+        TxCommand::Diag(DiagCommand::UpdateCluster(ecu)) => {
+            tx.tester.flash(ecu, CLUSTER_FIRMWARE.address, cluster_update(), now);
         }
         TxCommand::Diag(DiagCommand::KeepAlive(target)) => tx.tester.set_keepalive(target, now),
         TxCommand::Diag(DiagCommand::ClearLog) => tx.tester.clear_log(),

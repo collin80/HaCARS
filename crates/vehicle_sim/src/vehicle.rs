@@ -9,10 +9,10 @@
 use std::time::Duration;
 
 use can_core::auth::complete_freshness;
-use can_core::uds::FUNCTIONAL_ID;
+use can_core::uds::{FUNCTIONAL_ID, did};
 use can_core::{Bus, BusEvent, BusId, CanFrame, CanId, MacKey, NodeId, RollingCounter, SimTime};
 
-use crate::diag::{Context, DiagServer, KeyRefusals, Routine};
+use crate::diag::{Context, DiagServer, DidSource, KeyRefusals, Routine, Setting};
 use crate::diag_router::DiagRouter;
 use crate::dynamics::{self, VehicleParams};
 use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
@@ -81,6 +81,8 @@ pub struct VehicleStats {
     pub last_outdated: Option<SimTime>,
     /// What came of reading the network key over diagnostics.
     pub key_refusals: KeyRefusals,
+    /// Software updates its ECUs have installed.
+    pub updates_installed: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -265,6 +267,24 @@ impl Vehicle {
         }
     }
 
+    /// Switches ECU `index` of `layout.diag` to new software: it reports the new
+    /// version, and the key and the setting that guarded it are gone.
+    fn install_update(&mut self, index: usize, version: String) {
+        let spec = &mut self.layout.diag[index];
+        spec.dids.retain(|(_, s)| *s != DidSource::Setting(Setting::KeyReadout));
+        for (number, source) in &mut spec.dids {
+            if *number == did::SOFTWARE_VERSION {
+                *source = DidSource::Text(version.clone());
+            }
+        }
+        let sources = spec.dids.iter_mut().map(|(_, s)| s).chain(spec.memory.iter_mut().map(|r| &mut r.source));
+        for source in sources.filter(|s| **s == DidSource::NetworkKey) {
+            *source = DidSource::RemovedKey;
+        }
+        self.stats.key_refusals = KeyRefusals::default();
+        self.stats.updates_installed += 1;
+    }
+
     /// The car's intrusion detection, if it has any.
     pub fn ids(&self) -> Option<&Ids> {
         self.ids.as_ref()
@@ -388,8 +408,8 @@ impl Vehicle {
     /// Hands a frame to the diagnostic servers it's addressed to.
     fn diagnose(&mut self, event: &BusEvent) {
         let id = event.frame.id();
-        let mut started = None;
-        for (spec, server) in self.layout.diag.iter().zip(&mut self.diag) {
+        let (mut started, mut installed) = (None, None);
+        for (index, (spec, server)) in self.layout.diag.iter().zip(&mut self.diag).enumerate() {
             let addressed = id == spec.request || id == CanId::Standard(FUNCTIONAL_ID);
             if !addressed || self.layout.bus_of(spec.ecu) != Some(event.bus) {
                 continue;
@@ -403,9 +423,14 @@ impl Vehicle {
                 rng: &mut self.diag_rng,
                 started: None,
                 key_refusals: &mut self.stats.key_refusals,
+                installed: None,
             };
             server.on_frame(&event.frame, event.timestamp, &mut ctx);
             started = ctx.started.or(started);
+            installed = ctx.installed.map(|version| (index, version)).or(installed);
+        }
+        if let Some((index, version)) = installed {
+            self.install_update(index, version);
         }
         match started {
             Some(Routine::RotateNetworkKey) => self.rotate_network_key(),

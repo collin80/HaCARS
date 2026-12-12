@@ -184,6 +184,14 @@ pub(super) fn mission_card(
                             hold
                         )));
                     }
+                    Check::InstallUpdate => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("The update is in the UDS tab.");
+                            if ui.small_button("Open UDS").clicked() {
+                                actions.push(Action::OpenTab(Tab::Uds));
+                            }
+                        });
+                    }
                     Check::KeyReadRefused => {
                         let refused = latest.car.stats.key_refusals;
                         ui.horizontal_wrapped(|ui| {

@@ -37,7 +37,7 @@ impl Play {
         self.log.extend(out.into_iter().map(|(_, e)| e));
     }
 
-    fn tester(&mut self) -> &mut Tester {
+    pub(super) fn tester(&mut self) -> &mut Tester {
         &mut self.world.active_full_mut().unwrap().viewed_tx_mut().tester
     }
 

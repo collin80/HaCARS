@@ -97,6 +97,8 @@ pub struct Scene<'a> {
     pub outdated: bool,
     /// Both ways to read the network key were refused when last tried.
     pub key_refused: bool,
+    /// An ECU has installed a software update.
+    pub updated: bool,
 }
 
 /// How long a refused forgery counts as "now".
@@ -168,6 +170,15 @@ impl Game {
         self.progress.tools(&self.campaign, self.active.as_ref().map(|a| a.id.as_str()))
     }
 
+    /// Whether the player has Kestrel's update for the Lanner's cluster: in the
+    /// mission it's for, and in free play with that car.
+    pub fn has_cluster_update(&self) -> bool {
+        match self.mission() {
+            Some(m) => m.objectives.iter().any(|o| o.check == Check::InstallUpdate),
+            None => self.car == MissionCar::Lanner,
+        }
+    }
+
     /// Codex entries from finished missions and the current one (all of them in free play).
     pub fn codex_unlocked(&self) -> Vec<&crate::mission::data::CodexEntry> {
         let current = self.active.as_ref().map(|a| a.id.as_str());
@@ -225,7 +236,8 @@ impl Game {
             Check::ReadKey => grade::grade_key(&self.network_key, answer),
             Check::PickTap | Check::PickCar => return, // see report()
             Check::FlipBits(_) => return,              // checked live by the lesson widget
-            Check::Cause { .. } | Check::Resist { .. } | Check::KeyReadRefused => return, // checked live by tick_goals
+            Check::Cause { .. } | Check::Resist { .. } => return, // checked live by tick_goals
+            Check::KeyReadRefused | Check::InstallUpdate => return, // likewise
         };
         let correct = verdict == Verdict::Correct;
         if correct && matches!(mission.objectives[i].check, Check::FindSignal(_)) {
@@ -293,12 +305,21 @@ impl Game {
         }
         active.seen_locked |= out.doors_locked;
         let mut newly_done = Vec::new();
+        // With an update to install, the test that counts is the one after it.
+        let update_due =
+            mission.objectives.iter().zip(&active.done).any(|(o, done)| o.check == Check::InstallUpdate && !done);
         for (i, objective) in mission.objectives.iter().enumerate() {
             let (goal, hold, resist) = match &objective.check {
                 Check::Cause { goal, hold } => (goal, hold, false),
                 Check::Resist { goal, hold } => (goal, hold, true),
                 Check::KeyReadRefused => {
-                    if scene.key_refused && scene.on_target {
+                    if scene.key_refused && scene.on_target && !update_due {
+                        newly_done.push(i);
+                    }
+                    continue;
+                }
+                Check::InstallUpdate => {
+                    if scene.updated && scene.on_target {
                         newly_done.push(i);
                     }
                     continue;
@@ -376,6 +397,7 @@ fn tick_goals(mut game: ResMut<Game>, latest: Res<Latest>, time: Res<Time>) {
         escaped: latest.escaped,
         outdated: latest.car.stats.last_outdated.is_some_and(|t| latest.car.now - t < OUTDATED_FOR),
         key_refused: latest.car.stats.key_refusals.by_data_id && latest.car.stats.key_refusals.by_address,
+        updated: latest.car.stats.updates_installed > 0,
     };
     // The player can give the car a new key, and that's then the right answer.
     if scene.on_target
@@ -562,6 +584,7 @@ mod tests {
             escaped: false,
             outdated: false,
             key_refused: false,
+            updated: false,
         }
     }
 
@@ -663,6 +686,23 @@ mod tests {
         assert!(!game.active.as_ref().unwrap().done[1]);
         game.tick_goals(&Scene { key_refused: true, ..scene(&calm) }, 0.1);
         assert_eq!(game.active.as_ref().unwrap().done, [false, true]);
+    }
+
+    #[test]
+    fn the_update_comes_before_its_test() {
+        let mut game = playing("a5-signed-off");
+        let active = game.active.as_mut().unwrap();
+        (active.done, active.held) = (vec![false; 4], vec![0.0; 4]);
+        active.feedback = vec![None; 4];
+        assert!(game.has_cluster_update());
+        let calm = VehicleOutputs::default();
+        // Closing the setting gets the key refused too, but that isn't what's asked here.
+        game.tick_goals(&Scene { key_refused: true, ..scene(&calm) }, 0.1);
+        assert_eq!(game.active.as_ref().unwrap().done, [false; 4]);
+        game.tick_goals(&Scene { updated: true, ..scene(&calm) }, 0.1);
+        game.tick_goals(&Scene { updated: true, key_refused: true, ..scene(&calm) }, 0.1);
+        assert_eq!(game.active.as_ref().unwrap().done, [false, true, true, false]);
+        assert!(!playing("a5-shut-the-hatch").has_cluster_update());
     }
 
     #[test]

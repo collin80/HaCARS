@@ -7,7 +7,8 @@ use can_core::auth::noisy_tail;
 use can_core::isotp::{IsoTpConfig, IsoTpLink};
 use can_core::{BusEvent, BusId, CanFrame, CanId, MacKey, find_checksums, find_counters};
 use vehicle_sim::lanner::{
-    BODY, DRIVE, KEY_READOUT_DID, MEDIA, NETWORK_KEY_ADDRESS, NETWORK_KEY_DID, ROTATE_KEY_ROUTINE, kestrel_lanner,
+    BODY, CLUSTER_FIRMWARE, CLUSTER_UPDATE_VERSION, DRIVE, KEY_READOUT_DID, MEDIA, NETWORK_KEY_ADDRESS,
+    NETWORK_KEY_DID, ROTATE_KEY_ROUTINE, cluster_update, kestrel_lanner,
 };
 use vehicle_sim::reference::kestrel_sparrow;
 use vehicle_sim::{DemoDriver, DriverInput, LayoutError, RejectReason, Semantic, TurnStalk, Vehicle, VehicleConfig};
@@ -454,6 +455,81 @@ fn the_key_can_be_put_behind_security_access() {
     ask_cluster(&mut v, &[0x10, 1]);
     assert_eq!(ask_cluster(&mut v, &by_id)[3..], key);
     assert!(!refused(&v).by_data_id);
+}
+
+/// Sends an image the way a workshop would, and returns the last answer.
+fn flash(v: &mut Vehicle, image: &[u8]) -> Vec<u8> {
+    use can_core::uds::{download_request, transfer_request};
+    let request = download_request(CLUSTER_FIRMWARE.address, image.len() as u32);
+    assert_eq!(ask_cluster(v, &request), [0x74, 0x20, 0, 130]);
+    for (i, block) in image.chunks(128).enumerate() {
+        let n = i as u8 + 1;
+        assert_eq!(ask_cluster(v, &transfer_request(n, block)), [0x76, n]);
+    }
+    ask_cluster(v, &[0x37])
+}
+
+/// After the update the key isn't there for anyone, unlocked or not, and the car drives on.
+#[test]
+fn an_update_takes_the_key_out_for_good() {
+    use can_core::uds::{read_memory_request, read_request, write_request};
+    let mut v = lanner(3);
+    let key = v.network_key();
+    unlock_cluster(&mut v);
+    assert_eq!(flash(&mut v, &cluster_update()), [0x77]);
+    assert_eq!((v.stats().updates_installed, v.network_key()), (1, key));
+    assert_eq!(ask_cluster(&mut v, &read_request(0xF189))[3..], *CLUSTER_UPDATE_VERSION.as_bytes());
+    assert_eq!(ask_cluster(&mut v, &read_request(0xF186)), [0x62, 0xF1, 0x86, 1], "it has restarted");
+    for unlocked in [false, true] {
+        if unlocked {
+            unlock_cluster(&mut v);
+        }
+        assert_eq!(ask_cluster(&mut v, &read_request(NETWORK_KEY_DID)), [0x7F, 0x22, 0x31]);
+        assert_eq!(ask_cluster(&mut v, &read_memory_request(NETWORK_KEY_ADDRESS, 16)), [0x7F, 0x23, 0x31]);
+        let refusals = v.stats().key_refusals;
+        assert!(refusals.by_data_id && refusals.by_address);
+    }
+    let reopen = write_request(KEY_READOUT_DID, &[1]);
+    assert_eq!(ask_cluster(&mut v, &reopen), [0x7F, 0x2E, 0x31], "nothing left to set back");
+    assert_eq!(ask_cluster(&mut v, &[0x22, 4, 0])[0], 0x62, "the odometer is still there");
+    rotate_key(&mut v);
+    assert_ne!(v.network_key(), key);
+    drive(&mut v, 20);
+    assert!((v.outputs().cluster_speed_kph - v.state().speed_kph()).abs() < 1.0);
+}
+
+/// Being able to unlock the cluster isn't enough to put your own software in it.
+#[test]
+fn only_a_signed_and_complete_image_is_installed() {
+    use can_core::uds::{download_request, transfer_request};
+    let mut v = lanner(3);
+    let (image, size) = (cluster_update(), CLUSTER_FIRMWARE.size);
+    let start = download_request(CLUSTER_FIRMWARE.address, size);
+    assert_eq!(ask_cluster(&mut v, &start), [0x7F, 0x34, 0x7F]);
+    ask_cluster(&mut v, &[0x10, 3]);
+    assert_eq!(ask_cluster(&mut v, &start), [0x7F, 0x34, 0x33]);
+    unlock_cluster(&mut v);
+    assert_eq!(ask_cluster(&mut v, &download_request(NETWORK_KEY_ADDRESS, size)), [0x7F, 0x34, 0x31]);
+    assert_eq!(ask_cluster(&mut v, &transfer_request(1, &[0])), [0x7F, 0x36, 0x24], "nothing announced");
+
+    let mut tampered = image.clone();
+    tampered[300] ^= 0x10;
+    assert_eq!(flash(&mut v, &tampered), [0x7F, 0x37, 0x72]);
+
+    ask_cluster(&mut v, &start);
+    assert_eq!(ask_cluster(&mut v, &transfer_request(2, &image[..8])), [0x7F, 0x36, 0x73]);
+    assert_eq!(ask_cluster(&mut v, &transfer_request(1, &image[..8])), [0x76, 1]);
+    assert_eq!(ask_cluster(&mut v, &transfer_request(1, &image[..8])), [0x76, 1], "a repeat is fine");
+    assert_eq!(ask_cluster(&mut v, &transfer_request(2, &image[..129])), [0x7F, 0x36, 0x13]);
+    assert_eq!(ask_cluster(&mut v, &[0x37]), [0x7F, 0x37, 0x24], "unfinished");
+
+    assert_eq!(v.stats().updates_installed, 0);
+    assert_eq!(ask_cluster(&mut v, &[0x22, 0xF1, 0x89])[3..], *b"IC 1.19");
+    assert_eq!(ask_cluster(&mut v, &[0x22, 4, 0x10])[0], 0x62, "the old software is still running");
+
+    // Leaving the session throws away what had arrived.
+    ask_cluster(&mut v, &[0x10, 3]);
+    assert_eq!(ask_cluster(&mut v, &transfer_request(2, &image[8..16])), [0x7F, 0x36, 0x24]);
 }
 
 /// The car goes on working, the old key is worthless, and the new one isn't.

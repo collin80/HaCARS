@@ -16,6 +16,8 @@
 //!   Cars leave the factory without it.
 //! - The cure for a leaked key is a new one: the cluster has a workshop
 //!   [routine](ROTATE_KEY_ROUTINE) that re-keys the whole car.
+//! - The cluster takes signed [software updates](cluster_update). The one there is
+//!   leaves the key out of its diagnostics for good.
 //! - The radio sits on a classic bus, and gets only classic messages.
 //!
 //! No ID means the same as on the older cars, so to the player's signal
@@ -26,6 +28,7 @@ use std::time::Duration;
 use can_core::{AuthSpec, BusId, CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
 
 use crate::diag::{DidSource, MemoryRegion, Routine, Setting};
+use crate::firmware::{FirmwareRegion, IMAGE_LEN, signed_image};
 use crate::ids::IdsSpec;
 use crate::layout::{BusSpec, EcuKind, MessageSpec, Route, Semantic, SignalRole, VehicleLayout, open_to_diagnostics};
 use crate::reference::kestrel_diag;
@@ -43,6 +46,15 @@ pub const NETWORK_KEY_ADDRESS: u32 = 0x2000_0410;
 pub const KEY_READOUT_DID: u16 = 0x0412;
 /// The cluster's routine that gives the car a new network key.
 pub const ROTATE_KEY_ROUTINE: u16 = 0x0411;
+/// Where the cluster takes new software.
+pub const CLUSTER_FIRMWARE: FirmwareRegion = FirmwareRegion { address: 0x0801_0000, size: IMAGE_LEN as u32 };
+/// The version that came with the car is 1.19.
+pub const CLUSTER_UPDATE_VERSION: &str = "IC 1.20";
+
+/// The maker's update for the cluster.
+pub fn cluster_update() -> Vec<u8> {
+    signed_image(CLUSTER_UPDATE_VERSION)
+}
 
 pub fn kestrel_lanner() -> VehicleLayout {
     let id = CanId::Standard;
@@ -57,6 +69,7 @@ pub fn kestrel_lanner() -> VehicleLayout {
             // The same key also sits in plain memory, so ReadMemoryByAddress
             // reaches it even if someone ever hid the data identifier.
             d.memory.push(MemoryRegion { start: NETWORK_KEY_ADDRESS, source: DidSource::NetworkKey });
+            d.firmware = Some(CLUSTER_FIRMWARE);
             d.routines.push((ROTATE_KEY_ROUTINE, Routine::RotateNetworkKey));
         }
     }

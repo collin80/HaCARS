@@ -94,6 +94,7 @@ pub(crate) fn kestrel_diag() -> Vec<DiagSpec> {
         dids: [&[(did::PART_NUMBER, Text(part.into())), (did::SOFTWARE_VERSION, Text(software.into()))], own].concat(),
         memory: Vec::new(),
         routines: Vec::new(),
+        firmware: None,
         key: KeyAlgorithm { rotate, xor },
     };
     vec![

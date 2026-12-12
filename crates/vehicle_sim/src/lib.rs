@@ -14,6 +14,7 @@
 //!   what the gateway forwards (ground truth)
 //! - [`diag`]: the ECUs' diagnostic side (UDS)
 //! - [`ecu`]: the ECUs that read the physical state, send frames and react to frames
+//! - [`firmware`]: signed software updates
 //! - [`ids`]: the gateway's intrusion detection
 //! - [`vehicle`]: ties it together on its [`can_core::Bus`]es, gateway included
 //! - [`driver`]: a scripted demo driver
@@ -26,6 +27,7 @@ pub(crate) mod diag_router;
 pub mod driver;
 pub mod dynamics;
 pub mod ecu;
+pub mod firmware;
 pub mod ids;
 pub mod lanner;
 pub mod layout;

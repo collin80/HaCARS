@@ -340,6 +340,15 @@ hacars/
   - `Setting::KeyReadout`, data ID `0412` on the Lanner's cluster. `01`, the factory setting, is as before. With `00` the network key needs an unlocked ECU, by data ID and by address alike. The older cars don't have it. A scan of `04xx` finds one more data ID than it did.
   - `Check::KeyReadRefused` looks at `VehicleStats::key_refusals`: for each way to the key, whether the last attempt was refused. The car keeps that, not the UDS tab, so clearing the conversation doesn't matter and real tools count. The player has to leave the unlocked session first, because an unlocked tester may still read the key.
   - The switch of sides and Kestrel's workshop notes moved to this mission. "New locks" now happens on a car whose hatch is still open, since its player has to read the key first.
+- **2026-12-12: M6: flashing, and the end of Act 5.** New mission "Signed off" closes the campaign: take the key, install Kestrel's update, find the key gone, re-key, and fail to forge with the old one.
+  - UDS RequestDownload, TransferData and TransferExit (`34`, `36`, `37`), in an extended session on an unlocked ECU that has a `DiagSpec::firmware` region. Only the Lanner's cluster does. The old software runs until the new image is complete and its signature checks out, so a broken or tampered one changes nothing. Afterwards the ECU is back in its default session.
+  - `vehicle_sim::firmware` makes and checks images. A real ECU checks a public-key signature; here a MAC with a key the ECUs never reveal stands in for it.
+  - The update takes the key out of the cluster's data IDs and memory, for unlocked testers too ("request out of range"), and removes the `0412` setting, so it can't be set back. It doesn't change the key: that's still routine `0411`.
+  - The UDS tab has an Update row with a Flash button, in this mission and in free play with the Lanner. The tester sends the blocks by itself and logs a summary.
+  - `Check::InstallUpdate`. In a mission that has it, `KeyReadRefused` counts only after the update.
+  - The plan wanted every attack of Acts 2 to 5 refused. The engine's message has no MAC, so its revs can still be forged, and an update to the cluster can't change that. The debrief says so, and that the report does too.
+  - The story ends as `STORY.md` planned. Whether John keeps his job is still open.
+  - Not checked: CAN FD over a live vcan (needs Linux).
 
 ## 7. Risks & Mitigations
 
@@ -413,7 +422,7 @@ Comes after the Fleet act and introduces current automotive practice (all fictio
 ### Status and remaining work (M6)
 The **attack half** of Act 5 is built and playable (see the 2026-12-12 log entry): four parked Lanner missions from reading a 64-byte FD frame to forging an authenticated one, ending at the leaked key. What follows is the **defender finale**, where the player switches sides and hardens the car against their own Acts 2–5 attacks, as `STORY.md` describes. Decided direction: the full finale including flashing, and attacks that are *demonstrably refused* rather than merely a config read-back.
 
-**Done (2026-12-12):** the vertical slice: RoutineControl, key rotation, `Resist`, *New locks* and its tests; then the close-the-leak setting, `KeyReadRefused` and *Shut the hatch*. **Left:** flashing, *Signed off*, and the `secure-programming` Codex entry.
+**Done (2026-12-12):** the vertical slice: RoutineControl, key rotation, `Resist`, *New locks* and its tests; then the close-the-leak setting, `KeyReadRefused` and *Shut the hatch*; then flashing, *Signed off* and the `secure-programming` Codex entry. **Left for M6:** checking CAN FD over a live vcan, on Linux.
 
 **Phase 1 — sim foundations (`can_core` + `vehicle_sim`).**
 - **RoutineControl (`0x31`)** in `can_core::uds` (`routine_request`, `describe`) and `diag.rs`, gated on extended session + unlock.

@@ -230,4 +230,10 @@ And if you're the one who gets the report: answer it.",
         body: "A secret that has been copied stays copied. You can't find every copy, but you can make them useless by changing what they open. Three things matter. The new key must not cross the bus in the clear, or whoever is listening has that one too. Every ECU must change together, or they stop believing each other. And the leak itself has to be closed, or the new key goes the way of the old. Prove it afterwards: run the old attack again and watch it fail. Cars need a planned way to do this before they're sold, because keys do leak.",
         real_world: Some("// compare AUTOSAR's Key Manager, and SHE, where a new key is loaded encrypted under an older one"),
     ),
+    (
+        id: "secure-programming",
+        title: "Updating an ECU",
+        body: "New software goes in over UDS: 34 announces how much is coming and where it goes, 36 carries it in numbered blocks, and 37 ends the transfer. That needs an unlocked ECU, but the unlocking isn't what keeps it safe, because every workshop can do it. Before an ECU runs an image it should check the maker's signature. The maker signs with a private key that never leaves the factory, and the ECU checks with a public one, so nothing you could read out of a car helps you forge an update. A careful ECU also keeps the old software until the new one has passed, and refuses to go back to a version with known holes.",
+        real_world: Some("// UDS 0x34, 0x36, 0x37; UN R156 covers software updates in cars"),
+    ),
 ]

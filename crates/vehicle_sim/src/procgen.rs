@@ -462,6 +462,7 @@ impl Generator {
                     dids,
                     memory: Vec::new(),
                     routines: Vec::new(),
+                    firmware: None,
                     key: KeyAlgorithm {
                         rotate: pick(&mut self.rng, &[0, 0, 1, 3, 4, 5, 8]),
                         xor: 1 + self.rng.below(0xFFFF) as u16,

@@ -2,7 +2,7 @@
 
 use can_core::{BusId, ByteOrder, MacKey, NodeId};
 use vehicle_sim::Semantic;
-use vehicle_sim::lanner::kestrel_lanner;
+use vehicle_sim::lanner::{CLUSTER_FIRMWARE, cluster_update, kestrel_lanner};
 
 use std::time::Duration;
 
@@ -10,7 +10,7 @@ use super::act3_tests::Play;
 use super::data::{Check, Goal};
 use super::grade::{Verdict, grade_key, grade_signal};
 use super::progress::PlayerSignal;
-use crate::sim::tester::Target;
+use crate::sim::tester::{Entry, Target};
 use crate::sim::transmit::{AutoAuth, AutoCounter, TxJob};
 
 /// The cluster answers UDS on 7E3.
@@ -240,5 +240,85 @@ fn shut_the_hatch() {
         assert_eq!(refused(&p), (true, false), "one way isn't both");
         assert_eq!(p.ask(CLUSTER, &by_address), [[0x7F, 0x23, 0x33]]);
         assert_eq!(refused(&p), (true, true), "seed {seed}");
+    }
+}
+
+/// Take the key, flash the cluster, find the key gone, re-key, and fail to forge.
+#[test]
+fn signed_off() {
+    let layout = kestrel_lanner();
+    let (msg, speed) = layout.find(Semantic::VehicleSpeed).unwrap();
+    let (counter, auth) = (msg.counter_signal().unwrap(), msg.auth.unwrap());
+    let unlock = |p: &mut Play| {
+        p.ask(CLUSTER, &[0x10, 3]);
+        let answer = p.ask(CLUSTER, &[0x27, 1]).remove(0);
+        let [hi, lo] = briefed_key([answer[2], answer[3]]);
+        assert_eq!(p.ask(CLUSTER, &[0x27, 2, hi, lo]), [[0x67, 2]]);
+    };
+    let flash = |p: &mut Play, image: Vec<u8>| -> Vec<Entry> {
+        let now = p.world.now();
+        p.tester().clear_log();
+        p.tester().flash(3, CLUSTER_FIRMWARE.address, image, now);
+        p.run(2000);
+        p.tester().log().map(|e| e.entry.clone()).collect()
+    };
+    for seed in 0..3 {
+        let mut p = Play::start("a5-signed-off", seed);
+        let wanted = [p.check(0), p.check(1), p.check(2)];
+        assert_eq!(wanted, [&Check::ReadKey, &Check::InstallUpdate, &Check::KeyReadRefused]);
+        let Check::Resist { goal, .. } = *p.check(3) else { panic!() };
+        assert!(p.world.view_bus(DRIVE));
+        p.run(500);
+        let key = MacKey::new(p.ask(CLUSTER, &[0x22, 0x04, 0x10])[0][3..].try_into().unwrap());
+
+        // Locked, it takes nothing. Unlocked, it takes only what Kestrel signed.
+        let refused = |log: &[Entry], answer: &[u8]| log.contains(&Entry::Response(answer.to_vec()));
+        assert!(refused(&flash(&mut p, cluster_update()), &[0x7F, 0x34, 0x7F]));
+        unlock(&mut p);
+        let mut tampered = cluster_update();
+        tampered[700] ^= 1;
+        assert!(refused(&flash(&mut p, tampered), &[0x7F, 0x37, 0x72]));
+        assert_eq!(p.world.active_snapshot().stats.updates_installed, 0);
+
+        let now = p.world.now();
+        p.tester().set_keepalive(Some(CLUSTER), now);
+        p.run(4500);
+        let log = flash(&mut p, cluster_update());
+        assert!(matches!(log.last(), Some(Entry::Note(n)) if n.contains("installed")), "seed {seed}: {log:?}");
+        assert!(log.len() < 8, "the blocks aren't logged: {log:?}");
+        assert_eq!(p.world.active_snapshot().stats.updates_installed, 1);
+        assert_eq!(p.ask(CLUSTER, &[0x22, 0xF1, 0x89])[0][3..], *b"IC 1.20");
+
+        p.ask(CLUSTER, &[0x22, 0x04, 0x10]);
+        p.ask(CLUSTER, &can_core::uds::read_memory_request(0x2000_0410, 16));
+        let refusals = p.world.active_snapshot().stats.key_refusals;
+        assert!(refusals.by_data_id && refusals.by_address);
+
+        // The stolen copy works until the lock is changed.
+        let last = p.log.iter().rev().find(|e| e.bus == DRIVE && e.frame.id() == msg.def.id).unwrap().frame;
+        let found = auth.find_freshness(&key, msg.def.id, last.data(), counter).unwrap();
+        let mut frame = last;
+        speed.encode(frame.data_mut(), 220.0).unwrap();
+        let now = p.world.now();
+        let job = TxJob {
+            frame,
+            period: Duration::from_millis(4),
+            next_due: now,
+            counter: Some(AutoCounter { def: counter.clone(), value: u64::from(found) + 1, step: 1 }),
+            checksum: msg.checksum,
+            auth: Some(AutoAuth { spec: auth, key }),
+            sent: 0,
+        };
+        p.world.active_full_mut().unwrap().viewed_tx_mut().start(job, now);
+        p.run(500);
+        assert!(goal.met(&p.world.active_snapshot().outputs));
+        unlock(&mut p);
+        assert_eq!(p.ask(CLUSTER, &[0x31, 1, 0x04, 0x11]), [[0x71, 1, 0x04, 0x11]]);
+        for _ in 0..5000 {
+            p.run(1);
+            let car = p.world.active_snapshot();
+            assert!(!goal.met(&car.outputs));
+            assert!(car.now - car.stats.last_outdated.unwrap() < Duration::from_millis(250));
+        }
     }
 }
