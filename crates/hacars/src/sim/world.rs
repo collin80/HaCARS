@@ -26,7 +26,7 @@ use vehicle_sim::{
     DriverInput, TurnStalk, Vehicle, VehicleConfig, VehicleLayout, VehicleOutputs, VehicleState, VehicleStats,
 };
 
-use super::autopilot::{Autopilot, STEERING_RATIO, WHEELBASE_M};
+use super::autopilot::{Autopilot, Foot, STEERING_RATIO, WHEELBASE_M};
 use super::geom::Pose2;
 use super::roads::{CURB_OFFSET, LaneId, LaneKind, Light, ParkingSpot, RoadNetwork, Turn};
 use super::transmit::Transmitter;
@@ -296,6 +296,8 @@ pub struct Car {
     s: f64,
     v: f64,
     accel: f64,
+    /// For the brake lights of an untapped car. A tapped one has real pedals.
+    foot: Foot,
     route: VecDeque<LaneId>,
     rng: SimRng,
     /// At amber: whether this driver decided to go through (true) or stop.
@@ -586,6 +588,7 @@ impl World {
             s: new.spot.s,
             v: 0.0,
             accel: 0.0,
+            foot: Foot::default(),
             route: VecDeque::new(),
             rng,
             decision: None,
@@ -1199,7 +1202,7 @@ impl World {
                             head: car.personality.lights_on,
                             left: flash && car.stalk == TurnStalk::Left,
                             right: flash && car.stalk == TurnStalk::Right,
-                            brake: car.accel < -0.6 || car.v < 0.3,
+                            brake: car.foot.braking(),
                         };
                         let k = self.net.lane(car.lane).path.curvature_at(car.s);
                         (lamps, (WHEELBASE_M * k).atan())
@@ -1285,6 +1288,7 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
         None => {
             car.accel = plan.accel;
             car.v = (car.v + plan.accel * dts).max(0.0);
+            car.foot.update(t, car.v, plan.accel);
         }
         Some(full) => {
             for (i, tx) in full.tx.iter_mut().enumerate() {
@@ -1558,6 +1562,41 @@ mod tests {
 #[cfg(test)]
 mod report {
     use super::*;
+
+    /// Nobody's brake lights flicker: whatever they do lasts long enough to see.
+    #[test]
+    fn brake_lights_do_not_flicker() {
+        let mut world = World::new(Arc::new(RoadNetwork::city(1)), 4, 40);
+        let ids: Vec<CarId> = world.cars().iter().map(|c| c.id).take(5).collect();
+        for id in ids {
+            world.tap(id).unwrap();
+        }
+        let dt = Duration::from_millis(10);
+        // Per car: the lamp, and since when.
+        let mut lamps: Vec<(bool, f64)> = world.views().iter().map(|v| (v.lamps.brake, 0.0)).collect();
+        // Changes, and those that came too soon after the last one: untapped cars, then tapped.
+        let mut changes = [[0u32; 2]; 2];
+        let mut example = None;
+        for _ in 0..12_000 {
+            world.step(dt, &mut Vec::new());
+            let t = world.now().as_secs_f64();
+            for (k, view) in world.views().iter().enumerate() {
+                let (was, since) = lamps[k];
+                if view.lamps.brake != was {
+                    let tapped = usize::from(world.cars()[k].tapped());
+                    changes[tapped][0] += 1;
+                    if since > 0.0 && t - since < 0.4 {
+                        changes[tapped][1] += 1;
+                        example = Some((view.id, t, t - since, world.cars()[k].plan.why));
+                    }
+                    lamps[k] = (view.lamps.brake, t);
+                }
+            }
+        }
+        println!("[changes, too soon], untapped and tapped: {changes:?}");
+        assert!(changes[0][0] > 100 && changes[1][0] > 10, "they do brake: {changes:?}");
+        assert!(changes[0][1] + changes[1][1] == 0, "{changes:?}, such as {example:?}");
+    }
 
     #[test]
     #[ignore]

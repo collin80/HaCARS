@@ -307,6 +307,7 @@ hacars/
   - Tools: long frames wrap in the ID view and scroll sideways in the raw log, Transmit can copy the latest frame of the selected ID, and the DBC export gives long messages a CAN FD length.
   - `--car lanner` in the game (free play) and in `hacars-cli`. None are in the city's traffic, so existing cities don't change.
   - Not checked: FD over a live vcan (the interface wasn't up), and the exported DBC in cantools.
+- **2026-12-12: Steady brake lights.** The AI driver of a tapped car pressed and released the brake up to 100 times a second, because it aimed for an exact deceleration and one cut-off decided between braking and coasting. Its brake signal on the bus did the same. Drivers now have a `Foot` (`sim/autopilot.rs`) that stays on the brake, or off it, for at least half a second except in an emergency. Untapped cars use it for their lights. A test watches 40 cars for flicker. Six tapped cars over ten minutes kept the same mean speed, smallest gap and number of red lights run as before, with 0.4 s of harsh braking in all (there was none).
 
 ## 7. Risks & Mitigations
 
