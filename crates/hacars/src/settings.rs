@@ -1,0 +1,143 @@
+//! What the player has set up: how the game looks, and what free play starts with.
+//!
+//! Kept apart from progress, so resetting one leaves the other.
+
+use bevy::light::{CascadeShadowConfig, DirectionalLightShadowMap};
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::scene::shadow_cascades;
+use crate::sim::scenario::MissionCar;
+use crate::store::{self, Loaded};
+
+const FILE: &str = "settings";
+
+/// Text sizes to choose from.
+pub const TEXT_SCALES: [f32; 6] = [0.8, 0.9, 1.0, 1.15, 1.3, 1.5];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Quality {
+    /// No shadows, no smoothing.
+    Low,
+    #[default]
+    Normal,
+    /// Sharper shadows that reach further.
+    High,
+}
+
+impl Quality {
+    pub const ALL: [Self; 3] = [Self::Low, Self::Normal, Self::High];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Normal => "Normal",
+            Self::High => "High",
+        }
+    }
+
+    /// How far shadows reach in metres, and the size of their maps.
+    fn shadows(self) -> Option<(f32, usize)> {
+        match self {
+            Self::Low => None,
+            Self::Normal => Some((220.0, 2048)),
+            Self::High => Some((350.0, 4096)),
+        }
+    }
+}
+
+#[derive(Resource, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)] // a setting the file doesn't have yet keeps its default
+pub struct Settings {
+    pub text_scale: f32,
+    pub quality: Quality,
+    /// Status colours that don't need red and green told apart.
+    pub colour_blind: bool,
+    /// The player's car in free play.
+    pub car: MissionCar,
+    /// Which generated city to play in.
+    pub city: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { text_scale: 1.0, quality: Quality::default(), colour_blind: false, car: MissionCar::default(), city: 1 }
+    }
+}
+
+impl Settings {
+    /// Loads the settings, or the defaults and what went wrong.
+    pub fn load() -> (Self, Option<String>) {
+        let Some(dir) = store::dir() else { return Default::default() };
+        match store::load::<Self>(&dir, FILE) {
+            Loaded::Missing => Default::default(),
+            Loaded::Read(settings) => (settings.sane(), None),
+            Loaded::SetAside { why, kept } => {
+                let note = format!("Your settings couldn't be read, so they're back to the defaults ({why}).");
+                (Self::default(), Some(format!("{note}\nThe old file is now {}", kept.display())))
+            }
+            Loaded::Stuck(why) => (Self::default(), Some(format!("Can't read your settings: {why}"))),
+        }
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        store::save(&store::dir().ok_or("no home directory")?, FILE, self)
+    }
+
+    /// A text size typed into the file mustn't make the game unusable.
+    fn sane(mut self) -> Self {
+        let (min, max) = (TEXT_SCALES[0], TEXT_SCALES[TEXT_SCALES.len() - 1]);
+        self.text_scale = if self.text_scale.is_finite() { self.text_scale.clamp(min, max) } else { 1.0 };
+        self
+    }
+}
+
+pub struct SettingsPlugin;
+
+impl Plugin for SettingsPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, apply_quality.run_if(resource_changed::<Settings>));
+    }
+}
+
+fn apply_quality(
+    settings: Res<Settings>,
+    mut map: ResMut<DirectionalLightShadowMap>,
+    mut sun: Query<(&mut DirectionalLight, &mut CascadeShadowConfig)>,
+    // Cameras that draw to the same window have to agree on this.
+    mut cameras: Query<&mut Msaa>,
+) {
+    let shadows = settings.quality.shadows();
+    for (mut light, mut cascades) in &mut sun {
+        light.shadow_maps_enabled = shadows.is_some();
+        if let Some((distance, size)) = shadows {
+            *cascades = shadow_cascades(distance);
+            map.size = size;
+        }
+    }
+    let msaa = if settings.quality == Quality::Low { Msaa::Off } else { Msaa::Sample4 };
+    for mut camera in &mut cameras {
+        camera.set_if_neq(msaa);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_from_other_versions_load() {
+        // Fewer settings than now, and one nobody knows any more.
+        let s: Settings = ron::from_str("(car: Lanner, gone: 3)").unwrap();
+        assert_eq!(s, Settings { car: MissionCar::Lanner, ..Default::default() });
+        let text = ron::ser::to_string_pretty(&s, ron::ser::PrettyConfig::default()).unwrap();
+        assert_eq!(ron::from_str::<Settings>(&text).unwrap(), s);
+    }
+
+    #[test]
+    fn silly_text_sizes_are_corrected() {
+        for (typed, used) in [(0.0, 0.8), (99.0, 1.5), (1.15, 1.15), (f32::NAN, 1.0)] {
+            assert_eq!(Settings { text_scale: typed, ..Default::default() }.sane().text_scale, used);
+        }
+    }
+}

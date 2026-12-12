@@ -4,7 +4,7 @@
 use bevy_egui::egui::{self, Color32, RichText, Ui};
 use can_core::{BusEvent, CanId, NodeId, SimTime};
 
-use super::{ATTACKER, DIM, EXTERNAL, HOT, NORMAL, UiState, WARM};
+use super::{DIM, EXTERNAL, HOT, NORMAL, UiState, WARM, attacker};
 use crate::sim::traffic::IdStats;
 use crate::sync::Capture;
 
@@ -130,7 +130,7 @@ pub(super) fn log_view(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
         ui.label("Filter IDs:");
         ui.add(egui::TextEdit::singleline(&mut state.filter).hint_text("e.g. 1A4, 25F").desired_width(140.0));
         ui.colored_label(EXTERNAL, "■ from real tools");
-        ui.colored_label(ATTACKER, "■ from in-game tap");
+        ui.colored_label(attacker(), "■ from in-game tap");
     });
 
     let filter = parse_filter(&state.filter);
@@ -155,7 +155,7 @@ pub(super) fn log_view(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
         for e in &rows[range] {
             let color = match e.origin {
                 NodeId::EXTERNAL => EXTERNAL,
-                NodeId::ATTACKER => ATTACKER,
+                NodeId::ATTACKER => attacker(),
                 _ => NORMAL,
             };
             let data: Vec<String> = e.frame.data().iter().map(|b| format!("{b:02X}")).collect();

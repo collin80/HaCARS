@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use bevy_egui::egui::{self, RichText, Ui};
 use can_core::BusId;
 
-use super::{ATTACKER, DIM, GOOD, MINE, NORMAL};
+use super::{DIM, MINE, NORMAL, attacker, good};
 use crate::camera::Focus;
 use crate::sim::world::{CarId, CarView, MAX_TAPS};
 use crate::sync::Latest;
@@ -101,7 +101,7 @@ pub fn selection_card(
                 Some(tap) => {
                     let viewing = latest.active == Some(car.id);
                     ui.horizontal(|ui| {
-                        ui.colored_label(GOOD, format!("Tapped: {}", notes.name(car.id)));
+                        ui.colored_label(good(), format!("Tapped: {}", notes.name(car.id)));
                         if viewing {
                             ui.weak("(in the console)");
                         } else if ui.button("View its bus").clicked() {
@@ -181,7 +181,7 @@ pub fn tap_switcher(ui: &mut Ui, latest: &Latest, notes: &mut TapNotes, commands
                     commands.push(WorldCommand::ViewBus(id));
                 }
                 if bus.sending && !active {
-                    ui.colored_label(ATTACKER, "sending").on_hover_text("You're still transmitting on this bus");
+                    ui.colored_label(attacker(), "sending").on_hover_text("You're still transmitting on this bus");
                 }
             }
         });

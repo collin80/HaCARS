@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::asset::RenderAssetUsages;
-use bevy::light::CascadeShadowConfigBuilder;
+use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder};
 use bevy::mesh::Indices;
 use bevy::prelude::*;
 use bevy::render::render_resource::PrimitiveTopology;
@@ -276,6 +276,11 @@ fn extent(net: &RoadNetwork) -> (f64, f64, f64, f64) {
     (x0 - 120.0, net.expressway_y - 40.0, x1 + 120.0, y1 + 120.0)
 }
 
+/// Shadows up to `distance` metres away.
+pub fn shadow_cascades(distance: f32) -> CascadeShadowConfig {
+    CascadeShadowConfigBuilder { maximum_distance: distance, first_cascade_far_bound: 25.0, ..default() }.build()
+}
+
 fn spawn_environment(
     mut commands: Commands,
     net: Res<NetRes>,
@@ -289,7 +294,7 @@ fn spawn_environment(
             ..default()
         },
         Transform::from_xyz(0.0, 100.0, 0.0).looking_at(Vec3::new(-0.6, 0.0, -0.9), Vec3::Y),
-        CascadeShadowConfigBuilder { maximum_distance: 220.0, first_cascade_far_bound: 25.0, ..default() }.build(),
+        shadow_cascades(220.0), // until the settings are applied
     ));
     commands.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 450.0, ..default() });
 

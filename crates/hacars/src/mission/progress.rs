@@ -8,6 +8,9 @@ use can_core::{ByteOrder, CanId, MessageDef, SignalDb, SignalDef, ValueType};
 use serde::{Deserialize, Serialize};
 
 use super::data::{Campaign, Tool};
+use crate::store::{self, Loaded};
+
+const FILE: &str = "progress";
 
 /// A signal as the player defines it in the signal editor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,45 +93,46 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// Where progress lives: `$HACARS_DATA_DIR`, else the XDG data directory.
-    pub fn dir() -> Option<PathBuf> {
-        if let Some(d) = std::env::var_os("HACARS_DATA_DIR") {
-            return Some(d.into());
-        }
-        let base = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-        Some(base.join("hacars"))
-    }
-
-    /// Loads saved progress, or starts fresh. Chooses the player's makes the
-    /// first time, and saves that choice.
-    pub fn load() -> Self {
-        let text = Self::dir().and_then(|d| std::fs::read_to_string(d.join("progress.ron")).ok());
-        let saved = text.as_deref().map(ron::from_str::<Self>);
-        let readable = !matches!(saved, Some(Err(_)));
-        if let Some(Err(e)) = &saved {
-            eprintln!("can't read saved progress, starting fresh: {e}");
-        }
-        let mut progress = saved.and_then(Result::ok).unwrap_or_default();
+    /// Loads saved progress, or starts fresh, and says so if something went wrong.
+    /// Chooses the player's makes the first time, and saves that choice.
+    pub fn load() -> (Self, Option<String>) {
+        let loaded = store::dir().map_or(Loaded::Missing, |dir| store::load::<Self>(&dir, FILE));
+        let (mut progress, mut note) = match loaded {
+            Loaded::Missing => Default::default(),
+            Loaded::Read(progress) => (progress, None),
+            Loaded::SetAside { why, kept } => {
+                let note = format!("Your saved progress couldn't be read, so this is a fresh start ({why}).");
+                (Self::default(), Some(format!("{note}\nNothing is lost: the old file is now {}", kept.display())))
+            }
+            Loaded::Stuck(why) => {
+                let note = format!("Can't read your saved progress, so nothing will be saved this time. {why}");
+                (Self::default(), Some(note))
+            }
+        };
         if progress.makes_seed == 0 {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
             progress.makes_seed = now.map_or(1, |t| t.as_nanos() as u64).max(1);
-            // An unreadable file may still be worth something to its owner: don't replace it just yet.
-            if readable && let Err(e) = progress.save() {
-                eprintln!("can't save progress: {e}");
+            if let Err(e) = progress.save() {
+                note.get_or_insert(format!("Couldn't save progress: {e}"));
             }
         }
-        progress
+        (progress, note)
     }
 
-    pub fn save(&self) -> Result<PathBuf, String> {
-        let dir = Self::dir().ok_or("no home directory")?;
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let text = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default()).map_err(|e| e.to_string())?;
-        let path = dir.join("progress.ron");
-        std::fs::write(&path, text).map_err(|e| e.to_string())?;
-        Ok(path)
+    pub fn save(&self) -> Result<(), String> {
+        store::save(&store::dir().ok_or("no home directory")?, FILE, self)
+    }
+
+    /// Copies the save as it is on disk. Returns the copy, if there was a save.
+    pub fn back_up() -> Result<Option<PathBuf>, String> {
+        store::back_up(&store::dir().ok_or("no home directory")?, FILE)
+    }
+
+    /// Forgets the campaign, and the saved signals too if asked. The makes stay, so
+    /// that signals for them, kept here or exported, go on being true.
+    pub fn reset(&mut self, signals: bool) {
+        let kept = if signals { Vec::new() } else { std::mem::take(&mut self.signals) };
+        *self = Self { signals: kept, makes_seed: self.makes_seed, ..Default::default() };
     }
 
     /// A mission is open if it's in Act 0 (the primer can be done in any
@@ -229,6 +233,22 @@ mod tests {
         let p: Progress = ron::from_str(old).unwrap();
         assert_eq!((p.makes_seed, p.signals[0].make.as_str()), (0, KESTREL));
         assert_eq!(vehicle_sim::reference::kestrel_sparrow().make, KESTREL);
+    }
+
+    #[test]
+    fn a_reset_keeps_the_makes() {
+        let full = Progress {
+            completed: BTreeSet::from(["a1-first-tap".into()]),
+            hints_used: BTreeMap::from([("a1-first-tap".into(), 2)]),
+            signals: vec![PlayerSignal::default()],
+            makes_seed: 77,
+            welcomed: true,
+        };
+        let mut p = full.clone();
+        p.reset(false);
+        assert_eq!(p, Progress { signals: full.signals.clone(), makes_seed: 77, ..Default::default() });
+        p.reset(true);
+        assert_eq!(p, Progress { makes_seed: 77, ..Default::default() });
     }
 
     #[test]

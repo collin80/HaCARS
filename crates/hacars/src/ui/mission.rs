@@ -3,7 +3,7 @@
 use bevy_egui::egui::{self, RichText, Ui};
 
 use super::fleet::{TapNotes, describe as describe_car};
-use super::{BAD, DIM, GOOD, Tab, UiState, WARN, lessons};
+use super::{DIM, Tab, UiState, bad, good, lessons, warn};
 use crate::camera::Focus;
 use crate::game::{Failure, Game, Start};
 use crate::mission::data::{Check, Goal, StoryLine, semantic};
@@ -78,7 +78,7 @@ pub(super) fn mission_card(
                 Failure::Escaped => ("It got away.", "The getaway car reached the expressway."),
             };
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(BAD, RichText::new(what).strong());
+                ui.colored_label(bad(), RichText::new(what).strong());
                 ui.label(why);
                 if ui.button("Try again").clicked() {
                     actions.push(Action::Start(Start::Mission(mission.id.clone())));
@@ -92,7 +92,7 @@ pub(super) fn mission_card(
                 let left = left.ceil() as u32;
                 ui.label(format!("It makes for the expressway in about {}:{:02}.", left / 60, left % 60));
             } else {
-                ui.colored_label(BAD, "It's on its way to the expressway!");
+                ui.colored_label(bad(), "It's on its way to the expressway!");
             }
         }
         if !game.roster.is_empty() {
@@ -103,9 +103,9 @@ pub(super) fn mission_card(
             let done = active.done[i];
             ui.horizontal_wrapped(|ui| {
                 if done {
-                    ui.colored_label(GOOD, RichText::new("Done").strong());
+                    ui.colored_label(good(), RichText::new("Done").strong());
                 } else {
-                    ui.colored_label(WARN, RichText::new(format!("{}.", i + 1)).strong());
+                    ui.colored_label(warn(), RichText::new(format!("{}.", i + 1)).strong());
                 }
                 ui.label(RichText::new(&objective.prompt).strong());
             });
@@ -200,7 +200,7 @@ pub(super) fn mission_card(
                             {
                                 ui.label(format!("{way}:"));
                                 if refused {
-                                    ui.colored_label(GOOD, "refused");
+                                    ui.colored_label(good(), "refused");
                                 } else {
                                     ui.weak("not refused yet");
                                 }
@@ -229,7 +229,7 @@ pub(super) fn mission_card(
                     }
                 }
                 if let Some(fb) = &active.feedback[i] {
-                    ui.colored_label(BAD, fb);
+                    ui.colored_label(bad(), fb);
                 }
             }
             for (n, hint) in objective.hints.iter().take(active.hints[i]).enumerate() {
@@ -245,7 +245,7 @@ pub(super) fn mission_card(
         }
         if active.finished {
             ui.horizontal(|ui| {
-                ui.colored_label(GOOD, RichText::new("Mission complete!").strong());
+                ui.colored_label(good(), RichText::new("Mission complete!").strong());
                 if ui.button("Debrief").clicked() {
                     actions.push(Action::Debrief);
                 }
@@ -291,7 +291,7 @@ fn roster(ui: &mut Ui, cars: &[CarId], latest: &Latest, focus: &Focus, actions: 
             ui.monospace(format!("{:3.0} km/h", car.speed_kph));
             ui.weak(&car.place);
             if car.tapped {
-                ui.colored_label(GOOD, "tapped");
+                ui.colored_label(good(), "tapped");
             }
             ui.end_row();
         }
@@ -345,9 +345,9 @@ fn missions_window(ctx: &egui::Context, game: &mut Game) {
                         for m in &act.missions {
                             let unlocked = game.progress.is_unlocked(&game.campaign, &m.id);
                             if game.progress.completed.contains(&m.id) {
-                                ui.colored_label(GOOD, "done");
+                                ui.colored_label(good(), "done");
                             } else if unlocked {
-                                ui.colored_label(WARN, "open");
+                                ui.colored_label(warn(), "open");
                             } else {
                                 ui.colored_label(DIM, "locked");
                             }
@@ -397,7 +397,7 @@ fn story(ui: &mut Ui, lines: &[StoryLine]) {
             }
             match line.speaker.name() {
                 Some(name) => {
-                    ui.colored_label(WARN, RichText::new(name).strong());
+                    ui.colored_label(warn(), RichText::new(name).strong());
                     ui.label(&line.text);
                 }
                 None => {
@@ -426,7 +426,7 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
         .default_width(560.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.colored_label(GOOD, RichText::new("Mission complete").strong().size(18.0));
+            ui.colored_label(good(), RichText::new("Mission complete").strong().size(18.0));
             ui.add_space(4.0);
             ui.label(&mission.debrief);
             let truths: Vec<String> = mission

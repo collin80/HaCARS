@@ -18,7 +18,7 @@ use vehicle_sim::lanner::{CLUSTER_FIRMWARE, cluster_update};
 
 use super::diag::{DiagCommand, parse_hex};
 use super::tap::lerp;
-use super::{ATTACKER, BAD, DIM, GOOD, HOT, MINE, NORMAL, PlotRef, Tab, UiState, WARN};
+use super::{DIM, HOT, MINE, NORMAL, PlotRef, Tab, UiState, attacker, bad, good, warn};
 use crate::game::Game;
 use crate::mission::data::{Check, Tool};
 use crate::mission::progress::{KESTREL, PlayerSignal, Progress};
@@ -58,7 +58,7 @@ pub(super) fn diff_view(ui: &mut Ui, capture: &mut Capture, state: &mut UiState,
             }
         }
         DiffPhase::Baseline => {
-            ui.colored_label(WARN, format!("Recording baseline: {} frames.", diff.baseline_frames));
+            ui.colored_label(warn(), format!("Recording baseline: {} frames.", diff.baseline_frames));
             ui.label("Don't touch anything.");
             let ready = diff.baseline_frames >= 500;
             if ui
@@ -70,7 +70,7 @@ pub(super) fn diff_view(ui: &mut Ui, capture: &mut Capture, state: &mut UiState,
             }
         }
         DiffPhase::Watching => {
-            ui.colored_label(GOOD, format!("Watching: {} frames.", diff.watch_frames));
+            ui.colored_label(good(), format!("Watching: {} frames.", diff.watch_frames));
             ui.label("Now do the thing!");
             if ui.button("Stop").clicked() {
                 diff.stop();
@@ -317,7 +317,7 @@ pub(super) fn signal_view(ui: &mut Ui, latest: &Latest, capture: &Capture, state
                 ui.small(format!("Bits, most significant first: {:?}", bits.iter().rev().collect::<Vec<_>>()));
             }
             Err(why) => {
-                ui.colored_label(WARN, why);
+                ui.colored_label(warn(), why);
             }
         }
 
@@ -347,7 +347,7 @@ pub(super) fn signal_view(ui: &mut Ui, latest: &Latest, capture: &Capture, state
             for (i, fb) in a.feedback.iter().enumerate() {
                 let is_signal = game.mission().is_some_and(|m| matches!(m.objectives[i].check, Check::FindSignal(_)));
                 if let (true, Some(fb)) = (is_signal, fb) {
-                    ui.colored_label(BAD, fb);
+                    ui.colored_label(bad(), fb);
                 }
             }
         }
@@ -405,7 +405,7 @@ fn dbc_name(make: &str) -> String {
 }
 
 fn export_dbc(progress: &Progress, make: &str) -> String {
-    let Some(dir) = Progress::dir() else { return "No home directory to export to.".into() };
+    let Some(dir) = crate::store::dir() else { return "No home directory to export to.".into() };
     let path = dir.join(dbc_name(make));
     let text = can_core::dbc::to_dbc(&progress.signal_db(make));
     match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, text)) {
@@ -833,7 +833,7 @@ pub(super) fn transmit_view(
                 RichText::new(format!("{} · {} bytes{}", f.id(), f.len(), if f.is_fd() { " · CAN FD" } else { "" }))
                     .color(DIM),
             ),
-            Err(e) => ui.colored_label(WARN, e.to_string()),
+            Err(e) => ui.colored_label(warn(), e.to_string()),
         };
 
         // --- Frame builder ---------------------------------------------------
@@ -958,7 +958,7 @@ pub(super) fn transmit_view(
                     }
                 }
                 Err(why) => {
-                    ui.colored_label(WARN, why);
+                    ui.colored_label(warn(), why);
                 }
             }
             if !latest.tx_jobs.is_empty() && ui.button("Stop all").clicked() {
@@ -967,7 +967,7 @@ pub(super) fn transmit_view(
         });
 
         if let Some(why) = &state.tx.problem {
-            ui.colored_label(WARN, why);
+            ui.colored_label(warn(), why);
         }
 
         // --- Replay ----------------------------------------------------------
@@ -988,7 +988,7 @@ pub(super) fn transmit_view(
             ui.strong("Sending now");
             for (i, job) in latest.tx_jobs.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.colored_label(ATTACKER, RichText::new(job.id.to_string()).monospace());
+                    ui.colored_label(attacker(), RichText::new(job.id.to_string()).monospace());
                     ui.label(format!("every {:.0} ms", job.period.as_secs_f64() * 1000.0));
                     ui.weak(format!("{} sent", job.sent));
                     if job.has_counter {
@@ -1012,10 +1012,11 @@ pub(super) fn transmit_view(
         let st = &latest.car.stats;
         ui.label(format!("Injected {} · rejected {}", st.frames_injected, st.frames_rejected));
         if st.frames_refused > 0 {
-            ui.colored_label(BAD, format!("CAN FD frames lost on a classic bus: {}", st.frames_refused)).on_hover_text(
-                "The controllers on a classic CAN bus don't know CAN FD. They take such a frame for an error and \
+            ui.colored_label(bad(), format!("CAN FD frames lost on a classic bus: {}", st.frames_refused))
+                .on_hover_text(
+                    "The controllers on a classic CAN bus don't know CAN FD. They take such a frame for an error and \
                  destroy it. Send classic frames there.",
-            );
+                );
         }
         if let Some(r) = st.last_rejection {
             let reason = match r.reason {
@@ -1028,7 +1029,7 @@ pub(super) fn transmit_view(
                 [_] => String::new(),
                 buses => buses.get(r.bus.index()).map_or(String::new(), |b| format!(" on {}", b.name)),
             };
-            ui.colored_label(BAD, format!("Last rejected: {}{on} — {reason}", r.id)).on_hover_text(match r.reason {
+            ui.colored_label(bad(), format!("Last rejected: {}{on} — {reason}", r.id)).on_hover_text(match r.reason {
                 RejectReason::BadMac => {
                     "Counter and checksum were fine, but the message authentication code wasn't: whoever sent \
                          this doesn't have the key, or it's a recording."
@@ -1255,10 +1256,10 @@ fn mac_section(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
     });
     match solve.key {
         None => {}
-        Some(None) => _ = ui.colored_label(BAD, "That key didn't make these frames."),
+        Some(None) => _ = ui.colored_label(bad(), "That key didn't make these frames."),
         Some(Some((spec, freshness))) => {
             ui.horizontal(|ui| {
-                ui.colored_label(GOOD, "The key fits.");
+                ui.colored_label(good(), "The key fits.");
                 ui.monospace(format!("{} bytes · freshness was {freshness:08X}", spec.mac_len));
                 if ui.small_button("Use in Transmit").clicked() {
                     state.tx.auth_on = true;

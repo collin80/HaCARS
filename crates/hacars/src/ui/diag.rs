@@ -6,7 +6,7 @@ use can_core::uds::{self, did, hex, read_memory_request, read_request, sid, star
 use vehicle_sim::lanner::{CLUSTER_FIRMWARE, CLUSTER_UPDATE_VERSION};
 
 use super::tools::TxCommand;
-use super::{ATTACKER, BAD, DIM, GOOD, UiState, WARN};
+use super::{DIM, UiState, attacker, bad, good, warn};
 use crate::sim::tester::{ADDRESSES, Entry, Target};
 use crate::sync::Latest;
 
@@ -252,11 +252,11 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, updat
         }
         for e in &latest.diag_log {
             let (color, bytes, meaning) = match &e.entry {
-                Entry::Request(b) => (ATTACKER, hex(b), uds::describe(b)),
-                Entry::Response(b) if b.first() == Some(&sid::NEGATIVE) => (WARN, hex(b), uds::describe(b)),
-                Entry::Response(b) => (GOOD, hex(b), uds::describe(b)),
+                Entry::Request(b) => (attacker(), hex(b), uds::describe(b)),
+                Entry::Response(b) if b.first() == Some(&sid::NEGATIVE) => (warn(), hex(b), uds::describe(b)),
+                Entry::Response(b) => (good(), hex(b), uds::describe(b)),
                 Entry::Note(text) => (DIM, String::new(), text.clone()),
-                Entry::Problem(why) => (BAD, String::new(), why.clone()),
+                Entry::Problem(why) => (bad(), String::new(), why.clone()),
             };
             ui.horizontal_wrapped(|ui| {
                 ui.monospace(RichText::new(format!("{:9.3}", e.at.as_secs_f64())).color(DIM));

@@ -67,7 +67,9 @@ The **tap panel**'s tools unlock as you go:
 | UDS | `isotpsend` / `isotprecv` | Ask an ECU questions over ISO-TP: read and write data by ID, read memory by address, start routines, flash the maker's update, scan for IDs nobody documented, change session, unlock it with a seed and key. On a CAN FD car the conversation runs over CAN FD, and the gateway re-segments it so you can still reach the ECUs from the classic bus. Answers are explained |
 | Crack | manual RE / scripts | Recover a message's rolling counter and checksum (including a hidden data ID) from captured frames, and drop them straight into Transmit. On cars that authenticate messages, check a key against the capture |
 
-Progress and your signals are saved in `~/.local/share/hacars/` (`$HACARS_DATA_DIR` overrides it).
+**Settings** has the text size, graphics quality, colour-blind friendly colours, your free-play car, the city (after a restart), and a progress reset that keeps a backup. `--car` and `--city` override it for one session.
+
+Progress, your signals and the settings are saved in `~/.local/share/hacars/` (`$HACARS_DATA_DIR` overrides it). A save the game can't read is set aside there, never overwritten.
 With vcan0 up, `candump vcan0` shows exactly what the game shows, and `cansend vcan0 25F#0000090000000000` (sent repeatedly) makes the car indicate left.
 
 Developer screenshots: `HACARS_SHOTS="8,chase,ids,/tmp/a.png;20,overview,log,/tmp/b.png" cargo run -p hacars` (see `crates/hacars/src/devtools.rs` for starting a mission, pre-filling a signal, and `HACARS_TAP=3` to tap nearby cars). `cargo test -p hacars traffic_report -- --ignored --nocapture` prints traffic statistics for tuning. Mission text lives in `crates/hacars/missions/*.ron`.

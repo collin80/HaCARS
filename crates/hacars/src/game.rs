@@ -28,7 +28,10 @@ pub struct GamePlugin {
     pub traffic: usize,
     /// The player's car in free play.
     pub car: MissionCar,
+    pub city: u64,
     pub progress: Progress,
+    /// Something the player should know right away.
+    pub notice: Option<String>,
 }
 
 impl Plugin for GamePlugin {
@@ -53,11 +56,13 @@ impl Plugin for GamePlugin {
             seed: self.seed,
             traffic: self.traffic,
             car: self.car,
+            next_car: self.car,
+            city: self.city,
             pending: start,
             show_missions: welcome,
             show_codex: false,
             codex_selected: None,
-            notice: None,
+            notice: self.notice.clone(),
         })
         .insert_resource(DriverSeat::default())
         .add_systems(
@@ -73,6 +78,8 @@ pub enum Start {
     Mission(String),
     /// Driving around with every tool, no objectives.
     FreePlay,
+    /// Free play with the welcome on top, as the first time.
+    Afresh,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,8 +151,11 @@ pub struct Game {
     pub active: Option<ActiveMission>,
     pub seed: u64,
     pub traffic: usize,
-    /// The player's car in free play.
+    /// The player's car in free play, and the one that the next free play starts with.
     pub car: MissionCar,
+    pub next_car: MissionCar,
+    /// Which generated city this is.
+    pub city: u64,
     pub pending: Option<Start>,
     pub show_missions: bool,
     pub show_codex: bool,
@@ -198,6 +208,19 @@ impl Game {
     pub fn save(&mut self) {
         if let Err(e) = self.progress.save() {
             self.notice = Some(format!("Couldn't save progress: {e}"));
+        }
+    }
+
+    /// Starts the campaign over, unless the old save can't be kept.
+    pub fn reset_progress(&mut self, signals: bool) {
+        match Progress::back_up() {
+            Err(e) => self.notice = Some(format!("Nothing was reset, because backing up your save failed: {e}")),
+            Ok(copy) => {
+                self.notice = copy.map(|c| format!("Progress reset. Your old save is now {}", c.display()));
+                self.progress.reset(signals);
+                self.pending = Some(Start::Afresh);
+                self.save();
+            }
         }
     }
 
@@ -499,8 +522,11 @@ fn start_pending(
 ) {
     let Some(start) = game.pending.take() else { return };
     let makes_seed = game.progress.makes_seed;
+    if !matches!(start, Start::Mission(_)) {
+        game.car = game.next_car;
+    }
     let (setup, active) = match &start {
-        Start::FreePlay => (
+        Start::FreePlay | Start::Afresh => (
             Setup {
                 scenario: Scenario::Driving,
                 car: game.car,
@@ -559,8 +585,8 @@ fn start_pending(
     *seat = DriverSeat::default();
     ui.on_new_mission();
     game.active = active;
-    game.show_missions = false;
-    if !game.progress.welcomed {
+    game.show_missions = start == Start::Afresh;
+    if !game.progress.welcomed && start != Start::Afresh {
         game.progress.welcomed = true;
         game.save();
     }
@@ -629,6 +655,8 @@ mod tests {
             seed: 1,
             traffic: 0,
             car: MissionCar::default(),
+            next_car: MissionCar::default(),
+            city: 1,
             pending: None,
             show_missions: false,
             show_codex: false,

@@ -349,6 +349,12 @@ hacars/
   - The plan wanted every attack of Acts 2 to 5 refused. The engine's message has no MAC, so its revs can still be forged, and an update to the cluster can't change that. The debrief says so, and that the report does too.
   - The story ends as `STORY.md` planned. Whether John keeps his job is still open.
   - Not checked: CAN FD over a live vcan (needs Linux).
+- **2026-12-12: M7: safe saves and settings** (step 2 of §14).
+  - `store.rs` reads and writes the player's files. A save goes to a temporary file that then takes the old one's place. A file that can't be parsed is renamed (`progress-unreadable-1.ron`) and the player is told; one that can't even be opened is never replaced.
+  - Settings window and `settings.ron`: text size (egui's zoom; the 3-D viewport follows it), graphics (shadows and MSAA), a second set of status colours chosen by simulating colour blindness, the free-play car and the city. `--car` and `--city` override them for one session.
+  - A new free-play car counts from the next free play, because `Game::car` is the one being driven and decides whether the UDS tab offers the cluster's update. A new city needs a restart, because the scenery is built once.
+  - Progress reset: backs up the save first, keeps `makes_seed`, and keeps the signals unless asked otherwise.
+  - Volume waits for the sound step: there's nothing to turn down yet.
 
 ## 7. Risks & Mitigations
 
@@ -486,17 +492,17 @@ The story bible is [`STORY.md`](STORY.md): cast, timeline, what's revealed when,
 
 The test for everything here is the milestone's own: ready to show other people.
 
-**Already there:** the campaign story for Acts 0 to 5, DBC export, and saved progress. **Missing:** sound, night, settings, and a way to pick the free-play car without a command-line flag.
+**Already there:** the campaign story for Acts 0 to 5, DBC export, saved progress, and since step 2 a settings screen. **Missing:** sound and night.
 
 Each step can be built and committed on its own.
 
 1. **Playtest and fix.** Play every mission by hand, starting with *Shut the hatch*, *New locks* and *Signed off*, which only tests have played. Best done by someone new to the game. It runs alongside the other steps.
-2. **Safe saves and settings.** The first to build: later steps need somewhere to keep their settings, and playtesters need progress they can trust.
+2. **Safe saves and settings.** *Done 2026-12-12, except volume, which comes with step 5.* The first to build: later steps need somewhere to keep their settings, and playtesters need progress they can trust.
    - Write the save to a temporary file and rename it. Keep a copy of a save that can't be read: today the game starts fresh and the next save overwrites it. Add a progress reset that asks first, and keeps `makes_seed`.
    - A settings screen, stored apart from progress: text size, volume, graphics quality, colours that work for colour-blind players, and the free-play car and city.
 3. **Finish the story.** The two decisions below, a log where messages can be read again, and an ending screen.
 4. **Night.** Each mission has a fixed time of day; free play lets the player choose. Headlight beams, street lamps, lit windows, with few dynamic lights. **Visual only:** traffic must not switch its headlights on because it's dark, or the bus data of existing missions changes.
-5. **Sound.** The first asset files (see below): an engine loop whose pitch follows the real revs, indicator clicks, tyres and interface sounds. Needs Bevy's `audio` feature. Sound follows the **car on camera**, never the selected tap, or it gives away the fleet missions.
+5. **Sound.** With a volume setting. The first asset files (see below): an engine loop whose pitch follows the real revs, indicator clicks, tyres and interface sounds. Needs Bevy's `audio` feature. Sound follows the **car on camera**, never the selected tap, or it gives away the fleet missions.
 6. **Show-ready check.** 1080p at 60 fps on integrated graphics, one full run on a fresh save, and screenshots in the README.
 
 **Asset files** (decided 2026-12-12). Until now the scene had none. Now it may:

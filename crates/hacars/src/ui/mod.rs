@@ -9,16 +9,19 @@
 //!   - **UDS**, in `diag.rs`.
 //! - **Over the 3-D view**: the HUD, the selected car's card (`fleet.rs`), and
 //!   the driver's seat in parked missions.
-//! - **Windows**: mission list, debrief, Codex (`mission.rs`).
+//! - **Windows**: mission list, debrief, Codex (`mission.rs`), settings (`settings.rs`).
 
 mod diag;
 pub mod fleet;
 mod lessons;
 mod mission;
+mod palette;
 mod seat;
+mod settings;
 mod tap;
 mod tools;
 
+use palette::*;
 pub(crate) use tools::crack_selected;
 
 use bevy::camera::visibility::RenderLayers;
@@ -27,7 +30,7 @@ use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
 use bevy::prelude::*;
 use bevy::render::render_resource::BlendState;
 use bevy::window::PrimaryWindow;
-use bevy_egui::egui::{self, Color32, LayerId, RichText, Ui, UiBuilder};
+use bevy_egui::egui::{self, LayerId, RichText, Ui, UiBuilder};
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPrimaryContextPass, PrimaryEguiContext};
 use can_core::{BusEvent, CanId};
 use vehicle_sim::ids::{Alert, AlertKind};
@@ -37,6 +40,7 @@ use crate::controls::{self, TimeCommand};
 use crate::game::{DriverSeat, Game};
 use crate::mission::data::Tool;
 use crate::mission::progress::PlayerSignal;
+use crate::settings::Settings;
 use crate::sim::runner::{BridgeStatus, SPEEDS, bridged_bus};
 use crate::sync::{Capture, Latest, Sim};
 
@@ -116,6 +120,7 @@ pub struct UiState {
     lesson: lessons::LessonState,
     /// Share of the right panel's height given to the mission card.
     pub card_fraction: f32,
+    pub settings: settings::SettingsDraft,
 }
 
 impl Default for UiState {
@@ -134,6 +139,7 @@ impl Default for UiState {
             diag: diag::DiagDraft::default(),
             lesson: lessons::LessonState::default(),
             card_fraction: 0.42,
+            settings: settings::SettingsDraft::default(),
         }
     }
 }
@@ -182,18 +188,6 @@ fn spawn_ui_camera(mut commands: Commands, mut settings: ResMut<EguiGlobalSettin
     ));
 }
 
-const DIM: Color32 = Color32::from_gray(110);
-const NORMAL: Color32 = Color32::from_gray(215);
-const HOT: Color32 = Color32::from_rgb(255, 225, 60);
-const WARM: Color32 = Color32::from_rgb(255, 150, 40);
-const EXTERNAL: Color32 = Color32::from_rgb(90, 210, 255);
-const ATTACKER: Color32 = Color32::from_rgb(255, 110, 200);
-const GOOD: Color32 = Color32::from_rgb(110, 220, 120);
-const WARN: Color32 = Color32::from_rgb(240, 190, 70);
-const BAD: Color32 = Color32::from_rgb(240, 110, 100);
-/// The player's own signal, wherever it's drawn.
-const MINE: Color32 = Color32::from_rgb(120, 200, 255);
-
 #[allow(clippy::too_many_arguments)]
 fn draw_ui(
     mut contexts: EguiContexts,
@@ -208,8 +202,11 @@ fn draw_ui(
     mut seat: ResMut<DriverSeat>,
     mut focus: ResMut<Focus>,
     mut notes: ResMut<fleet::TapNotes>,
+    mut settings: ResMut<Settings>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
+    ctx.set_zoom_factor(settings.text_scale);
+    use_colour_blind(settings.colour_blind);
     let mut root = Ui::new(
         ctx.clone(),
         "root".into(),
@@ -219,8 +216,11 @@ fn draw_ui(
     let state = &mut *state;
     let game = &mut *game;
 
-    let top =
-        egui::Panel::top("time").show(&mut root, |ui| top_bar(ui, &latest, game, &mut commands)).response.rect.height();
+    let top = egui::Panel::top("time")
+        .show(&mut root, |ui| top_bar(ui, &latest, game, &mut state.settings.open, &mut commands))
+        .response
+        .rect
+        .height();
     let bottom = egui::Panel::bottom("status").show(&mut root, |ui| status_bar(ui, &latest)).response.rect.height();
     let mut clear = false;
     let mut tx_commands = Vec::new();
@@ -308,6 +308,8 @@ fn draw_ui(
         seat::driver_seat(&ctx, view, &latest, &mut seat);
     }
     mission::windows(&ctx, game, state);
+    let edited = settings::settings_window(&ctx, game, state, &settings);
+    settings.set_if_neq(edited);
     if let Some(note) = game.notice.clone() {
         let mut open = true;
         egui::Window::new("Note")
@@ -322,7 +324,7 @@ fn draw_ui(
     }
 
     // Give the 3-D camera whatever the panels left.
-    let scale = window.scale_factor();
+    let scale = ctx.pixels_per_point();
     let pos = UVec2::new(0, (top * scale) as u32);
     let size = UVec2::new(window.physical_width(), window.physical_height())
         .saturating_sub(pos + UVec2::new((right * scale) as u32, (bottom * scale) as u32))
@@ -381,7 +383,7 @@ fn tap_panel(
     }
 }
 
-fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, commands: &mut Vec<TimeCommand>) {
+fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bool, commands: &mut Vec<TimeCommand>) {
     let c = &latest.control;
     ui.horizontal_wrapped(|ui| {
         ui.heading("HaCARs");
@@ -390,6 +392,9 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, commands: &mut Vec<Tim
         }
         if ui.button("Codex").on_hover_text("Everything you've learned, with real-world commands").clicked() {
             game.show_codex = !game.show_codex;
+        }
+        if ui.button("Settings").clicked() {
+            *settings_open = !*settings_open;
         }
         match game.mission() {
             Some(m) => ui.label(RichText::new(&m.title).strong()),
@@ -436,7 +441,7 @@ fn status_bar(ui: &mut Ui, latest: &Latest) {
         ui.separator();
         ui.label(format!("{:.0} fps", latest.fps));
         if latest.events_dropped > 0 {
-            ui.colored_label(WARN, format!("{} frames dropped by UI", latest.events_dropped));
+            ui.colored_label(warn(), format!("{} frames dropped by UI", latest.events_dropped));
         }
     });
 }
@@ -452,7 +457,7 @@ fn bridge_labels(ui: &mut Ui, latest: &Latest) {
     }
     let connected = latest.bridges.iter().any(|b| matches!(b, BridgeStatus::Connected { .. }));
     if connected && (latest.control.effective_speed() != 1.0 || latest.control.paused) {
-        ui.colored_label(WARN, "(real tools see sim time)").on_hover_text(
+        ui.colored_label(warn(), "(real tools see sim time)").on_hover_text(
             "While paused or at speeds other than 1×, real tools see the traffic stretched or squeezed.",
         );
     }
@@ -463,7 +468,7 @@ fn bridge_label(ui: &mut Ui, status: &BridgeStatus, bus: Option<&str>) {
     match status {
         BridgeStatus::Connected { iface, stats } => {
             let (color, what) = match bus {
-                Some(name) => (GOOD, format!("{name}: {iface}")),
+                Some(name) => (good(), format!("{name}: {iface}")),
                 None => (DIM, format!("{iface}: no bus")),
             };
             ui.colored_label(color, what).on_hover_text(format!(
@@ -474,7 +479,7 @@ fn bridge_label(ui: &mut Ui, status: &BridgeStatus, bus: Option<&str>) {
             ui.label(format!("{} in", stats.received));
         }
         BridgeStatus::Unavailable { iface, error } => {
-            ui.colored_label(WARN, format!("No bridge ({iface})")).on_hover_text(format!(
+            ui.colored_label(warn(), format!("No bridge ({iface})")).on_hover_text(format!(
                 "{error}\n\nCreate it with scripts/setup-vcan.sh {iface}, then restart the game."
             ));
         }
@@ -519,7 +524,7 @@ fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &G
                 ui.small(m.scenario.label());
             }
             if latest.control.paused {
-                ui.colored_label(WARN, RichText::new("PAUSED").strong().size(16.0));
+                ui.colored_label(warn(), RichText::new("PAUSED").strong().size(16.0));
             }
         });
     });
@@ -541,10 +546,10 @@ fn ids_readout(ui: &mut Ui, latest: &Latest) {
     let response = match alerts.last() {
         None => ui.colored_label(DIM, "IDS: nothing noticed"),
         Some(a) if car.now - a.at < IDS_HOT => {
-            ui.colored_label(BAD, RichText::new(format!("IDS ALERT: {} on {}", a.id, bus(a))).strong())
+            ui.colored_label(bad(), RichText::new(format!("IDS ALERT: {} on {}", a.id, bus(a))).strong())
         }
-        Some(_) if alerts.len() == 1 => ui.colored_label(WARN, "IDS: 1 alert"),
-        Some(_) => ui.colored_label(WARN, format!("IDS: {} alerts", alerts.len())),
+        Some(_) if alerts.len() == 1 => ui.colored_label(warn(), "IDS: 1 alert"),
+        Some(_) => ui.colored_label(warn(), format!("IDS: {} alerts", alerts.len())),
     };
     response.on_hover_text(format!(
         "The gateway's intrusion detection counts how often each ID is sent.\n{}",
@@ -581,10 +586,10 @@ fn cluster_readout(ui: &mut Ui, latest: &Latest) {
     ui.separator();
     ui.horizontal(|ui| {
         let speed = RichText::new(format!("Cluster: {:5.0} km/h", o.cluster_speed_kph)).monospace().size(15.0);
-        ui.label(if lying { speed.color(BAD) } else { speed.color(NORMAL) })
+        ui.label(if lying { speed.color(bad()) } else { speed.color(NORMAL) })
             .on_hover_text("What the dashboard shows, decoded from the bus");
         if lying {
-            ui.colored_label(BAD, "LIE");
+            ui.colored_label(bad(), "LIE");
         }
     });
     ui.label(
@@ -594,7 +599,7 @@ fn cluster_readout(ui: &mut Ui, latest: &Latest) {
     );
     ui.horizontal(|ui| {
         if o.doors_locked {
-            ui.colored_label(WARN, "🔒 locked");
+            ui.colored_label(warn(), "🔒 locked");
         } else {
             ui.colored_label(DIM, "🔓 unlocked");
         }
