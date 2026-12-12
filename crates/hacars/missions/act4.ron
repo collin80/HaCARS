@@ -12,7 +12,11 @@
             scenario: Driving,
             fleet: Some(WhosWho),
             codex: ["correlation"],
-            briefing: "Five taps went onto five sedans last night, all Kestrel Merlins, and nobody wrote down which went where. One of the five is the blue sedan, and that's the one we need.
+            intro: [
+                (speaker: Narrator, text: "Tramline's mechanics have found five small boxes, wired into five Merlins. Nobody ordered them, and they're still sending."),
+                (speaker: Brandt, text: "Sergeant Brandt, vehicle crime. I've had the feeds passed to you. I don't understand them, so I'll ask simply: which one is in the blue car? It has a booking in an hour."),
+            ],
+            briefing: "Five taps are running in five of Tramline's sedans, all Kestrel Merlins, and nobody knows which one is in which car. One of the five is the blue sedan, and that's the one we need.
 
 The camera and the radar gun are on the blue sedan. The console shows one tap at a time, and you can switch between all five. Every one of those cars is telling its bus how fast it's going. Only one of them is doing what you see.",
             objectives: [
@@ -31,6 +35,9 @@ The camera and the radar gun are on the blue sedan. The console shows one tap at
 There's a quicker way, if you don't mind being noticed: flash the hazards on one tap and see which car lights up.
 
 It also works against you. A car that broadcasts its speed, even without a name, can be recognised by anyone who can see the road.",
+            outro: [
+                (speaker: Brandt, text: "Thank you. It'll be out before the passenger is in. One thing puzzles me. Why go to all this trouble, and then only listen?"),
+            ],
         ),
         (
             id: "a4-odometer",
@@ -38,7 +45,11 @@ It also works against you. A car that broadcasts its speed, even without a name,
             scenario: Driving,
             fleet: Some(Odometers),
             codex: [],
-            briefing: "You look after a ride-share fleet of eight Kestrels. One of them has gone past 150,000 km and is overdue for a big service, but the paperwork doesn't say which.
+            intro: [
+                (speaker: Unsigned, text: "1. One of these eight is past 150,000 km. 2. Their records say none is. 3. Check."),
+                (speaker: Anton, text: "My records are fine. But you have your own taps in all my cars now, so go ahead. Check."),
+            ],
+            briefing: "These are eight of Tramline's Kestrels. One of them has gone past 150,000 km and is overdue for a big service, but the paperwork doesn't say so.
 
 Their list is below. Select a car, tap its bus, and read its odometer off the traffic. You have six taps, so you'll have to take some off again. You can't see the dashboards from out here.
 
@@ -59,6 +70,9 @@ Some of them are Sparrows with a single bus, and some are Merlins with three.",
 You could also have asked. The cluster answers diagnostics at 7E3, and data ID 0400 is the odometer, from any bus.
 
 Notice that the number is simply believed. The cluster adds up the speed it's told, so whoever controls 1A4 controls the mileage.",
+            outro: [
+                (speaker: Anton, text: "That car has carried people every day this month. I've taken it off the road myself. Whoever wrote that message was right, and I'd have argued."),
+            ],
         ),
         (
             id: "a4-getaway",
@@ -66,7 +80,13 @@ Notice that the number is simply believed. The cluster adds up the speed it's to
             scenario: Driving,
             fleet: Some(Getaway),
             codex: [],
-            briefing: "A black sedan has just left a robbery. Traffic cameras found four black sedans in town, all Kestrel Merlins. Three belong to people on their way home. One is driving like there's no tomorrow.
+            intro: [
+                (speaker: Brandt, text: "A jeweller's has been robbed. One man is in hospital. They left in a black Merlin."),
+                (speaker: Anton, text: "It's one of mine. It was locked, and it opened for them."),
+                (speaker: John, text: "Our taps are in every Tramline car. What somebody did to that Sparrow, you can do to this one. This time it's with the owner's permission, and the police asking."),
+                (speaker: Brandt, text: "We don't need it stopped. A car that stops suddenly hurts people. We only need to see it."),
+            ],
+            briefing: "A black sedan has just left a robbery. Traffic cameras found four black sedans in town, all of them Tramline's Kestrel Merlins. Three are drivers on their way home. One is driving like there's no tomorrow.
 
 The police want it marked: hazard lights on, so every officer can see which one it is. It will circle the streets for about four minutes until the driver thinks they're clear, and then make for the Harbor Expressway. Once it's there, it's gone.
 
@@ -85,6 +105,12 @@ Find it, tap it, light it up. You can pause whenever you need to think.",
             debrief: "Three skills in a row, against a clock: picking a car by how it behaves, getting onto the right bus, and out-pacing the steering-column module.
 
 Real police have asked for something like this for years, and some connected cars can be slowed down or stopped remotely by their maker. The difficult part isn't the CAN frame. It's making sure nobody else can send it.",
+            outro: [
+                (speaker: Brandt, text: "We have them. There was a laptop in the car. The driver says he bought the program on it, and doesn't know who wrote it."),
+                (speaker: John, text: "It fills its frames with 5A."),
+                (speaker: Narrator, text: "The next message arrives that night."),
+                (speaker: Unsigned, text: "1. I didn't sell it. 2. I showed it to somebody who did. 3. That doesn't make it better."),
+            ],
         ),
         (
             id: "a4-mixed",
@@ -92,7 +118,11 @@ Real police have asked for something like this for years, and some connected car
             scenario: Parked,
             fleet: Some(MixedFleet),
             codex: ["makes"],
-            briefing: "The fleet has bought a car of another make. You're sitting in it: the teal wagon on Market Ave. Nobody has documented it, and everything you saved for Kestrels is worthless here. There's a red Kestrel on Tap 1 if you want to compare.
+            intro: [
+                (speaker: Anton, text: "I'm done with Kestrel. Different maker, different engineers, nothing in common. Sit in it and tell me I've solved it."),
+                (speaker: John, text: "Don't tell him anything yet. Drive it first."),
+            ],
+            briefing: "Tramline has bought a car of another make. You're sitting in it: the teal wagon on Market Ave. Nobody has documented it, and everything you saved for Kestrels is worthless here. There's a red Kestrel on Tap 1 if you want to compare.
 
 So start from scratch, as in Act 1, but with everything you've learned since. You have the pedals and the radar gun. Which makes drive around your city is different for every player, so no one can tell you the answer.
 
@@ -122,6 +152,11 @@ Find its speed, then take control of it.",
 Your notes are now filed under this make, and they hold for every one of its cars you meet in free play. That's how the open databases of real car signals were built: one make, one signal, one volunteer at a time.
 
 So far a message was believed if it looked right. The next cars want proof of who sent it.",
+            outro: [
+                (speaker: Anton, text: "So it was never just Kestrel."),
+                (speaker: Narrator, text: "Brandt asks for everything the lab has on remote service. In the archive is a capture from twenty months ago, filled with 5A. The report next to it describes one secret shared by every Kestrel. It's by Hilda Achterberg, who wrote your Codex. Across the top: closed, accepted risk. Signed, J. Solberg."),
+                (speaker: John, text: "I should have told you on your first day."),
+            ],
         ),
     ],
 )

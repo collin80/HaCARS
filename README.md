@@ -3,7 +3,7 @@
 An educational 3D game (Rust + Bevy) about reverse engineering and manipulating automotive CAN bus traffic.
 See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 
-## Status: M5 ("Fleet & Gateway") nearly done: Acts 0 to 4 are playable, and story writing is what's left
+## Status: M5 ("Fleet & Gateway") nearly done: Acts 0 to 4 are playable, with their story
 
 | Crate | What it is |
 |---|---|

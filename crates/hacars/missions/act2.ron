@@ -12,6 +12,9 @@
             scenario: Parked,
             tools: [Transmit],
             codex: ["transmit", "injection", "replay"],
+            intro: [
+                (speaker: John, text: "From today you can talk back. House rules: our car, our permission, nobody in the way. If one of those is missing, you don't press Send."),
+            ],
             briefing: "Your tap can send now. The steering-column module broadcasts the turn-signal stalk in message 25F; the body controller flashes the indicators from whatever it last heard there.
 
 Open the Transmit tab. Its frame box already holds 25F#0000010000000000 — byte 2, bit 0 is the left-turn request. Press Send once and watch the left indicator: it barely twitches.
@@ -33,12 +36,18 @@ That's because the real module keeps sending 25F every 20 ms with the stalk off,
 The amber mesh on the 3-D car is driven straight by the body module's output, so you're seeing the real consequence of your frame, not a UI trick.
 
 Stop a job from the \"Sending now\" list, or press Stop all. The Replay button re-sends a whole capture with its original timing, like canplayer.",
+            outro: [
+                (speaker: John, text: "Everybody grins the first time. Write down what you did anyway."),
+            ],
         ),
         (
             id: "a2-hazards",
             title: "All at once",
             scenario: Parked,
             codex: ["frame-builder"],
+            intro: [
+                (speaker: John, text: "Once more, with the hazards. Do it until you don't have to think about it."),
+            ],
             briefing: "Same message, a different bit. The hazard switch is bit 18 of 25F — byte 2, bit 2, the value 04. Set it and both indicators flash.
 
 You can type 25F#0000040000000000 by hand, or let the frame builder do the bit-twiddling: under \"Build it from a signal\", pick a 25F signal you've saved, type the value you want, and it writes the bits into the frame for you. That's exactly what tools like cantools do when they encode a value.",
@@ -56,6 +65,9 @@ You can type 25F#0000040000000000 by hand, or let the frame builder do the bit-t
             debrief: "Hazards are both indicators at once, driven by a single bit in the body-control request. Encoding a value into the right bits is the everyday job of a frame builder: you say \"HazardSwitch = 1\" and it works out that byte 2 becomes 04.
 
 25F has no counter and no checksum, so it's an easy target. The next messages won't be.",
+            outro: [
+                (speaker: John, text: "Did anything in that message say who sent it? No. Keep that in mind."),
+            ],
         ),
         (
             id: "a2-counted",
@@ -63,6 +75,9 @@ You can type 25F#0000040000000000 by hand, or let the frame builder do the bit-t
             scenario: Parked,
             tools: [Solver],
             codex: ["counters", "checksums"],
+            intro: [
+                (speaker: John, text: "This one defends itself. Somebody at Kestrel gave it some thought. Let's see how much."),
+            ],
             briefing: "The car is parked, so the real speed is zero. Make its speedometer read fast anyway.
 
 Speed lives in 1A4 (you decoded it in Act 1). But 1A4 is a safety message: try injecting a raw speed frame and it's rejected. Two bytes you were told to ignore in Act 1 are the reason — a rolling counter and a checksum. A receiver drops any frame whose counter hasn't moved on, or whose checksum doesn't match.
@@ -84,12 +99,18 @@ Capture a few seconds of 1A4, then use the new Crack tab to recover both from th
 \"Continue the sequence seen on the bus\" seeds your counter from the last value on the wire, so your first frame already looks fresh. After that, out-pacing the real module leaves its frames looking stale, and the cluster follows yours.
 
 Spoofing the speed also tripped the body module's auto-lock. On a real car, a lie on one message ripples into everything that trusts it.",
+            outro: [
+                (speaker: John, text: "You wanted the dial. The door locks believed you too, and you never spoke to them. Always ask who else is listening."),
+            ],
         ),
         (
             id: "a2-sealed",
             title: "Signed & sealed",
             scenario: Parked,
             codex: [],
+            intro: [
+                (speaker: John, text: "Same idea, different lock. Don't bring yesterday's key."),
+            ],
             briefing: "Now make the tachometer lie. Engine RPM is in 0C4 (from Act 1), and like 1A4 it's protected — but a different message can use a different algorithm. Don't assume the checksum you cracked last time still fits.
 
 Crack 0C4 the same way, fake a high RPM, and keep the needle up.",
@@ -107,12 +128,20 @@ Crack 0C4 the same way, fake a high RPM, and keep the needle up.",
             debrief: "0C4 uses an XOR-8 checksum — just every covered byte XORed together — and its own rolling counter in a different byte from 1A4's. The lesson is that each message carries its own scheme; recover each one separately rather than reusing the last.
 
 A real cluster integrates distance from the speed it's told, and a real tachometer is just as easy to fool. None of it reflects what the engine is actually doing.",
+            outro: [
+                (speaker: John, text: "A checksum stops noise. It was never meant to stop people."),
+            ],
         ),
         (
             id: "a2-hazards-at-speed",
             title: "Hazards at speed",
             scenario: Driving,
             codex: [],
+            intro: [
+                (speaker: Narrator, text: "Anton calls. Yesterday, on Water St, one of Tramline's Sparrows flashed its hazards by itself and showed 200 km/h, moments after a passenger got in. Nobody was hurt."),
+                (speaker: Anton, text: "The workshop says it's a faulty cluster. I'd like that from you in writing, please."),
+                (speaker: John, text: "A faulty cluster doesn't switch on the hazards. Show him it can be done on purpose. We'll use our own car, with nobody in it, and the autopilot doesn't look at the dials."),
+            ],
             briefing: "Everything together, on a moving car. The autopilot is driving through city traffic. Flash the hazards while you pin the speedometer at a wild value — two injections running at once, one on an open message and one on a guarded one.
 
 You'll want both jobs sending at the same time. Set each up and leave it running.",
@@ -139,6 +168,12 @@ You'll want both jobs sending at the same time. Set each up and leave it running
             debrief: "You injected on two messages at once: an open one and a guarded one, each with its own job sending at its own rate. That's the whole of Act 2 in one go — injection, out-pacing the real sender, and reproducing a counter and checksum to get past a receiver's checks.
 
 From here, the car's own network starts fighting back: gateways that only forward some messages, diagnostic sessions, security access and intrusion detection. That's Act 3.",
+            outro: [
+                (speaker: Anton, text: "That's it. That's exactly what the driver described."),
+                (speaker: John, text: "Then somebody did it to your car. We have one Sparrow set up for this, and yesterday it was in our garage."),
+                (speaker: Anton, text: "Who else knows how?"),
+                (speaker: John, text: "That's a good question."),
+            ],
         ),
     ],
 )

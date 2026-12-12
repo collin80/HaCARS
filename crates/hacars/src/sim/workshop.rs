@@ -3,6 +3,9 @@
 //! Every so often it unlocks the body module and reads a setting, the way a
 //! mechanic's laptop would. Anyone listening can watch the seed and the key go
 //! by. It waits while the player is using diagnostics themselves.
+//!
+//! Some of the visits aren't the workshop's. Somebody else makes the same ones
+//! with another tool, and only the filler bytes tell (see `docs/STORY.md`).
 
 use std::time::Duration;
 
@@ -18,6 +21,15 @@ const INTERVAL: Duration = Duration::from_secs(15);
 /// A human-ish pause between one answer and the next request.
 const PAUSE: Duration = Duration::from_millis(40);
 const PATIENCE: Duration = Duration::from_millis(500);
+/// What each tool fills its frames up with.
+const WORKSHOP_FILLER: u8 = 0x00;
+const STRANGER_FILLER: u8 = 0x5A;
+
+/// Who makes this visit, counted from 0: the second, and every third after it,
+/// is the stranger's.
+fn filler(visit: u32) -> u8 {
+    if visit % 3 == 1 { STRANGER_FILLER } else { WORKSHOP_FILLER }
+}
 
 pub struct Workshop {
     /// The radio's bus. The gateway passes requests only to the bus of the ECU
@@ -30,6 +42,7 @@ pub struct Workshop {
     /// When to give up on an answer.
     deadline: Option<SimTime>,
     next_visit: SimTime,
+    visits: u32,
 }
 
 impl Workshop {
@@ -37,7 +50,7 @@ impl Workshop {
     pub fn new(vehicle: &Vehicle) -> Option<Self> {
         let spec = vehicle.layout().diag.iter().find(|d| d.ecu == EcuKind::Body)?;
         let bus = vehicle.layout().bus_of(EcuKind::Infotainment)?;
-        let config = IsoTpConfig { padding: Some(0), ..IsoTpConfig::new(spec.request, spec.response) };
+        let config = IsoTpConfig { padding: Some(filler(0)), ..IsoTpConfig::new(spec.request, spec.response) };
         Some(Self {
             bus,
             link: IsoTpLink::new(config),
@@ -45,6 +58,7 @@ impl Workshop {
             next: None,
             deadline: None,
             next_visit: vehicle.now() + FIRST_VISIT,
+            visits: 0,
         })
     }
 
@@ -54,6 +68,9 @@ impl Workshop {
         if now >= self.next_visit {
             let in_use = vehicle.diagnostics().any(|(_, s)| s.session() != Session::Default);
             if !busy && !in_use {
+                let padding = Some(filler(self.visits));
+                self.link = IsoTpLink::new(IsoTpConfig { padding, ..self.link.config() });
+                self.visits += 1;
                 self.next = Some((vec![sid::SESSION_CONTROL, Session::Extended as u8], now));
                 self.next_visit = now + INTERVAL;
             }

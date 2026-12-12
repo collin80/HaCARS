@@ -291,6 +291,12 @@ hacars/
   - Also changed: flipping the driver's own hazard or indicator switch no longer counts as causing it (that also solved two Act 2 missions), and tap names start from "Tap 1" in every mission.
   - Headless tests cover all four, with several cities, and "Mixed fleet" with 24 makes.
   - Next: story writing, which finishes M5.
+- **2026-12-12: M5: the story bible.** `docs/STORY.md` sets out the campaign. The antagonist is the player's predecessor at the lab, whose report of the remote-service flaw was closed without a fix.
+  - Existing objectives, hints and answers stay as they are.
+  - Missions can have story lines: an `intro` above the briefing and an `outro` below the debrief, both optional. Tests hold them to the bible's length limits.
+  - Acts 0 to 4 have their story text, and a few briefings were reworded to fit. Nothing needed to solve a mission is in the story lines.
+  - In "Shared secret", some of the workshop's visits are now somebody else's. Only the filler bytes of the frames differ (`5A` instead of `00`).
+  - Next: a Codex entry on responsible disclosure, unlocked at the end of Act 4.
 
 ## 7. Risks & Mitigations
 
@@ -391,11 +397,8 @@ Comes after the Fleet act and introduces current automotive practice (all fictio
 
 ---
 
-## 13. Story (to be written after M3)
-Story development starts once the Listen and Speak acts work as plain training missions. Until then:
-- Missions stay **data-driven** (RON), so dialogue, briefings and characters can be added without code changes.
-- The mission format reserves fields for `briefing`, `debrief`, `speaker` and `story_flags`.
-- Seed ideas to explore later:
-  - **The Range**: you're a new hire at a vehicle security lab. Training on test cars turns into investigating a real (fictional) incident.
-  - **Fleet Recall**: someone is tampering with a city's ride-share fleet, and you have to work out how from bus captures.
-  - **Red team / blue team**: the late acts switch sides, and you design the defenses (IDS rules, authentication) that you broke earlier.
+## 13. Story
+The story bible is [`STORY.md`](STORY.md): cast, timeline, what's revealed when, and the rules for writing mission text. It combines the three early ideas (a new hire at a test range, a tampered ride-share fleet, and switching from attack to defence) into one campaign.
+
+- Missions stay **data-driven** (RON), so dialogue can be added without code changes: a mission's `intro` and `outro` are lists of lines with a `speaker` and a `text`.
+- `story_flags` (choices that matter later) wait for M7.

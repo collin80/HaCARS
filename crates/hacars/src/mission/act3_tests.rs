@@ -135,6 +135,22 @@ fn shared_secret() {
     assert_eq!(p.alerts(), 0);
 }
 
+/// Two tools make the workshop's visits, and only their filler bytes differ.
+#[test]
+fn a_second_tester_visits() {
+    let mut p = Play::start("a3-security", 3);
+    p.run(80_000); // six visits
+    let on = |id: u16| p.log.iter().filter(move |e| e.frame.id() == CanId::Standard(id)).map(|e| e.frame.data());
+    let last_byte = |prefix: &[u8]| -> Vec<u8> { on(0x7E2).filter(|d| d.starts_with(prefix)).map(|d| d[7]).collect() };
+    let visits = [0x00, 0x5A, 0x00, 0x00, 0x5A, 0x00];
+    for request in [&[2, 0x10, 3][..], &[2, 0x27, 1], &[4, 0x27, 2], &[3, 0x22, 3, 0], &[2, 0x10, 1]] {
+        assert_eq!(last_byte(request), visits, "{request:X?}");
+    }
+    let unlocked = on(0x7EA).filter(|d| d.starts_with(&[2, 0x67, 2])).count();
+    assert_eq!(unlocked, visits.len(), "both know the key");
+    assert!(on(0x7EA).all(|d| d[7] == 0xAA), "the ECU has a filler of its own");
+}
+
 /// The hinted way: wait for a stop, pause, send one frame, run.
 #[test]
 fn quiet_please() {

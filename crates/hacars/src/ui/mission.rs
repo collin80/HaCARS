@@ -6,7 +6,7 @@ use super::fleet::{TapNotes, describe as describe_car};
 use super::{BAD, DIM, GOOD, Tab, UiState, WARN, lessons};
 use crate::camera::Focus;
 use crate::game::{Failure, Game, Start};
-use crate::mission::data::{Check, Goal, semantic};
+use crate::mission::data::{Check, Goal, StoryLine, semantic};
 use crate::mission::grade::{Verdict, describe};
 use crate::sim::world::CarId;
 use crate::sync::{Capture, Latest};
@@ -54,6 +54,11 @@ pub(super) fn mission_card(
 
     let title = ui.heading(&mission.title).rect.height();
     egui::ScrollArea::vertical().max_height(height - title - 8.0).auto_shrink(false).show(ui, |ui| {
+        if !mission.intro.is_empty() {
+            egui::CollapsingHeader::new("Story").id_salt(("story", &mission.id)).default_open(true).show(ui, |ui| {
+                story(ui, &mission.intro);
+            });
+        }
         egui::CollapsingHeader::new("Briefing").id_salt(("briefing", &mission.id)).default_open(true).show(ui, |ui| {
             ui.label(&mission.briefing);
         });
@@ -338,6 +343,27 @@ fn missions_window(ctx: &egui::Context, game: &mut Game) {
     }
 }
 
+/// Story lines, boxed to set them apart from the technical text.
+fn story(ui: &mut Ui, lines: &[StoryLine]) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for (i, line) in lines.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(4.0);
+            }
+            match line.speaker.name() {
+                Some(name) => {
+                    ui.colored_label(WARN, RichText::new(name).strong());
+                    ui.label(&line.text);
+                }
+                None => {
+                    ui.label(RichText::new(&line.text).italics());
+                }
+            }
+        }
+    });
+}
+
 fn debrief_window(ctx: &egui::Context, game: &mut Game) {
     let Some(active) = &game.active else { return };
     if !active.show_debrief {
@@ -376,6 +402,10 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
                 for t in truths {
                     ui.monospace(t);
                 }
+            }
+            if !mission.outro.is_empty() {
+                ui.add_space(8.0);
+                story(ui, &mission.outro);
             }
             ui.add_space(6.0);
             ui.weak(match hints {

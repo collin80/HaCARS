@@ -158,10 +158,50 @@ pub struct Objective {
     pub hints: Vec<String>,
 }
 
+/// Who says a story line. `docs/STORY.md` describes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Speaker {
+    /// Describes what happens. Shown without a name.
+    Narrator,
+    /// Runs the lab; the player's mentor.
+    John,
+    /// The ride-share company's operations manager.
+    Anton,
+    /// The police sergeant.
+    Brandt,
+    /// The car maker's official statements.
+    Kestrel,
+    /// The messages nobody has put a name to.
+    Unsigned,
+}
+
+impl Speaker {
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Narrator => None,
+            Self::John => Some("John"),
+            Self::Anton => Some("Anton"),
+            Self::Brandt => Some("Sgt. Brandt"),
+            Self::Kestrel => Some("Kestrel"),
+            Self::Unsigned => Some("Unsigned message"),
+        }
+    }
+}
+
+/// One line of the story. Nothing needed to solve a mission goes in here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoryLine {
+    pub speaker: Speaker,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mission {
     pub id: String,
     pub title: String,
+    /// The story before the briefing.
+    #[serde(default)]
+    pub intro: Vec<StoryLine>,
     pub briefing: String,
     #[serde(default)]
     pub scenario: Scenario,
@@ -193,6 +233,9 @@ pub struct Mission {
     pub objectives: Vec<Objective>,
     /// Shown when every objective is done: the answer, explained.
     pub debrief: String,
+    /// The story after the debrief.
+    #[serde(default)]
+    pub outro: Vec<StoryLine>,
 }
 
 impl Mission {
@@ -335,6 +378,28 @@ mod tests {
             assert!(!m.objectives.is_empty(), "{} has no objectives", m.id);
             for o in &m.objectives {
                 assert_eq!(o.hints.len(), 3, "{}: '{}' needs three hints", m.id, o.prompt);
+            }
+        }
+    }
+
+    /// The limits from `docs/STORY.md`: story lines stay short.
+    #[test]
+    fn story_lines_are_short_and_printable() {
+        /// Turning points, which may take twice as long.
+        const LONG: [&str; 3] = ["a2-hazards-at-speed", "a4-getaway", "a4-mixed"];
+        let c = Campaign::load().unwrap();
+        for id in LONG {
+            assert!(c.mission(id).is_some(), "no mission {id}");
+        }
+        for (_, m) in c.missions() {
+            let factor = if LONG.contains(&m.id.as_str()) { 2 } else { 1 };
+            for (part, lines, limit) in [("intro", &m.intro, 60), ("outro", &m.outro, 40)] {
+                let words: usize = lines.iter().map(|l| l.text.split_whitespace().count()).sum();
+                assert!(words <= limit * factor, "{}: the {part} has {words} words", m.id);
+                for l in lines {
+                    assert!(!l.text.trim().is_empty(), "{}: empty line in the {part}", m.id);
+                    assert!(!l.text.contains('→'), "{}: the UI font has no arrow", m.id);
+                }
             }
         }
     }
