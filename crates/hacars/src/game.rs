@@ -158,8 +158,12 @@ impl Game {
         let open: BTreeSet<&str> = self
             .campaign
             .missions()
-            .filter(|(_, m)| self.progress.completed.contains(&m.id) || Some(m.id.as_str()) == current)
-            .flat_map(|(_, m)| m.codex.iter().map(String::as_str))
+            .flat_map(|(_, m)| {
+                let done = self.progress.completed.contains(&m.id);
+                let before = m.codex.iter().filter(move |_| done || Some(m.id.as_str()) == current);
+                before.chain(m.codex_after.iter().filter(move |_| done))
+            })
+            .map(String::as_str)
             .collect();
         self.campaign.codex.iter().filter(|e| self.free_play() || open.contains(e.id.as_str())).collect()
     }
@@ -500,6 +504,15 @@ mod tests {
         let mut game = quiet_game();
         game.active.as_mut().unwrap().id = id.into();
         game
+    }
+
+    #[test]
+    fn some_codex_entries_wait_for_the_end() {
+        let mut game = playing("a4-mixed");
+        let open = |game: &Game, id: &str| game.codex_unlocked().iter().any(|e| e.id == id);
+        assert!(open(&game, "makes") && !open(&game, "disclosure"));
+        game.progress.completed.insert("a4-mixed".into());
+        assert!(open(&game, "disclosure"));
     }
 
     /// A game in the middle of "Quiet please". (Nothing here finishes it, so nothing is saved.)

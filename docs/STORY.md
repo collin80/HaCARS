@@ -151,7 +151,7 @@ Responsible disclosure, through events instead of a lecture:
 4. Testing on cars you don't own, with people in them, is never a demonstration.
 5. Once a tool leaves your hands, you don't decide what it's used for.
 
-A short real-world note (permission, law, where to report) belongs in the Codex, unlocked at the end of Act 4.
+A short real-world note (permission, law, where to report) is in the Codex as *When you find a flaw*, unlocked at the end of Act 4. John wrote that page; the rest are Hilda's.
 
 ## 9. Writing rules
 
@@ -177,5 +177,4 @@ A short real-world note (permission, law, where to report) belongs in the Codex,
 
 ## 11. Next steps
 
-1. The Codex entry on disclosure, unlocked at the end of Act 4.
-2. Act 5, with M6.
+Act 5, with M6.

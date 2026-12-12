@@ -230,6 +230,9 @@ pub struct Mission {
     /// Codex entries unlocked when the mission starts.
     #[serde(default)]
     pub codex: Vec<String>,
+    /// Codex entries unlocked when the mission is done.
+    #[serde(default)]
+    pub codex_after: Vec<String>,
     pub objectives: Vec<Objective>,
     /// Shown when every objective is done: the answer, explained.
     pub debrief: String,
@@ -318,7 +321,7 @@ impl Campaign {
             if !ids.insert(&m.id) {
                 return Err(format!("duplicate mission id {}", m.id));
             }
-            for c in &m.codex {
+            for c in m.codex.iter().chain(&m.codex_after) {
                 if self.codex_entry(c).is_none() {
                     return Err(format!("{}: unknown codex entry {c}", m.id));
                 }

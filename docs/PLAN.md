@@ -296,7 +296,8 @@ hacars/
   - Missions can have story lines: an `intro` above the briefing and an `outro` below the debrief, both optional. Tests hold them to the bible's length limits.
   - Acts 0 to 4 have their story text, and a few briefings were reworded to fit. Nothing needed to solve a mission is in the story lines.
   - In "Shared secret", some of the workshop's visits are now somebody else's. Only the filler bytes of the frames differ (`5A` instead of `00`).
-  - Next: a Codex entry on responsible disclosure, unlocked at the end of Act 4.
+  - A Codex entry on responsible disclosure unlocks when Act 4 is done (`codex_after`), and the debrief links to it.
+  - That finishes M5. Next: M6, Act 5.
 
 ## 7. Risks & Mitigations
 

@@ -374,6 +374,7 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
     let next = game.next_mission();
     let mut open = true;
     let mut close = false;
+    let mut read = None;
     let mut start = None;
     egui::Window::new(format!("Debrief: {}", mission.title))
         .open(&mut open)
@@ -407,6 +408,15 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
                 ui.add_space(8.0);
                 story(ui, &mission.outro);
             }
+            for entry in mission.codex_after.iter().filter_map(|id| game.campaign.codex_entry(id)) {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("New in the Codex:");
+                    if ui.button(&entry.title).clicked() {
+                        read = Some(entry.id.clone());
+                    }
+                });
+            }
             ui.add_space(6.0);
             ui.weak(match hints {
                 0 => "No hints used. Nice work.".to_string(),
@@ -429,6 +439,11 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
                 }
             });
         });
+    if read.is_some() {
+        close = true; // the Codex would open behind the debrief
+        game.show_codex = true;
+        game.codex_selected = read;
+    }
     if (!open || close || start.is_some())
         && let Some(a) = game.active.as_mut()
     {

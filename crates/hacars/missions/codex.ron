@@ -178,4 +178,20 @@
         body: "There's no standard for what normal CAN messages mean. Each maker decides which ID carries the speed and how it's encoded, and usually keeps that to itself. Cars built on the same platform tend to share their messages, so one good signal database covers several models and years. Diagnostics are the exception: UDS requests and a few data IDs, like F190 for the VIN, are the same everywhere.",
         real_world: Some("git clone https://github.com/commaai/opendbc   # signal databases for many real cars"),
     ),
+    (
+        id: "disclosure",
+        title: "When you find a flaw",
+        body: "Added by J. Solberg. This page should have been here from the start.
+
+Before you test: only touch cars you own, or have written permission to test. Never test on a public road without explicit permission and strict safeguards agreed upon beforehand, and never with people who haven't agreed to it. What the law allows differs from country to country, so find out first.
+
+When you find something, write it down so somebody else can repeat it, and report it to the people who can fix it. Say when you mean to publish; 90 days is a common choice.
+
+If they don't answer, or call it theoretical, don't stop and don't prove it on somebody's car. Go to a coordinator such as CERT/CC, which passes reports on and keeps track of them, or to the safety regulator.
+
+Publish so that owners can protect themselves, and think hard before you hand out a working tool. Once it's out, you don't decide who uses it.
+
+And if you're the one who gets the report: answer it.",
+        real_world: Some("curl https://example.com/.well-known/security.txt      # where many companies say how to report a flaw (RFC 9116)"),
+    ),
 ]

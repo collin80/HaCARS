@@ -118,6 +118,7 @@ Real police have asked for something like this for years, and some connected car
             scenario: Parked,
             fleet: Some(MixedFleet),
             codex: ["makes"],
+            codex_after: ["disclosure"],
             intro: [
                 (speaker: Anton, text: "I'm done with Kestrel. Different maker, different engineers, nothing in common. Sit in it and tell me I've solved it."),
                 (speaker: John, text: "Don't tell him anything yet. Drive it first."),
