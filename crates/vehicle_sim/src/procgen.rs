@@ -16,6 +16,7 @@ use can_core::{BusId, ByteOrder, CanId, ChecksumAlgorithm, ChecksumSpec, SignalD
 
 use crate::diag::{DiagSpec, DidSource, KeyAlgorithm, Setting};
 use crate::ids::IdsSpec;
+use crate::lanner::kestrel_lanner;
 use crate::layout::{BusSpec, EcuKind, MessageSpec, Route, Semantic, SignalRole, VehicleLayout, open_to_diagnostics};
 use crate::reference::{kestrel_merlin, kestrel_sparrow};
 use crate::rng::SimRng;
@@ -59,6 +60,12 @@ impl Make {
     pub fn kestrel() -> Self {
         let (small, large) = (kestrel_sparrow(), kestrel_merlin());
         Self { name: small.make.clone(), small, large }
+    }
+
+    /// The same maker's next platform, on CAN FD. There's only one car so far.
+    pub fn kestrel_next() -> Self {
+        let car = kestrel_lanner();
+        Self { name: car.make.clone(), small: car.clone(), large: car }
     }
 
     pub fn generate(seed: u64) -> Self {
@@ -121,7 +128,7 @@ fn encodings(semantic: Semantic) -> &'static [Encoding] {
     use Semantic::*;
     match semantic {
         EngineRpm => &[(16, 0.25, 0.0, false), (16, 0.125, 0.0, false), (16, 1.0, 0.0, false), (14, 1.0, 0.0, false)],
-        VehicleSpeed => &[
+        VehicleSpeed | WheelSpeed(_) => &[
             (16, 0.01, 0.0, false),
             (16, 0.0625, 0.0, false),
             (16, 0.1, 0.0, false),
@@ -147,7 +154,7 @@ fn label(semantic: Semantic) -> (String, &'static str) {
     use Semantic::*;
     let unit = match semantic {
         EngineRpm => "rpm",
-        VehicleSpeed => "km/h",
+        VehicleSpeed | WheelSpeed(_) => "km/h",
         ThrottlePosition | EngineLoad | BrakePedal | FuelLevel => "%",
         CoolantTemp | IntakeAirTemp => "degC",
         SteeringAngle => "deg",
@@ -295,7 +302,7 @@ impl Generator {
                     (ChecksumAlgorithm::Crc8 { poly, init, xor_out }, true)
                 }
             };
-            let data_id = (crc && self.chance(0.5)).then(|| self.rng.next_u64() as u8);
+            let data_id = (crc && self.chance(0.5)).then(|| u16::from(self.rng.next_u64() as u8));
             let signal = SignalDef::little_endian(format!("{name}_Checksum"), byte_index as u16 * 8, 8);
             free &= !bits(&signal);
             m = m

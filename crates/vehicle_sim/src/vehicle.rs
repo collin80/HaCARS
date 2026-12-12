@@ -64,6 +64,9 @@ pub struct VehicleStats {
     pub frames_sent_by_ecus: u64,
     /// Frames from the player, whether from the game's tools or real ones.
     pub frames_injected: u64,
+    /// CAN FD frames the player tried to send on a classic bus. There, every
+    /// other controller takes them for garbage and destroys them.
+    pub frames_refused: u64,
     /// Copies the gateway made onto other buses.
     pub frames_forwarded: u64,
     /// Counted per bus: a bad frame the gateway forwards is rejected on both sides.
@@ -211,6 +214,10 @@ impl Vehicle {
     /// Like [`inject`](Self::inject), with an explicit origin (e.g.
     /// [`NodeId::EXTERNAL`] for frames from real tools).
     pub fn inject_from(&mut self, bus: BusId, frame: CanFrame, origin: NodeId) {
+        if frame.is_fd() && self.layout.buses.get(bus.index()).is_some_and(|b| !b.fd) {
+            self.stats.frames_refused += 1;
+            return;
+        }
         if let Some(bus) = self.buses.get_mut(bus.index()) {
             bus.submit(frame, self.now, origin);
             if matches!(origin, NodeId::ATTACKER | NodeId::EXTERNAL) {

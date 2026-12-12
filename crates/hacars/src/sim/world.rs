@@ -101,6 +101,11 @@ impl CarLook {
         Self { body: Body::Hatchback, color: [0.75, 0.16, 0.12], color_name: "red" }
     }
 
+    /// The Lanner.
+    pub fn silver_sedan() -> Self {
+        Self { body: Body::Sedan, color: [0.62, 0.64, 0.66], color_name: "silver" }
+    }
+
     /// Act 3's car, a Merlin.
     pub fn blue_sedan() -> Self {
         Self { body: Body::Sedan, color: [0.16, 0.30, 0.68], color_name: "blue" }
@@ -109,11 +114,14 @@ impl CarLook {
 
 /// Makes on the road besides Kestrel.
 pub const OTHER_MAKES: usize = 3;
+/// The Lanner's place in the list of makes. None are in traffic yet.
+pub const KESTREL_NEXT: usize = 1 + OTHER_MAKES;
 /// How much of the traffic is a Kestrel, which the player knows from the missions.
 const KESTRELS: f64 = 0.4;
 
 fn all_makes(seed: u64) -> Vec<Make> {
-    std::iter::once(Make::kestrel()).chain(Make::several(seed, OTHER_MAKES)).collect()
+    let on_the_road = std::iter::once(Make::kestrel()).chain(Make::several(seed, OTHER_MAKES));
+    on_the_road.chain([Make::kestrel_next()]).collect()
 }
 
 const PAINTS: [(&str, [f32; 3]); 11] = [
@@ -162,6 +170,8 @@ pub struct CarView {
 pub struct BusInfo {
     pub name: String,
     pub bitrate: u32,
+    /// The bitrate for data if it's a CAN FD bus.
+    pub fd_bitrate: Option<u32>,
     /// Whether the player is transmitting on it.
     pub sending: bool,
     /// Whether the player's tap reaches it.
@@ -1251,6 +1261,7 @@ impl World {
                 .map(|(i, (b, tx))| BusInfo {
                     name: b.name.clone(),
                     bitrate: b.config.nominal_bitrate,
+                    fd_bitrate: b.fd.then_some(b.config.data_bitrate),
                     sending: !tx.idle(),
                     reachable: full.reaches(BusId(i as u8)),
                 })

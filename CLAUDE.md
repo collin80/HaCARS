@@ -40,7 +40,7 @@ Dependencies go one way: `can_core` (frames, signals, buses, DBC, ISO-TP/UDS) â†
 
 ECUs act on the latest *valid frame they received*, not on the car's physical state. The cluster shows the speed it hears from the ABS module, so a spoofed frame really changes it. Don't shortcut this by having an ECU read `VehicleState` for something it should learn from the bus. On cars with several buses, an ECU hears only its own bus plus what the gateway routes there.
 
-A make's CAN layout is data (`VehicleLayout`), and code finds signals by `Semantic`, never by ID. The makes are the hand-written Kestrels in `reference.rs` (Sparrow with one bus, Merlin with three and intrusion detection) and any number generated from a seed in `procgen.rs`. The same seed must keep giving the same make, because players' saved signals depend on it.
+A make's CAN layout is data (`VehicleLayout`), and code finds signals by `Semantic`, never by ID. The makes are the hand-written Kestrels in `reference.rs` (Sparrow with one bus, Merlin with three and intrusion detection), the CAN FD Kestrel Lanner in `lanner.rs` (a make of its own, "Kestrel Next", because no ID means the same) and any number generated from a seed in `procgen.rs`. The same seed must keep giving the same make, because players' saved signals depend on it.
 
 ### World, thread and UI
 

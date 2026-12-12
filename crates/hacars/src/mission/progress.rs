@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use can_core::frame::fd_len_round_up;
 use can_core::{ByteOrder, CanId, MessageDef, SignalDb, SignalDef, ValueType};
 use serde::{Deserialize, Serialize};
 
@@ -176,6 +177,14 @@ impl Progress {
                 None => messages.push(MessageDef::new(id, format!("MSG_{:X}", id.raw()), 8, "").with_signal(def)),
             }
         }
+        // A signal past the eighth byte means CAN FD. The real frame may be longer still.
+        for m in &mut messages {
+            let end = m.signals.iter().flat_map(|s| s.bit_positions()).max().map_or(0, |bit| usize::from(bit) / 8 + 1);
+            if end > 8 {
+                m.len = fd_len_round_up(end).unwrap_or(64);
+                m.fd = true;
+            }
+        }
         SignalDb { nodes: Vec::new(), messages }
     }
 }
@@ -237,5 +246,10 @@ mod tests {
         let db = p.signal_db(KESTREL);
         assert_eq!((db.messages.len(), db.messages[0].signals.len()), (1, 1));
         assert!(can_core::dbc::to_dbc(&db).contains("SG_ Speed"));
+        // Far out in a long frame: the message has to be long enough.
+        p.remember_signal(PlayerSignal { id: "0B2".into(), name: "Far".into(), start_bit: 136, ..Default::default() });
+        let db = p.signal_db(KESTREL);
+        db.validate().unwrap();
+        assert_eq!(db.messages.iter().map(|m| (m.len, m.fd)).collect::<Vec<_>>(), [(8, false), (20, true)]);
     }
 }

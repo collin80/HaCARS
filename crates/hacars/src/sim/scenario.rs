@@ -8,7 +8,7 @@ use can_core::BusId;
 use serde::{Deserialize, Serialize};
 
 use super::roads::RoadNetwork;
-use super::world::{Body, CarLook, NewCar, Personality, TapDriver, World};
+use super::world::{Body, CarLook, KESTREL_NEXT, NewCar, Personality, TapDriver, World};
 
 /// Kinematic cars around the mission car.
 pub const TRAFFIC: usize = 40;
@@ -31,6 +31,8 @@ pub enum MissionCar {
     Sparrow,
     /// The blue sedan: three buses and a gateway.
     Merlin,
+    /// The silver sedan: CAN FD.
+    Lanner,
 }
 
 impl MissionCar {
@@ -38,6 +40,17 @@ impl MissionCar {
         match self {
             Self::Sparrow => CarLook::red_hatchback(),
             Self::Merlin => CarLook::blue_sedan(),
+            Self::Lanner => CarLook::silver_sedan(),
+        }
+    }
+
+    /// By the name used on the command line.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "sparrow" => Some(Self::Sparrow),
+            "merlin" => Some(Self::Merlin),
+            "lanner" => Some(Self::Lanner),
+            _ => None,
         }
     }
 }
@@ -106,7 +119,7 @@ impl Setup {
             odometer_km: self.odometer_km.unwrap_or(DEFAULT_ODOMETER_KM),
             tapped: Some(driver),
             parked: self.scenario == Scenario::Parked,
-            make: None,
+            make: (self.car == MissionCar::Lanner).then_some(KESTREL_NEXT),
         });
         if let Some(bus) = self.only_bus {
             world.restrict_tap(BusId(bus));
@@ -162,6 +175,7 @@ impl Scenario {
     }
 
     /// A fresh world for this scenario with the red hatchback.
+    #[cfg(test)]
     pub fn build(self, net: &Arc<RoadNetwork>, seed: u64, odometer_km: Option<f64>, traffic: usize) -> World {
         Setup { scenario: self, odometer_km, traffic, ..Default::default() }.build(net, seed)
     }
@@ -259,6 +273,15 @@ mod tests {
         run(&mut world, 0.1, &mut Diff::default());
         let snap = world.active_snapshot();
         assert!(snap.player_driving && snap.road_wheel_angle < 0.0, "wheels turn right");
+    }
+
+    #[test]
+    fn the_lanner_can_be_the_mission_car() {
+        let setup = Setup { car: MissionCar::Lanner, makes_seed: 9, ..Default::default() };
+        let world = setup.build(&Arc::new(RoadNetwork::city(1)), 3);
+        let snap = world.active_snapshot();
+        assert_eq!(snap.model, "Kestrel Next Lanner");
+        assert_eq!(snap.buses.iter().filter(|b| b.fd_bitrate.is_some()).count(), 2);
     }
 
     #[test]

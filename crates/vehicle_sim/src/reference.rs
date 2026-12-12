@@ -7,7 +7,8 @@
 //! The messages are hand-designed for the first missions. It covers the encodings
 //! Act 1 teaches (big and little endian, scale/offset, signed values,
 //! unaligned bitfields, slow counters), plus counters and checksums for Act 2,
-//! and a few distractor messages. Other makes are generated, see [`crate::procgen`].
+//! and a few distractor messages. Other makes are generated, see [`crate::procgen`]. The maker's
+//! newer CAN FD car is in [`crate::lanner`].
 
 use std::time::Duration;
 
@@ -83,7 +84,7 @@ pub fn kestrel_merlin() -> VehicleLayout {
 }
 
 /// Four ECUs answer diagnostics. The maker's own data starts at 0100.
-fn kestrel_diag() -> Vec<DiagSpec> {
+pub(crate) fn kestrel_diag() -> Vec<DiagSpec> {
     use DidSource::{Live, Text, Vin};
     let live = |semantic, bytes, scale, offset| Live { semantic, bytes, scale, offset };
     let spec = |n: u16, ecu, part: &str, software: &str, own: &[(u16, DidSource)], rotate, xor| DiagSpec {

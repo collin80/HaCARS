@@ -298,6 +298,15 @@ hacars/
   - In "Shared secret", some of the workshop's visits are now somebody else's. Only the filler bytes of the frames differ (`5A` instead of `00`).
   - A Codex entry on responsible disclosure unlocks when Act 4 is done (`codex_after`), and the debrief links to it.
   - That finishes M5. Next: M6, Act 5.
+- **2026-12-12: M6 started: a CAN FD car with end-to-end protection.** Planned steps: this car; authenticated messages; deeper diagnostics (and ISO-TP over FD); the Act 5 missions and their story.
+  - New reference car, the **Kestrel Lanner** (`vehicle_sim::lanner`): two CAN FD buses (500k, data at 2M) and a classic one for the radio. The engine's message is 64 bytes, and the ABS module sends four wheel speeds next to the vehicle speed. The stalk is protected now too.
+  - It counts as its own make, "Kestrel Next": none of its IDs mean what they do on the older cars, and saved signals are kept per make.
+  - End-to-end protection, after the idea of AUTOSAR E2E: CRC-16, an 8-bit counter, and a 16-bit data ID per message that is never sent. It stops accidents, not forgers: a flood with the right CRC still fools the cluster. That is the lead-in to authenticated messages.
+  - Crack finds it. A CRC can be run backwards, so one frame gives the only data ID that could fit and the other frames confirm it. CRC-8 uses the same method now instead of trying all 256.
+  - CAN FD frames sent on a classic bus are lost, and Transmit says so. On a real bus the classic controllers destroy them. A layout that routes an FD message to a classic bus is refused.
+  - Tools: long frames wrap in the ID view and scroll sideways in the raw log, Transmit can copy the latest frame of the selected ID, and the DBC export gives long messages a CAN FD length.
+  - `--car lanner` in the game (free play) and in `hacars-cli`. None are in the city's traffic, so existing cities don't change.
+  - Not checked: FD over a live vcan (the interface wasn't up), and the exported DBC in cantools.
 
 ## 7. Risks & Mitigations
 

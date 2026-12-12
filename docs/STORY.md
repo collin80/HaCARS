@@ -136,7 +136,7 @@ Debrief: Brandt asks for everything the lab has on remote service. In the archiv
 **This is the end of what M5 ships**, so it has to work as a cliffhanger.
 
 ### Act 5: Modern Architecture (M6, outline only)
-- Kestrel's next generation wants proof of who sent each message. The Range gets to test it before it ships, this time with Hilda's report on the table.
+- Kestrel's next generation, the **Lanner**, wants proof of who sent each message. The Range gets to test it before it ships, this time with Hilda's report on the table.
 - Hilda makes contact openly. She has one more demonstration planned, on the day the new cars are announced. You need to show her that it isn't needed any more.
 - The switch of sides from the plan: you configure the defences, and the attacks they have to stop are your own from Acts 2 to 4.
 - **Ending:** the report is reopened and published, with a fix and a date. Hilda's name is on it. She also answers for the Sparrow and the stolen car; one doesn't cancel the other. John stays or goes (undecided, see section 10).

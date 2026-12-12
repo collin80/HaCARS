@@ -3,12 +3,12 @@
 An educational 3D game (Rust + Bevy) about reverse engineering and manipulating automotive CAN bus traffic.
 See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 
-## Status: M5 ("Fleet & Gateway") done: Acts 0 to 4 are playable, with their story. Next is M6, Act 5
+## Status: M5 ("Fleet & Gateway") done: Acts 0 to 4 are playable, with their story. M6 (Act 5, modern cars) has started: there's a CAN FD car, but no missions with it yet
 
 | Crate | What it is |
 |---|---|
 | `crates/can_core` | CAN / CAN FD frames, DBC-style signals, checksums & counters, a solver that recovers a message's counter and checksum from observed frames, timed bus with arbitration, DBC read/write, candump/cansend formats. No dependencies, no Bevy. |
-| `crates/vehicle_sim` | Simulated cars: driving model, ECUs that send *and react to* frames, one or more buses joined by a gateway, two reference cars (the single-bus Kestrel Sparrow and the three-bus Kestrel Merlin), a generator for other makes, scripted demo driver. |
+| `crates/vehicle_sim` | Simulated cars: driving model, ECUs that send *and react to* frames, one or more buses joined by a gateway, three reference cars (the single-bus Kestrel Sparrow, the three-bus Kestrel Merlin and the CAN FD Kestrel Lanner), a generator for other makes, scripted demo driver. |
 | `crates/can_bridge` | Connects a simulated bus to a SocketCAN interface (Linux) in both directions, with echo suppression. |
 | `crates/hacars_cli` | `hacars-cli`: headless simulator. Prints traffic like `candump`, or bridges it to `vcan`. |
 | `crates/hacars` | **The game** (Bevy 0.20 + egui): a generated city with an expressway and 40 cars in traffic; tap up to six of them and work on their buses in the console. |
@@ -19,6 +19,7 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 scripts/setup-vcan.sh        # once, optional: lets real tools join in on vcan0
 cargo run -p hacars          # or: cargo run -p hacars -- --no-bridge
 cargo run -p hacars -- --city 7 --traffic 60    # another city, busier streets
+cargo run -p hacars -- --car lanner             # free play in the CAN FD car
 ```
 
 | Key | Action |
@@ -76,6 +77,7 @@ cargo run --release -p hacars_cli -- -f log -d 60 > sparrow.log   # candump -l l
 cargo run --release -p hacars_cli -- -f decoded           # with ground-truth decoding (spoilers!)
 cargo run --release -p hacars_cli -- --export-dbc sparrow.dbc     # ground-truth DBC for SavvyCAN/cantools
 cargo run --release -p hacars_cli -- --car merlin         # three buses, as vcan0, vcan1 and vcan2
+cargo run --release -p hacars_cli -- --car lanner         # CAN FD, end-to-end protected messages
 cargo run --release -p hacars_cli -- --car gen:7          # a car of a generated make
 ```
 

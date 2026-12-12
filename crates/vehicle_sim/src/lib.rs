@@ -18,6 +18,7 @@
 //! - [`vehicle`]: ties it together on its [`can_core::Bus`]es, gateway included
 //! - [`driver`]: a scripted demo driver
 //! - [`reference`](mod@reference): the hand-made reference cars used for early missions
+//! - [`lanner`]: the hand-made CAN FD car
 //! - [`procgen`]: every other make, generated from a seed
 
 pub mod diag;
@@ -25,6 +26,7 @@ pub mod driver;
 pub mod dynamics;
 pub mod ecu;
 pub mod ids;
+pub mod lanner;
 pub mod layout;
 pub mod procgen;
 pub mod reference;

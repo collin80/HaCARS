@@ -603,7 +603,7 @@ pub(super) struct TxDraft {
     pub checksum_algo: ChecksumAlgorithm,
     pub checksum_byte: usize,
     pub checksum_data_id_on: bool,
-    pub checksum_data_id: u8,
+    pub checksum_data_id: u16,
     /// Index into the player's saved signals, for the frame builder.
     pub build_signal: usize,
     pub build_value: f64,
@@ -667,6 +667,7 @@ const CS_PRESETS: &[(&str, ChecksumAlgorithm)] = &[
     ("SUM-8", ChecksumAlgorithm::Sum8),
     ("CRC-8/SAE-J1850", ChecksumAlgorithm::CRC8_SAE_J1850),
     ("CRC-8/SMBUS", ChecksumAlgorithm::CRC8_SMBUS),
+    ("CRC-16/CCITT-FALSE", ChecksumAlgorithm::CRC16_CCITT_FALSE),
 ];
 
 fn algo_name(a: ChecksumAlgorithm) -> String {
@@ -676,6 +677,9 @@ fn algo_name(a: ChecksumAlgorithm) -> String {
     match a {
         ChecksumAlgorithm::Crc8 { poly, init, xor_out } => {
             format!("CRC-8 (poly {poly:02X}, init {init:02X}, xor {xor_out:02X})")
+        }
+        ChecksumAlgorithm::Crc16 { poly, init, xor_out } => {
+            format!("CRC-16 (poly {poly:04X}, init {init:04X}, xor {xor_out:04X})")
         }
         _ => "checksum".to_string(),
     }
@@ -723,7 +727,7 @@ fn build_from_draft(
     };
     let checksum = if d.checksum_on {
         let spec = draft_checksum(d);
-        if d.checksum_byte >= frame.len() {
+        if spec.bytes().end > frame.len() {
             return Err("The checksum byte is outside this frame.".into());
         }
         Some(spec)
@@ -764,10 +768,24 @@ pub(super) fn transmit_view(
         ui.horizontal(|ui| {
             ui.label("Frame");
             ui.add(egui::TextEdit::singleline(&mut d.raw).desired_width(220.0).font(egui::TextStyle::Monospace))
-                .on_hover_text("cansend notation: ID#DATA in hex, e.g. 25F#0000010000000000");
+                .on_hover_text(
+                    "cansend notation: ID#DATA in hex, e.g. 25F#0000010000000000. \
+                     Two # and a 1 make it CAN FD: 0B2##1 and then the data.",
+                );
+            let last = state.editor.can_id().and_then(|id| capture.ids.get(id)).map(|s| s.last);
+            let copy = ui.add_enabled(last.is_some(), egui::Button::new("Copy latest"));
+            let copy = copy.on_hover_text("Start from the latest frame of the ID selected in the other tools");
+            if copy.on_disabled_hover_text("Select an ID in the ID view first").clicked()
+                && let Some(frame) = last
+            {
+                d.raw = frame.to_string();
+            }
         });
         match parse_frame(&d.raw) {
-            Ok(f) => ui.small(RichText::new(format!("{} · {} bytes", f.id(), f.len())).color(DIM)),
+            Ok(f) => ui.small(
+                RichText::new(format!("{} · {} bytes{}", f.id(), f.len(), if f.is_fd() { " · CAN FD" } else { "" }))
+                    .color(DIM),
+            ),
             Err(e) => ui.colored_label(WARN, e.to_string()),
         };
 
@@ -816,7 +834,7 @@ pub(super) fn transmit_view(
             if d.counter_on {
                 ui.horizontal(|ui| {
                     ui.label("start bit");
-                    ui.add(egui::DragValue::new(&mut d.counter_start_bit).range(0..=63));
+                    ui.add(egui::DragValue::new(&mut d.counter_start_bit).range(0..=511));
                     ui.label("len");
                     ui.add(egui::DragValue::new(&mut d.counter_len).range(1..=16));
                     ui.label("step");
@@ -838,7 +856,8 @@ pub(super) fn transmit_view(
                     ui.add(egui::DragValue::new(&mut d.checksum_byte).range(0..=63));
                     ui.checkbox(&mut d.checksum_data_id_on, "data ID");
                     if d.checksum_data_id_on {
-                        ui.add(egui::DragValue::new(&mut d.checksum_data_id).hexadecimal(2, false, true));
+                        let digits = d.checksum_algo.width() * 2;
+                        ui.add(egui::DragValue::new(&mut d.checksum_data_id).hexadecimal(digits, false, true));
                     }
                 });
                 ui.small("The Crack tab can work these out for you and fill them in.");
@@ -920,6 +939,12 @@ pub(super) fn transmit_view(
         ui.separator();
         let st = &latest.car.stats;
         ui.label(format!("Injected {} · rejected {}", st.frames_injected, st.frames_rejected));
+        if st.frames_refused > 0 {
+            ui.colored_label(BAD, format!("CAN FD frames lost on a classic bus: {}", st.frames_refused)).on_hover_text(
+                "The controllers on a classic CAN bus don't know CAN FD. They take such a frame for an error and \
+                 destroy it. Send classic frames there.",
+            );
+        }
         if let Some(r) = st.last_rejection {
             let reason = match r.reason {
                 RejectReason::BadChecksum => "bad checksum",
@@ -1033,8 +1058,11 @@ pub(super) fn solver_view(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
         let checksums = state.solve.checksums.clone();
         for g in checksums.iter().take(4) {
             ui.horizontal(|ui| {
-                let data_id = g.spec.data_id.map_or(String::new(), |d| format!(" · data ID {d:02X}"));
-                ui.monospace(format!("{} · byte {}{}", g.name, g.spec.byte_index, data_id));
+                let width = g.spec.algorithm.width();
+                let data_id = g.spec.data_id.map_or(String::new(), |d| format!(" · data ID {d:0w$X}", w = width * 2));
+                let at = g.spec.byte_index;
+                let place = if width == 1 { format!("byte {at}") } else { format!("bytes {at} and {}", at + 1) };
+                ui.monospace(format!("{} · {place}{data_id}", g.name));
                 if ui.small_button("Use in Transmit").clicked() {
                     let d = &mut state.tx;
                     d.checksum_on = true;

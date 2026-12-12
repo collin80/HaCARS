@@ -22,7 +22,7 @@ use bevy::prelude::*;
 use bevy_egui::EguiPlugin;
 use sim::roads::RoadNetwork;
 use sim::runner::SimHandle;
-use sim::scenario::{Scenario, TRAFFIC};
+use sim::scenario::{MissionCar, Scenario, Setup, TRAFFIC};
 
 const HELP: &str = "\
 hacars: an educational game about reverse engineering CAN bus traffic
@@ -39,6 +39,8 @@ OPTIONS:
         --seed <N>      Random seed for traffic and bus timing (default 1)
         --city <N>      Which generated city to play in (default 1)
         --traffic <N>   Cars driving around besides yours (default 40)
+        --car <CAR>     Your car in free play: sparrow (default), merlin, or
+                        lanner (CAN FD)
     -h, --help          Show this help
 
 Create vcan0 once with scripts/setup-vcan.sh. Then candump, cansend,
@@ -50,10 +52,11 @@ struct Args {
     seed: u64,
     city: u64,
     traffic: usize,
+    car: MissionCar,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
-    let mut args = Args { vcan: vec!["vcan0".into()], seed: 1, city: 1, traffic: TRAFFIC };
+    let mut args = Args { vcan: vec!["vcan0".into()], seed: 1, city: 1, traffic: TRAFFIC, car: MissionCar::default() };
     fn number<T: std::str::FromStr>(flag: &str, v: Option<String>) -> Result<T, String> {
         let v = v.ok_or(format!("{flag} needs a value"))?;
         v.parse().map_err(|_| format!("invalid {flag} value {v:?}"))
@@ -72,6 +75,10 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--no-bridge" => args.vcan = Vec::new(),
             "--seed" => args.seed = number("--seed", it.next())?,
             "--city" => args.city = number("--city", it.next())?,
+            "--car" => {
+                let v = it.next().ok_or("--car needs a value")?;
+                args.car = MissionCar::parse(&v).ok_or(format!("unknown car {v:?} (sparrow, merlin or lanner)"))?;
+            }
             "--traffic" => args.traffic = number("--traffic", it.next())?,
             other => return Err(format!("unknown argument {other:?} (try --help)")),
         }
@@ -93,9 +100,10 @@ fn main() -> AppExit {
     };
 
     let net = Arc::new(RoadNetwork::city(args.city));
-    let mut world = Scenario::Driving.build(&net, args.seed, None, args.traffic);
-    world.unlock_all();
     let progress = mission::progress::Progress::load();
+    let setup = Setup { scenario: Scenario::Driving, car: args.car, traffic: args.traffic, ..Default::default() };
+    let mut world = setup.build(&net, args.seed);
+    world.unlock_all();
     world.use_makes(progress.makes_seed);
     let sim = SimHandle::spawn(world, args.vcan);
 
@@ -116,7 +124,7 @@ fn main() -> AppExit {
             controls::ControlsPlugin,
             ui::UiPlugin,
             devtools::DevToolsPlugin,
-            game::GamePlugin { seed: args.seed, traffic: args.traffic, progress },
+            game::GamePlugin { seed: args.seed, traffic: args.traffic, car: args.car, progress },
         ))
         .run()
 }

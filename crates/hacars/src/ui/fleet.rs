@@ -171,8 +171,11 @@ pub fn tap_switcher(ui: &mut Ui, latest: &Latest, notes: &mut TapNotes, commands
                 let text = RichText::new(&bus.name).color(if active { MINE } else { NORMAL });
                 let r = ui.add_enabled(bus.reachable, egui::Button::selectable(active, text));
                 let r = r.on_disabled_hover_text("Your tap doesn't reach this bus").on_hover_text(format!(
-                    "{} kbit/s\nClick to show this bus in the tools. Transmit sends on the bus shown.",
-                    bus.bitrate / 1000
+                    "{}\nClick to show this bus in the tools. Transmit sends on the bus shown.",
+                    match bus.fd_bitrate {
+                        Some(fast) => format!("CAN FD, {} kbit/s, data at {}", bus.bitrate / 1000, fast / 1000),
+                        None => format!("{} kbit/s", bus.bitrate / 1000),
+                    }
                 ));
                 if r.clicked() && !active {
                     commands.push(WorldCommand::ViewBus(id));

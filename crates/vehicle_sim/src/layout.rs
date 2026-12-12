@@ -79,6 +79,8 @@ pub enum Semantic {
     GearPosition,
     /// km/h
     VehicleSpeed,
+    /// km/h. Wheel 0..=3: FL, FR, RL, RR. They differ in a bend.
+    WheelSpeed(u8),
     /// %
     BrakePedal,
     /// Degrees, positive is left.
@@ -112,6 +114,11 @@ impl Semantic {
             Self::IntakeAirTemp => s.intake_air_c,
             Self::GearPosition => f64::from(s.gear.code()),
             Self::VehicleSpeed => s.speed_kph(),
+            Self::WheelSpeed(i) => {
+                // Positive steering is left, where the left wheels are on the inside.
+                let outside = if i % 2 == 0 { -1.0 } else { 1.0 };
+                s.speed_kph() * (1.0 + outside * s.steering_deg * 0.0004)
+            }
             Self::BrakePedal => s.brake * 100.0,
             Self::SteeringAngle => s.steering_deg,
             Self::TurnStalk => f64::from(s.turn_stalk.code()),
@@ -220,6 +227,8 @@ pub struct BusSpec {
     pub config: BusConfig,
     /// The ECUs wired to it. (The gateway is on every bus.)
     pub ecus: Vec<EcuKind>,
+    /// Whether they understand CAN FD. On a classic bus, one FD frame is an error to all of them.
+    pub fd: bool,
 }
 
 impl BusSpec {
@@ -228,7 +237,14 @@ impl BusSpec {
             name: name.into(),
             config: BusConfig { nominal_bitrate: bitrate, ..Default::default() },
             ecus: ecus.to_vec(),
+            fd: false,
         }
+    }
+
+    /// A CAN FD bus, with data at 2 Mbit/s.
+    pub fn fd(mut self) -> Self {
+        self.fd = true;
+        self
     }
 }
 
@@ -249,6 +265,10 @@ pub enum LayoutError {
     },
     /// A route names a bus the car doesn't have, goes nowhere, or is listed twice.
     BadRoute(Route),
+    /// A CAN FD message is sent on, or forwarded to, a classic bus.
+    FdOnClassicBus {
+        message: String,
+    },
     /// A diagnostic ECU isn't wired up, or its IDs are already taken.
     BadDiag {
         ecu: EcuKind,
@@ -256,7 +276,7 @@ pub enum LayoutError {
     RoleCountMismatch {
         message: String,
     },
-    /// The checksum signal has to be the whole byte the spec writes.
+    /// The checksum signal has to be exactly the bytes the spec writes.
     ChecksumMismatch {
         message: String,
     },
@@ -275,6 +295,7 @@ impl fmt::Display for LayoutError {
             Self::BadWiring { ecu } => write!(f, "{}: must be wired to exactly one bus", ecu.code()),
             Self::BadDiag { ecu } => write!(f, "{}: bad diagnostic interface", ecu.code()),
             Self::BadRoute(r) => write!(f, "bad route for {} from bus {} to bus {}", r.id, r.from.0, r.to.0),
+            Self::FdOnClassicBus { message } => write!(f, "{message}: a CAN FD message on a classic bus"),
             Self::RoleCountMismatch { message } => write!(f, "{message}: signal and role counts differ"),
             Self::ChecksumMismatch { message } => {
                 write!(f, "{message}: checksum signal and checksum spec disagree")
@@ -368,6 +389,9 @@ impl VehicleLayout {
         }
         for m in &self.messages {
             let message = m.def.name.clone();
+            if m.def.fd && self.buses.iter().enumerate().any(|(i, b)| !b.fd && self.carried_on(m, BusId(i as u8))) {
+                return Err(LayoutError::FdOnClassicBus { message });
+            }
             if m.roles.len() != m.def.signals.len() {
                 return Err(LayoutError::RoleCountMismatch { message });
             }
@@ -378,8 +402,8 @@ impl VehicleLayout {
             match (checksum_signal, &m.checksum) {
                 (None, None) => {}
                 (Some(sig), Some(spec)) => {
-                    let whole_byte = sig.length == 8 && sig.bit_positions().all(|p| p as usize / 8 == spec.byte_index);
-                    if !whole_byte {
+                    let own = spec.bytes();
+                    if !sig.bit_positions().map(usize::from).eq(own.start * 8..own.end * 8) {
                         return Err(LayoutError::ChecksumMismatch { message });
                     }
                 }

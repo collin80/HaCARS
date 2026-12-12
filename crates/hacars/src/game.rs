@@ -17,7 +17,7 @@ use crate::camera::Focus;
 use crate::mission::data::{Campaign, Check, Goal, Mission, Tool};
 use crate::mission::grade::{self, Verdict};
 use crate::mission::progress::{PlayerSignal, Progress};
-use crate::sim::scenario::{Scenario, Setup};
+use crate::sim::scenario::{MissionCar, Scenario, Setup};
 use crate::sim::world::{CarId, CarSnapshot};
 use crate::sync::{Capture, FrameSet, Latest, NetRes, OtherTaps, Sim};
 
@@ -25,6 +25,8 @@ pub struct GamePlugin {
     pub seed: u64,
     /// Cars in the world besides the player's.
     pub traffic: usize,
+    /// The player's car in free play.
+    pub car: MissionCar,
     pub progress: Progress,
 }
 
@@ -48,6 +50,7 @@ impl Plugin for GamePlugin {
             active: None,
             seed: self.seed,
             traffic: self.traffic,
+            car: self.car,
             pending: start,
             show_missions: welcome,
             show_codex: false,
@@ -128,6 +131,8 @@ pub struct Game {
     pub active: Option<ActiveMission>,
     pub seed: u64,
     pub traffic: usize,
+    /// The player's car in free play.
+    pub car: MissionCar,
     pub pending: Option<Start>,
     pub show_missions: bool,
     pub show_codex: bool,
@@ -429,9 +434,16 @@ fn start_pending(
     let Some(start) = game.pending.take() else { return };
     let makes_seed = game.progress.makes_seed;
     let (setup, active) = match &start {
-        Start::FreePlay => {
-            (Setup { scenario: Scenario::Driving, traffic: game.traffic, makes_seed, ..Default::default() }, None)
-        }
+        Start::FreePlay => (
+            Setup {
+                scenario: Scenario::Driving,
+                car: game.car,
+                traffic: game.traffic,
+                makes_seed,
+                ..Default::default()
+            },
+            None,
+        ),
         Start::Mission(id) => {
             let Some((_, m)) = game.campaign.mission(id) else { return };
             let n = m.objectives.len();
@@ -539,6 +551,7 @@ mod tests {
             }),
             seed: 1,
             traffic: 0,
+            car: MissionCar::default(),
             pending: None,
             show_missions: false,
             show_codex: false,
