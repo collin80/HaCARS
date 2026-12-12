@@ -399,6 +399,29 @@ Comes after the Fleet act and introduces current automotive practice (all fictio
 
 **Design consequence now:** `can_core::CanFrame` supports classic CAN and CAN FD from the start (`data` up to 64 bytes, `fd` and `brs` flags, valid FD lengths only), and the bus timing model accounts for the faster data phase. That avoids a painful refactor later.
 
+### Status and remaining work (M6)
+The **attack half** of Act 5 is built and playable (see the 2026-12-12 log entry): four parked Lanner missions from reading a 64-byte FD frame to forging an authenticated one, ending at the leaked key. What's left is the **defender finale**, where the player switches sides and hardens the car against their own Acts 2–5 attacks, as `STORY.md` describes. Decided direction: the full finale including flashing, and attacks that are *demonstrably refused* rather than merely a config read-back.
+
+**Phase 1 — sim foundations (`can_core` + `vehicle_sim`).**
+- **RoutineControl (`0x31`)** in `can_core::uds` (`routine_request`, `describe`) and `diag.rs`, gated on extended session + unlock.
+- **Mutable key + rotation.** The key is already centralized as `Vehicle::key` (read by `build_frame`, `check_frame` and the diag `Context` alike), so re-keying is an assignment, not a refactor: a "rotate network key" routine reseeds it from a fresh deterministic source, after which the leaked key fails and a new-key frame passes. The rotate effect travels back from `diag.rs` the same way a WriteData setting does.
+- **Close-the-leak setting.** A new writable `Setting` on the cluster, **default leaky** so Acts 2–5 stay byte-identical; when cleared, reading the `NetworkKey` DID and its memory region returns `SecurityAccessDenied` unless unlocked.
+- **Flashing (`0x34`/`0x36`/`0x37`).** RequestDownload → block length, TransferData (sequence), RequestTransferExit → finalize; a completed transfer to the cluster's firmware region removes the key-read exposure permanently.
+
+**Phase 2 — mission mechanics (`hacars`).** Two new `Check`s:
+- `Resist { goal, hold }` — the inverse of `Cause`: passes when forged frames are present on the target ID but the car does **not** meet `goal` for `hold` seconds, and fails if it ever does. Needs the `Scene` to expose "attacker frames seen recently" so it can't be passed by doing nothing. Graded live in `tick_goals`.
+- `KeyReadRefused` — watches the UDS tester read `0410` (and the memory address) and get a negative response. Light: no scene/attacker plumbing.
+
+**Phase 3 — content (appended to `act5.ron`; still Act 5).** A logical escalation, since the in-story attacker already holds the leaked key:
+1. **Shut the hatch** — close the key-read path with the setting (field mitigation). Proof: `KeyReadRefused`.
+2. **New locks** — rotate the key so the leaked one is dead. Proof: `Resist{ ClusterSpeedAtLeast(200) }`, replaying the Act 5 forged speed with the *old* key.
+3. **Signed off** — flash the patched cluster (the permanent form of step 1); final demonstration that every Act 2–5 attack is refused. Proof: combined `Resist`. The debrief contrasts the reversible toggle (field mitigation) with the shipped flash; the report is reopened and published with a date.
+- Codex: `routine-control`, `re-keying`, `secure-programming`.
+
+**Phase 4 — tests.** `vehicle_sim/tests/lanner.rs`: rotation kills the old key and the new one works; a finished flash refuses the key read; the setting gates the read. `act5_tests.rs`: each defender mission solvable the hinted way across seeds (unlock, rotate/write/flash over the UDS tester, then the `Resist`/`KeyReadRefused` proof holds).
+
+**Build order.** A vertical slice first — RoutineControl + rotation + `Resist` + *New locks* + its tests — proves the whole defender loop (re-key over UDS, old attack visibly fails) before flashing, the setting toggle and the other two missions. Determinism caveat throughout: the leaky default and a dedicated rotation seed keep existing cities, saves and missions unchanged.
+
 ---
 
 ## 12. Real-Tool Bridge (priority feature)
