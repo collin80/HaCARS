@@ -338,6 +338,14 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
     }
 }
 
+/// Splits "command    # what it does" in two. The comment has at least two spaces before it.
+fn split_comment(line: &str) -> (&str, Option<&str>) {
+    match line.find("  #") {
+        Some(i) => (line[..i].trim_end(), Some(line[i..].trim())),
+        None => (line, None),
+    }
+}
+
 fn codex_window(ctx: &egui::Context, game: &mut Game) {
     let mut open = game.show_codex;
     let entries: Vec<_> = game.codex_unlocked().into_iter().cloned().collect();
@@ -369,12 +377,17 @@ fn codex_window(ctx: &egui::Context, game: &mut Game) {
                         ui.add_space(6.0);
                         ui.strong("In the real world");
                         egui::Frame::group(ui.style()).show(ui, |ui| {
-                            egui::ScrollArea::horizontal().id_salt("codex-cmd").show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(RichText::new(cmd).monospace())
-                                        .wrap_mode(egui::TextWrapMode::Extend),
-                                );
-                            });
+                            // Lines wrap, so a gap shows where the next one starts.
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            for (command, comment) in cmd.lines().map(split_comment) {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.monospace(command);
+                                    if let Some(comment) = comment {
+                                        ui.label(RichText::new(comment).monospace().color(DIM));
+                                    }
+                                });
+                            }
                         });
                     }
                 });
@@ -383,4 +396,16 @@ fn codex_window(ctx: &egui::Context, game: &mut Game) {
     });
     game.show_codex = open;
     game.codex_selected = selected;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_comment;
+
+    #[test]
+    fn comments_come_off_commands() {
+        assert_eq!(split_comment("candump vcan0      # watch # it"), ("candump vcan0", Some("# watch # it")));
+        assert_eq!(split_comment("cansend vcan0 1A4#00"), ("cansend vcan0 1A4#00", None));
+        assert_eq!(split_comment("#    start|length"), ("#    start|length", None));
+    }
 }

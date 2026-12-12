@@ -51,7 +51,7 @@
         id: "scale-offset",
         title: "Scale and offset",
         body: "value = raw × scale + offset. Scale sets the step size (0.25 rpm, 0.01 km/h); offset moves the zero point (−40 for temperatures, so raw 0 means −40 °C). To find a scale, compare a raw value with the real value you know: real ÷ raw.",
-        real_world: Some("SG_ EngineRpm : 0|16@1+ (0.25,0) [0|16383.75] \"rpm\" Vector__XXX\n#          start|length@order sign (scale,offset) [min|max] unit"),
+        real_world: Some("SG_ EngineRpm : 0|16@1+ (0.25,0) [0|16383.75] \"rpm\" Vector__XXX\n# start|length@order sign (scale,offset) [min|max] unit"),
     ),
     (
         id: "signed",

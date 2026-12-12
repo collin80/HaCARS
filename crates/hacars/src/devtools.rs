@@ -14,6 +14,7 @@
 //! - `HACARS_MISSION=a1-speed` starts that mission (see `game.rs`);
 //! - `HACARS_DRAFT="1A4,7,16,be,u,0.01,0"` fills the signal editor with
 //!   `id,start,length,le|be,u|s,scale,offset`;
+//! - `HACARS_CODEX=isotp` selects that entry for `codex` shots;
 //! - `HACARS_DATA_DIR=/tmp/x` keeps progress away from the real save;
 //! - `HACARS_CARD=0.8` gives the mission card that share of the panel;
 //! - `HACARS_TAP=3` (free play) taps the three cars nearest yours after two
@@ -238,7 +239,10 @@ fn take_shots(
         rig.mode = shot.camera;
         match shot.view {
             View::Tab(tab) => ui.tab = tab,
-            View::Codex => game.show_codex = true,
+            View::Codex => {
+                game.show_codex = true;
+                game.codex_selected = std::env::var("HACARS_CODEX").ok();
+            }
             View::Taps => notes.show_manager = true,
             View::Debrief => {
                 let n = game.active.as_ref().map_or(0, |a| a.done.len());
