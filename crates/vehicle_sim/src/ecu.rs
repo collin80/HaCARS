@@ -32,6 +32,8 @@ pub struct VehicleOutputs {
     pub right_blinking: bool,
     pub headlights: bool,
     pub doors_locked: bool,
+    /// The speed above which the body module locks the doors.
+    pub auto_lock_kph: u8,
     /// What the instrument cluster displays. These can differ from reality.
     pub cluster_speed_kph: f64,
     pub cluster_rpm: f64,
@@ -260,6 +262,7 @@ impl Ecu for BodyControlModule {
         out.right_blinking = self.right_requested();
         out.headlights = self.headlight_switch;
         out.doors_locked = self.doors_locked;
+        out.auto_lock_kph = self.auto_lock_kph;
     }
 }
 

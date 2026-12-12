@@ -172,6 +172,9 @@ mod tests {
         assert!(after_act1.contains(&Tool::Plotter) && after_act1.contains(&Tool::SignalEditor));
         assert!(!after_act1.contains(&Tool::Transmit), "transmit waits for Act 2");
         assert!(p.tools(&c, Some("a2-hazards-at-speed")).contains(&Tool::Transmit));
+        assert!(!p.tools(&c, Some("a3-segmented")).contains(&Tool::Diagnostics));
+        let last = p.tools(&c, Some("a3-quiet"));
+        assert!(Tool::ALL.iter().all(|t| last.contains(t)), "every tool has a mission that unlocks it");
     }
 
     #[test]

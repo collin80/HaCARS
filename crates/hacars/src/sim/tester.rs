@@ -111,6 +111,11 @@ impl Tester {
         self.log.push_back(Exchange { at, id, entry });
     }
 
+    /// Whether the player is in the middle of something.
+    pub fn busy(&self, now: SimTime) -> bool {
+        self.keepalive.is_some() || self.channels.iter().any(|c| now < c.listening_until)
+    }
+
     pub fn request(&mut self, target: Target, payload: &[u8], now: SimTime) {
         self.note(now, target.id(), Entry::Request(payload.to_vec()));
         if let Err(why) = self.send(target, payload, now) {

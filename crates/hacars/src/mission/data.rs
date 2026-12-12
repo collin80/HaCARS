@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use vehicle_sim::Semantic;
 
-use crate::sim::scenario::Scenario;
+use crate::sim::scenario::{MissionCar, Scenario, Setup};
 
 /// A tool in the hacker's console. Tools unlock as missions introduce them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -84,6 +84,8 @@ pub enum Goal {
     ClusterSpeedAtLeast(f64),
     /// The cluster shows at least this engine speed (rpm).
     ClusterRpmAtLeast(f64),
+    /// The body module is set to lock the doors only at this speed (km/h) or above.
+    AutoLockAtLeast(u8),
 }
 
 impl Goal {
@@ -98,6 +100,7 @@ impl Goal {
             Self::DoorsUnlocked => !out.doors_locked,
             Self::ClusterSpeedAtLeast(v) => out.cluster_speed_kph >= v,
             Self::ClusterRpmAtLeast(v) => out.cluster_rpm >= v,
+            Self::AutoLockAtLeast(v) => out.auto_lock_kph >= v,
         }
     }
 }
@@ -114,6 +117,12 @@ pub enum Check {
     ReadValue { signal: String, tolerance: f64 },
     /// Type a number (decimal, or hex with `0x`).
     Number { answer: f64, tolerance: f64 },
+    /// Type these IDs (hex), all of them and no others, in any order.
+    IdSet(Vec<u32>),
+    /// Type any of these. Case and spaces don't matter.
+    Text(Vec<String>),
+    /// Type the car's VIN, which differs from game to game.
+    Vin,
     /// Set the primer's bit switches to this byte.
     FlipBits(u8),
     /// Make the car do something, and hold it for `hold` seconds.
@@ -136,6 +145,17 @@ pub struct Mission {
     pub briefing: String,
     #[serde(default)]
     pub scenario: Scenario,
+    #[serde(default)]
+    pub car: MissionCar,
+    /// Limit the tap to one of the car's buses, counted from 0.
+    #[serde(default)]
+    pub bus: Option<u8>,
+    /// A workshop's tester is connected and unlocks the body module now and then.
+    #[serde(default)]
+    pub workshop: bool,
+    /// An intrusion alert fails the mission.
+    #[serde(default)]
+    pub quiet: bool,
     /// Start the car with this odometer reading.
     #[serde(default)]
     pub odometer_km: Option<f64>,
@@ -150,6 +170,19 @@ pub struct Mission {
     pub objectives: Vec<Objective>,
     /// Shown when every objective is done: the answer, explained.
     pub debrief: String,
+}
+
+impl Mission {
+    pub fn setup(&self, traffic: usize) -> Setup {
+        Setup {
+            scenario: self.scenario,
+            car: self.car,
+            odometer_km: self.odometer_km,
+            only_bus: self.bus,
+            workshop: self.workshop,
+            traffic,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -176,10 +209,11 @@ pub struct Campaign {
     pub codex: Vec<CodexEntry>,
 }
 
-const ACT_FILES: [(&str, &str); 3] = [
+const ACT_FILES: [(&str, &str); 4] = [
     ("act0.ron", include_str!("../../missions/act0.ron")),
     ("act1.ron", include_str!("../../missions/act1.ron")),
     ("act2.ron", include_str!("../../missions/act2.ron")),
+    ("act3.ron", include_str!("../../missions/act3.ron")),
 ];
 const CODEX_FILE: &str = include_str!("../../missions/codex.ron");
 

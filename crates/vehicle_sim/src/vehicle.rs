@@ -62,6 +62,7 @@ pub struct Rejection {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VehicleStats {
     pub frames_sent_by_ecus: u64,
+    /// Frames from the player, whether from the game's tools or real ones.
     pub frames_injected: u64,
     /// Copies the gateway made onto other buses.
     pub frames_forwarded: u64,
@@ -212,7 +213,9 @@ impl Vehicle {
     pub fn inject_from(&mut self, bus: BusId, frame: CanFrame, origin: NodeId) {
         if let Some(bus) = self.buses.get_mut(bus.index()) {
             bus.submit(frame, self.now, origin);
-            self.stats.frames_injected += 1;
+            if matches!(origin, NodeId::ATTACKER | NodeId::EXTERNAL) {
+                self.stats.frames_injected += 1;
+            }
         }
     }
 

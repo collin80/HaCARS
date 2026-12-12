@@ -1,8 +1,9 @@
-//! The situations a mission can put its car in. Either way the car is the
-//! red hatchback, tapped from the start, in a city full of traffic.
+//! The situations a mission can put its car in. Either way the car is tapped
+//! from the start, in a city full of traffic.
 
 use std::sync::Arc;
 
+use can_core::BusId;
 use serde::{Deserialize, Serialize};
 
 use super::roads::RoadNetwork;
@@ -21,6 +22,66 @@ pub enum Scenario {
     Driving,
 }
 
+/// Which car a mission uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MissionCar {
+    /// The red hatchback: one bus.
+    #[default]
+    Sparrow,
+    /// The blue sedan: three buses and a gateway.
+    Merlin,
+}
+
+impl MissionCar {
+    fn look(self) -> CarLook {
+        match self {
+            Self::Sparrow => CarLook::red_hatchback(),
+            Self::Merlin => CarLook::blue_sedan(),
+        }
+    }
+}
+
+/// Everything that decides the world a mission starts in.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Setup {
+    pub scenario: Scenario,
+    pub car: MissionCar,
+    pub odometer_km: Option<f64>,
+    /// Limit the tap to this bus.
+    pub only_bus: Option<u8>,
+    /// Connect a workshop's diagnostic tester.
+    pub workshop: bool,
+    /// Other cars around.
+    pub traffic: usize,
+}
+
+impl Setup {
+    /// A fresh world with the mission car, tapped and in view.
+    pub fn build(self, net: &Arc<RoadNetwork>, seed: u64) -> World {
+        let mut world = World::new(Arc::clone(net), seed, 0);
+        let (spot, driver) = match self.scenario {
+            Scenario::Parked => (net.parking, TapDriver::Player),
+            Scenario::Driving => (net.drive_start, TapDriver::Ai),
+        };
+        world.add(NewCar {
+            spot,
+            look: self.car.look(),
+            personality: Personality::steady(),
+            odometer_km: self.odometer_km.unwrap_or(DEFAULT_ODOMETER_KM),
+            tapped: Some(driver),
+            parked: self.scenario == Scenario::Parked,
+        });
+        if let Some(bus) = self.only_bus {
+            world.restrict_tap(BusId(bus));
+        }
+        if self.workshop {
+            world.connect_workshop();
+        }
+        world.spawn_traffic(self.traffic);
+        world
+    }
+}
+
 impl Scenario {
     pub fn label(self) -> &'static str {
         match self {
@@ -29,24 +90,9 @@ impl Scenario {
         }
     }
 
-    /// A fresh world for this scenario: the mission car, tapped and in view,
-    /// with `traffic` other cars around it.
+    /// A fresh world for this scenario with the red hatchback.
     pub fn build(self, net: &Arc<RoadNetwork>, seed: u64, odometer_km: Option<f64>, traffic: usize) -> World {
-        let mut world = World::new(Arc::clone(net), seed, 0);
-        let (spot, driver) = match self {
-            Self::Parked => (net.parking, TapDriver::Player),
-            Self::Driving => (net.drive_start, TapDriver::Ai),
-        };
-        world.add(NewCar {
-            spot,
-            look: CarLook::red_hatchback(),
-            personality: Personality::steady(),
-            odometer_km: odometer_km.unwrap_or(DEFAULT_ODOMETER_KM),
-            tapped: Some(driver),
-            parked: self == Self::Parked,
-        });
-        world.spawn_traffic(traffic);
-        world
+        Setup { scenario: self, odometer_km, traffic, ..Default::default() }.build(net, seed)
     }
 }
 

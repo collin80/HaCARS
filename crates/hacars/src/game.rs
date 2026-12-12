@@ -13,10 +13,11 @@ use vehicle_sim::reference::kestrel_sparrow;
 use vehicle_sim::{DriverInput, GearSelector, TurnStalk, VehicleLayout};
 
 use crate::camera::Focus;
-use crate::mission::data::{Campaign, Check, Mission, Tool};
+use crate::mission::data::{Campaign, Check, Goal, Mission, Tool};
 use crate::mission::grade::{self, Verdict};
 use crate::mission::progress::{PlayerSignal, Progress};
-use crate::sim::scenario::Scenario;
+use crate::sim::scenario::{Scenario, Setup};
+use crate::sim::world::CarSnapshot;
 use crate::sync::{Capture, FrameSet, Latest, NetRes, OtherTaps, Sim};
 
 pub struct GamePlugin {
@@ -38,6 +39,7 @@ impl Plugin for GamePlugin {
             campaign,
             progress,
             layout: kestrel_sparrow(),
+            vin: String::new(),
             active: None,
             seed: self.seed,
             traffic: self.traffic,
@@ -77,6 +79,10 @@ pub struct ActiveMission {
     pub held: Vec<f32>,
     pub finished: bool,
     pub show_debrief: bool,
+    /// Intrusion detection raised an alert in a mission that must stay quiet.
+    pub caught: bool,
+    /// Whether the doors have been locked yet. Unlocking only counts after that.
+    pub seen_locked: bool,
 }
 
 #[derive(Resource)]
@@ -85,6 +91,8 @@ pub struct Game {
     pub progress: Progress,
     /// The true layout of the car, for grading. Never shown before a debrief.
     pub layout: VehicleLayout,
+    /// Its VIN, likewise.
+    pub vin: String,
     /// `None` in free play.
     pub active: Option<ActiveMission>,
     pub seed: u64,
@@ -160,6 +168,9 @@ impl Game {
                 Some(sem) => grade::grade_reading(&self.layout, sem, latest_frame, *tolerance, answer),
                 None => Verdict::Wrong("This objective is broken.".into()),
             },
+            Check::IdSet(ids) => grade::grade_id_set(ids, answer),
+            Check::Text(answers) => grade::grade_text(answers, answer),
+            Check::Vin => grade::grade_text(&[&self.vin], answer),
             Check::FlipBits(_) => return,  // checked live by the lesson widget
             Check::Cause { .. } => return, // checked live by tick_goals
         };
@@ -173,6 +184,9 @@ impl Game {
     /// Marks objective `i` right or wrong, finishing the mission when all are right.
     pub fn record(&mut self, i: usize, verdict: Verdict) {
         let Some(active) = &mut self.active else { return };
+        if active.caught {
+            return; // only a restart helps
+        }
         match verdict {
             Verdict::Correct => {
                 active.done[i] = true;
@@ -192,9 +206,17 @@ impl Game {
     /// Advances every `Cause` objective: grows its held timer while the car
     /// meets the goal, resets it otherwise, and marks it done once held long
     /// enough. Returns the fraction held (0..=1) per objective, for the UI.
-    pub fn tick_goals(&mut self, out: &vehicle_sim::VehicleOutputs, dt: f32) {
+    /// `alerted`: whether the car's intrusion detection has raised an alert.
+    pub fn tick_goals(&mut self, out: &vehicle_sim::VehicleOutputs, alerted: bool, dt: f32) {
         let Some(mission) = self.mission().cloned() else { return };
         let Some(active) = self.active.as_mut() else { return };
+        if mission.quiet && alerted && !active.finished {
+            active.caught = true;
+        }
+        if active.caught {
+            return;
+        }
+        active.seen_locked |= out.doors_locked;
         let mut newly_done = Vec::new();
         for (i, objective) in mission.objectives.iter().enumerate() {
             let Check::Cause { goal, hold } = &objective.check else { continue };
@@ -206,7 +228,7 @@ impl Game {
             // the bus (meet the goal more than half the time), not hold a
             // perfect signal.
             let hold = *hold as f32;
-            if goal.met(out) {
+            if goal.met(out) && (*goal != Goal::DoorsUnlocked || active.seen_locked) {
                 active.held[i] = (active.held[i] + dt).min(hold);
                 if active.held[i] >= hold {
                     newly_done.push(i);
@@ -244,7 +266,8 @@ fn tick_goals(mut game: ResMut<Game>, latest: Res<Latest>, time: Res<Time>) {
     if latest.control.paused {
         return;
     }
-    game.tick_goals(&latest.car.outputs, time.delta_secs());
+    let alerted = latest.car.alerts.as_ref().is_some_and(|a| !a.is_empty());
+    game.tick_goals(&latest.car.outputs, alerted, time.delta_secs());
 }
 
 /// The player's controls, for missions where they sit in the parked car.
@@ -330,14 +353,15 @@ fn start_pending(
     net: Res<NetRes>,
     mut capture: ResMut<Capture>,
     mut others: ResMut<OtherTaps>,
+    mut latest: ResMut<Latest>,
     mut seat: ResMut<DriverSeat>,
     mut ui: ResMut<crate::ui::UiState>,
     mut focus: ResMut<Focus>,
     mut notes: ResMut<crate::ui::fleet::TapNotes>,
 ) {
     let Some(start) = game.pending.take() else { return };
-    let (scenario, odometer, active) = match &start {
-        Start::FreePlay => (Scenario::Driving, None, None),
+    let (setup, active) = match &start {
+        Start::FreePlay => (Setup { scenario: Scenario::Driving, traffic: game.traffic, ..Default::default() }, None),
         Start::Mission(id) => {
             let Some((_, m)) = game.campaign.mission(id) else { return };
             let n = m.objectives.len();
@@ -350,16 +374,24 @@ fn start_pending(
                 held: vec![0.0; n],
                 finished: false,
                 show_debrief: false,
+                caught: false,
+                seen_locked: false,
             };
-            (m.scenario, m.odometer_km, Some(active))
+            (m.setup(game.traffic), Some(active))
         }
     };
     game.seed = game.seed.wrapping_add(1);
-    let mut world = scenario.build(&net.0, game.seed, odometer, game.traffic);
+    let mut world = setup.build(&net.0, game.seed);
     if active.is_none() {
         world.unlock_all(); // free play: the red hatchback is just a car
     }
+    if let Some(full) = world.active_full() {
+        game.layout = full.vehicle.layout().clone();
+        game.vin = full.vehicle.vin().to_string();
+    }
     sim.0.restart(world);
+    // What the old car did mustn't count for the new mission.
+    latest.car = CarSnapshot::default();
     *capture = Capture::default();
     others.0.clear();
     *focus = Focus::default();
@@ -376,5 +408,64 @@ fn start_pending(
     let tools = game.tools();
     if !tools.contains(&ui.tab.tool()) {
         ui.tab = crate::ui::Tab::Ids;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use vehicle_sim::VehicleOutputs;
+
+    use super::*;
+
+    /// A game in the middle of "Quiet please". (Nothing here finishes it, so nothing is saved.)
+    fn quiet_game() -> Game {
+        Game {
+            campaign: Campaign::load().unwrap(),
+            progress: Progress::default(),
+            layout: kestrel_sparrow(),
+            vin: String::new(),
+            active: Some(ActiveMission {
+                id: "a3-quiet".into(),
+                done: vec![false; 2],
+                answers: vec![String::new(); 2],
+                feedback: vec![None; 2],
+                hints: vec![0; 2],
+                held: vec![0.0; 2],
+                finished: false,
+                show_debrief: false,
+                caught: false,
+                seen_locked: false,
+            }),
+            seed: 1,
+            traffic: 0,
+            pending: None,
+            show_missions: false,
+            show_codex: false,
+            codex_selected: None,
+            notice: None,
+        }
+    }
+
+    #[test]
+    fn unlocking_counts_only_after_the_doors_have_locked() {
+        let mut game = quiet_game();
+        let held = |g: &Game| g.active.as_ref().unwrap().held[1];
+        let locked = |doors_locked| VehicleOutputs { doors_locked, ..Default::default() };
+        game.tick_goals(&locked(false), false, 0.5);
+        assert_eq!(held(&game), 0.0, "a car that hasn't locked its doors yet isn't a success");
+        game.tick_goals(&locked(true), false, 0.5);
+        game.tick_goals(&locked(false), false, 0.5);
+        assert_eq!(held(&game), 0.5);
+    }
+
+    #[test]
+    fn an_alert_ends_a_quiet_mission() {
+        let mut game = quiet_game();
+        game.tick_goals(&VehicleOutputs::default(), true, 0.1);
+        // Going quiet again afterwards doesn't help, nor do right answers.
+        game.tick_goals(&VehicleOutputs::default(), false, 0.1);
+        game.record(0, Verdict::Correct);
+        let active = game.active.as_ref().unwrap();
+        assert!(active.caught && !active.done[0]);
     }
 }

@@ -448,7 +448,7 @@ fn bridge_labels(ui: &mut Ui, latest: &Latest) {
     }
     let count = latest.bridges.len();
     for (i, status) in latest.bridges.iter().enumerate() {
-        let bus = latest.car.buses.get(bridged_bus(i, count, latest.car.bus).index());
+        let bus = latest.car.buses.get(bridged_bus(i, count, latest.car.bus).index()).filter(|b| b.reachable);
         bridge_label(ui, status, bus.map(|b| b.name.as_str()));
     }
     let connected = latest.bridges.iter().any(|b| matches!(b, BridgeStatus::Connected { .. }));
@@ -465,7 +465,7 @@ fn bridge_label(ui: &mut Ui, status: &BridgeStatus, bus: Option<&str>) {
         BridgeStatus::Connected { iface, stats } => {
             let (color, what) = match bus {
                 Some(name) => (GOOD, format!("{name}: {iface}")),
-                None => (DIM, format!("{iface}: no such bus")),
+                None => (DIM, format!("{iface}: no bus")),
             };
             ui.colored_label(color, what).on_hover_text(format!(
                 "Bridged to SocketCAN {iface}.\nSent {} · received {} · dropped {}\n\

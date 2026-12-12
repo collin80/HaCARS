@@ -265,7 +265,15 @@ hacars/
   - It only watches. Nothing is blocked; a mission can fail on an alert, or a later make could cut off the offending bus.
   - Quiet ways through, for "Quiet please": a single valid 0C4 saying "Park" unlocks the doors of a car that has stopped (on the move, the next speed message locks them again), and UDS at a normal pace is never flagged.
   - The HUD shows its state, `hacars-cli` reports alerts, and there's a Codex entry.
-  - Next: the Act 3 missions. Those still need: a way to limit a tap to one bus ("Segmented" puts the player on Infotainment only), and a workshop tester in the car whose seed/key exchanges can be captured ("Security access").
+- **2026-12-11: M5: Act 3, "Through the Gateway".** Four missions in a blue Merlin:
+  - *Segmented*: the tap reaches only Infotainment. Which IDs does the gateway let through?
+  - *Ask nicely*: find the ECUs, read the VIN and a software version over UDS. Unlocks the UDS tool.
+  - *Shared secret*: a workshop unlocks the body module remotely, through the radio. Overhear a seed and key, work out the constant, change the auto-lock speed.
+  - *Quiet please*: unlock the doors at a light with a single well-timed frame. One intrusion alert fails the mission.
+  - Mission files can now choose the car, limit the tap to one bus (also for real tools on the bridge), connect the workshop, and demand quiet. New checks: a set of IDs, text, the car's VIN. The UDS tab has an XOR calculator.
+  - The workshop has to sit on the radio's bus: the gateway passes a request only to the bus of the ECU it's for, so from anywhere else the player would hear seeds but no keys.
+  - Headless tests play all four missions the way their hints say, and check that flooding fails the last one.
+  - Next: Act 4 (fleet missions) and procedurally generated makes.
 
 ## 7. Risks & Mitigations
 

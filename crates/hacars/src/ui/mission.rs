@@ -55,6 +55,16 @@ pub(super) fn mission_card(
             });
         }
         ui.add_space(6.0);
+        if active.caught {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(BAD, RichText::new("You were noticed.").strong());
+                ui.label("The intrusion detection raised an alert (hover over it, top left, to see why).");
+                if ui.button("Try again").clicked() {
+                    actions.push(Action::Start(Start::Mission(mission.id.clone())));
+                }
+            });
+            ui.add_space(6.0);
+        }
         for (i, objective) in mission.objectives.iter().enumerate() {
             let done = active.done[i];
             ui.horizontal_wrapped(|ui| {
@@ -67,11 +77,16 @@ pub(super) fn mission_card(
             });
             if !done {
                 match &objective.check {
-                    Check::FindId(_) | Check::Number { .. } | Check::ReadValue { .. } => {
+                    Check::FindId(_)
+                    | Check::IdSet(_)
+                    | Check::Text(_)
+                    | Check::Vin
+                    | Check::Number { .. }
+                    | Check::ReadValue { .. } => {
                         ui.horizontal(|ui| {
                             let edit = ui.add(
                                 egui::TextEdit::singleline(&mut answers[i])
-                                    .desired_width(140.0)
+                                    .desired_width(180.0)
                                     .hint_text("your answer"),
                             );
                             let enter = edit.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter));
@@ -96,14 +111,18 @@ pub(super) fn mission_card(
                     }
                     Check::Cause { goal, hold } => {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label("Make it happen with the Transmit tool.");
-                            if ui.small_button("Open Transmit").clicked() {
-                                actions.push(Action::OpenTab(Tab::Tx));
+                            let (tool, tab) = match goal {
+                                Goal::AutoLockAtLeast(_) => ("UDS", Tab::Uds),
+                                _ => ("Transmit", Tab::Tx),
+                            };
+                            ui.label(format!("Make it happen with the {tool} tool."));
+                            if ui.small_button(format!("Open {tool}")).clicked() {
+                                actions.push(Action::OpenTab(tab));
                             }
                         });
                         let frac = (active.held[i] / *hold as f32).clamp(0.0, 1.0);
                         ui.add(egui::ProgressBar::new(frac).desired_height(14.0).text(format!(
-                            "{}: hold {:.1}/{:.0}s",
+                            "{}: hold {:.1}/{}s",
                             goal_label(*goal),
                             active.held[i].min(*hold as f32),
                             hold
@@ -170,6 +189,7 @@ fn goal_label(goal: Goal) -> &'static str {
         Goal::DoorsUnlocked => "doors unlocked",
         Goal::ClusterSpeedAtLeast(_) => "fake speed on the cluster",
         Goal::ClusterRpmAtLeast(_) => "fake rpm on the cluster",
+        Goal::AutoLockAtLeast(_) => "new door-lock speed",
     }
 }
 

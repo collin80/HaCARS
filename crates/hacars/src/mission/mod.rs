@@ -7,3 +7,6 @@
 pub mod data;
 pub mod grade;
 pub mod progress;
+
+#[cfg(test)]
+mod act3_tests;

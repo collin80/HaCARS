@@ -9,4 +9,5 @@ pub mod scenario;
 pub mod tester;
 pub mod traffic;
 pub mod transmit;
+pub mod workshop;
 pub mod world;

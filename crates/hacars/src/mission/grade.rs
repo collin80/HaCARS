@@ -1,5 +1,7 @@
 //! Grading answers, with feedback that teaches instead of just saying no.
 
+use std::collections::BTreeSet;
+
 use can_core::{ByteOrder, CanFrame, CanId, SignalDef, ValueType};
 use vehicle_sim::{MessageSpec, Semantic, VehicleLayout};
 
@@ -41,6 +43,40 @@ pub fn grade_number(answer: f64, tolerance: f64, text: &str) -> Verdict {
         None => Verdict::Wrong("Type a number (decimal, or hex starting with 0x).".into()),
         Some(v) if (v - answer).abs() <= tolerance + 1e-9 => Verdict::Correct,
         Some(v) => Verdict::Wrong(format!("{v} isn't it. Have another look.")),
+    }
+}
+
+/// Grades a list of IDs, in any order, separated by spaces or commas.
+pub fn grade_id_set(answer: &[u32], text: &str) -> Verdict {
+    let words = text.split([',', ' ', ';']).filter(|w| !w.is_empty());
+    let Some(given) = words.map(parse_id).collect::<Option<BTreeSet<u32>>>().filter(|g| !g.is_empty()) else {
+        return Verdict::Wrong("Type the IDs in hex, separated by spaces, like 0C4 12E.".into());
+    };
+    let answer: BTreeSet<u32> = answer.iter().copied().collect();
+    if given == answer {
+        return Verdict::Correct;
+    }
+    if let Some(extra) = given.difference(&answer).next() {
+        return Verdict::Wrong(format!("{extra:03X} isn't one of them."));
+    }
+    match answer.len() - given.len() {
+        1 => Verdict::Wrong("All right so far, but one is missing.".into()),
+        n => Verdict::Wrong(format!("All right so far, but {n} are missing.")),
+    }
+}
+
+pub fn grade_text<S: AsRef<str>>(answers: &[S], text: &str) -> Verdict {
+    let plain = |s: &str| {
+        let s: String = s.chars().filter(|c| !c.is_whitespace() && *c != '"').collect::<String>().to_uppercase();
+        s.strip_prefix("0X").map(str::to_string).unwrap_or(s)
+    };
+    let given = plain(text);
+    if given.is_empty() {
+        Verdict::Wrong("Type your answer first.".into())
+    } else if answers.iter().any(|a| plain(a.as_ref()) == given) {
+        Verdict::Correct
+    } else {
+        Verdict::Wrong("That's not it. Check it against what you captured.".into())
     }
 }
 
@@ -155,6 +191,18 @@ pub fn describe(msg: &MessageSpec, def: &SignalDef) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn id_sets_and_text() {
+        let set = |t| super::grade_id_set(&[0x1A4, 0x3D1], t);
+        assert_eq!(set("3d1, 0x1A4"), super::Verdict::Correct);
+        assert_eq!(set("1A4"), super::Verdict::Wrong("All right so far, but one is missing.".into()));
+        assert_eq!(set("1A4 3D1 0C4"), super::Verdict::Wrong("0C4 isn't one of them.".into()));
+        assert!(matches!(set("1A4 zz"), super::Verdict::Wrong(_)) && matches!(set(" "), super::Verdict::Wrong(_)));
+        let text = |t| super::grade_text(&["ABS 2.07"], t) == super::Verdict::Correct;
+        assert!(text("abs2.07") && text("\"ABS 2.07\"") && !text("ABS 2.08") && !text(""));
+        assert_eq!(super::grade_text(&["4B4D"], "0x4b4d"), super::Verdict::Correct);
+    }
+
     use super::*;
     use vehicle_sim::reference::kestrel_sparrow;
 

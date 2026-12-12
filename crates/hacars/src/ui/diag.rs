@@ -23,6 +23,8 @@ pub(super) struct DiagDraft {
     value: String,
     key: String,
     raw: String,
+    /// The XOR calculator's two inputs.
+    xor: [String; 2],
 }
 
 impl Default for DiagDraft {
@@ -33,6 +35,7 @@ impl Default for DiagDraft {
             value: String::new(),
             key: String::new(),
             raw: "22 F1 90".into(),
+            xor: Default::default(),
         }
     }
 }
@@ -135,6 +138,23 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, cmds:
             && let Some(raw) = raw
         {
             ask(raw);
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("XOR calculator");
+        hex_field(ui, &mut d.xor[0], 60.0, "12 34");
+        ui.label("xor");
+        hex_field(ui, &mut d.xor[1], 60.0, "AB CD");
+        ui.label("=");
+        match (parse_hex(&d.xor[0]), parse_hex(&d.xor[1])) {
+            (Some(a), Some(b)) if a.len() == b.len() => {
+                let x: Vec<u8> = a.iter().zip(&b).map(|(a, b)| a ^ b).collect();
+                ui.monospace(hex(&x));
+                if ui.small_button("Use as key").clicked() {
+                    d.key = hex(&x);
+                }
+            }
+            _ => _ = ui.weak("two hex numbers of the same length"),
         }
     });
     d.target = target;

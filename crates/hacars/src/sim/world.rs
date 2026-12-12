@@ -30,6 +30,7 @@ use super::autopilot::{Autopilot, STEERING_RATIO, WHEELBASE_M};
 use super::geom::Pose2;
 use super::roads::{CURB_OFFSET, LaneId, LaneKind, Light, ParkingSpot, RoadNetwork, Turn};
 use super::transmit::Transmitter;
+use super::workshop::Workshop;
 
 pub type CarId = u32;
 
@@ -99,6 +100,11 @@ impl CarLook {
     pub fn red_hatchback() -> Self {
         Self { body: Body::Hatchback, color: [0.75, 0.16, 0.12], color_name: "red" }
     }
+
+    /// Act 3's car, a Merlin.
+    pub fn blue_sedan() -> Self {
+        Self { body: Body::Sedan, color: [0.16, 0.30, 0.68], color_name: "blue" }
+    }
 }
 
 const PAINTS: [(&str, [f32; 3]); 11] = [
@@ -149,6 +155,8 @@ pub struct BusInfo {
     pub bitrate: u32,
     /// Whether the player is transmitting on it.
     pub sending: bool,
+    /// Whether the player's tap reaches it.
+    pub reachable: bool,
 }
 
 /// Everything the HUD and tools need about the tapped car being viewed.
@@ -227,13 +235,20 @@ pub struct FullCar {
     pub tx: Vec<Transmitter>,
     /// The bus the console shows while this car is the one being viewed.
     pub bus: BusId,
+    /// A mission's tap may reach only this one.
+    only_bus: Option<BusId>,
+    workshop: Option<Workshop>,
     pub driver: Driver,
 }
 
 impl FullCar {
     fn new(vehicle: Vehicle, driver: Driver) -> Box<Self> {
         let tx = vehicle.layout().buses.iter().map(|_| Transmitter::default()).collect();
-        Box::new(Self { vehicle, tx, bus: BusId::default(), driver })
+        Box::new(Self { vehicle, tx, bus: BusId::default(), only_bus: None, workshop: None, driver })
+    }
+
+    fn reaches(&self, bus: BusId) -> bool {
+        bus.index() < self.tx.len() && self.only_bus.is_none_or(|only| only == bus)
     }
 
     /// The viewed bus's transmitter.
@@ -603,11 +618,27 @@ impl World {
     /// Switches the console to another bus of the viewed car.
     pub fn view_bus(&mut self, bus: BusId) -> bool {
         match self.active_full_mut() {
-            Some(full) if bus.index() < full.tx.len() => {
+            Some(full) if full.reaches(bus) => {
                 full.bus = bus;
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Limits the viewed car's tap to one of its buses.
+    pub fn restrict_tap(&mut self, bus: BusId) {
+        if self.view_bus(bus)
+            && let Some(full) = self.active_full_mut()
+        {
+            full.only_bus = Some(bus);
+        }
+    }
+
+    /// Connects a workshop's tester to the viewed car.
+    pub fn connect_workshop(&mut self) {
+        if let Some(full) = self.active_full_mut() {
+            full.workshop = Workshop::new(&full.vehicle);
         }
     }
 
@@ -627,7 +658,7 @@ impl World {
 
     /// Puts a frame on one of the viewed car's buses, as if from `origin`.
     pub fn inject_active(&mut self, bus: BusId, frame: CanFrame, origin: NodeId) {
-        if let Some(full) = self.active_full_mut() {
+        if let Some(full) = self.active_full_mut().filter(|f| f.reaches(bus)) {
             full.vehicle.inject_from(bus, frame, origin);
         }
     }
@@ -661,7 +692,9 @@ impl World {
         for car in &mut self.cars {
             let plan = car.plan;
             advance(car, &net, plan, t, dt, &mut scratch);
-            out.extend(scratch.drain(..).map(|e| (car.id, e)));
+            let full = car.full.as_deref();
+            let seen = scratch.drain(..).filter(|e| full.is_some_and(|f| f.reaches(e.bus)));
+            out.extend(seen.map(|e| (car.id, e)));
         }
         self.scratch = scratch;
         self.now += dt;
@@ -1005,7 +1038,13 @@ impl World {
                 .buses
                 .iter()
                 .zip(&full.tx)
-                .map(|(b, tx)| BusInfo { name: b.name.clone(), bitrate: b.config.nominal_bitrate, sending: !tx.idle() })
+                .enumerate()
+                .map(|(i, (b, tx))| BusInfo {
+                    name: b.name.clone(),
+                    bitrate: b.config.nominal_bitrate,
+                    sending: !tx.idle(),
+                    reachable: full.reaches(BusId(i as u8)),
+                })
                 .collect();
             snap.bus = full.bus;
             snap.alerts = full.vehicle.ids().map(|ids| ids.alerts().copied().collect());
@@ -1032,6 +1071,10 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
             for (i, tx) in full.tx.iter_mut().enumerate() {
                 tx.pump(&mut full.vehicle, BusId(i as u8));
             }
+            if let Some(workshop) = &mut full.workshop {
+                let now = full.vehicle.now();
+                workshop.poll(&mut full.vehicle, full.tx.iter().any(|tx| tx.tester.busy(now)));
+            }
             let input = match &mut full.driver {
                 Driver::Ai(autopilot) => {
                     let k = net.lane(car.lane).path.curvature_at(car.s);
@@ -1043,6 +1086,9 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
             full.vehicle.advance(dt, &input, events);
             for e in &events[first..] {
                 full.tx[e.bus.index()].tester.listen(&e.frame, e.timestamp);
+                if let Some(workshop) = &mut full.workshop {
+                    workshop.listen(e);
+                }
             }
             let v = full.vehicle.state().speed_mps;
             car.accel = (v - car.v) / dts;

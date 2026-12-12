@@ -167,7 +167,8 @@ pub fn tap_switcher(ui: &mut Ui, latest: &Latest, notes: &mut TapNotes, commands
                 let id = BusId(i as u8);
                 let active = car.bus == id;
                 let text = RichText::new(&bus.name).color(if active { MINE } else { NORMAL });
-                let r = ui.selectable_label(active, text).on_hover_text(format!(
+                let r = ui.add_enabled(bus.reachable, egui::Button::selectable(active, text));
+                let r = r.on_disabled_hover_text("Your tap doesn't reach this bus").on_hover_text(format!(
                     "{} kbit/s\nClick to show this bus in the tools. Transmit sends on the bus shown.",
                     bus.bitrate / 1000
                 ));
