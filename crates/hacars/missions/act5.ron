@@ -48,6 +48,7 @@ The first two bytes aren't a value. They're a checksum, and the next byte counts
         (
             id: "a5-e2e",
             title: "End to end",
+            time: Evening,
             car: Lanner,
             scenario: Parked,
             bus: Some(0),
@@ -83,6 +84,7 @@ The engine's message trusted you because it asks for nothing more. Try the same 
         (
             id: "a5-signed",
             title: "Proof of sender",
+            time: Night,
             car: Lanner,
             scenario: Parked,
             bus: Some(0),
@@ -232,6 +234,7 @@ It's a setting, though, not a cure. Whoever knows the workshop's rule can unlock
         (
             id: "a5-new-locks",
             title: "New locks",
+            time: Evening,
             car: Lanner,
             scenario: Parked,
             bus: Some(0),

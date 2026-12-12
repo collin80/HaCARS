@@ -42,6 +42,7 @@ Doing one action and watching what changes is the most important technique in CA
         (
             id: "a1-lights",
             title: "Lights on",
+            time: Evening,
             scenario: Parked,
             tools: [BitView, SignalEditor],
             codex: ["bits-flags", "signal-editor", "dbc"],

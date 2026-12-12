@@ -6,6 +6,7 @@ use bevy::light::{CascadeShadowConfig, DirectionalLightShadowMap};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::mission::data::TimeOfDay;
 use crate::scene::shadow_cascades;
 use crate::sim::scenario::MissionCar;
 use crate::store::{self, Loaded};
@@ -36,6 +37,16 @@ impl Quality {
         }
     }
 
+    /// How many cars' headlights really light what's in front of them. The others
+    /// only get a beam drawn on the road.
+    pub fn headlights(self) -> usize {
+        match self {
+            Self::Low => 2,
+            Self::Normal => 6,
+            Self::High => 12,
+        }
+    }
+
     /// How far shadows reach in metres, and the size of their maps.
     fn shadows(self) -> Option<(f32, usize)> {
         match self {
@@ -55,13 +66,22 @@ pub struct Settings {
     pub colour_blind: bool,
     /// The player's car in free play.
     pub car: MissionCar,
+    /// The time of day in free play.
+    pub time: TimeOfDay,
     /// Which generated city to play in.
     pub city: u64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { text_scale: 1.0, quality: Quality::default(), colour_blind: false, car: MissionCar::default(), city: 1 }
+        Self {
+            text_scale: 1.0,
+            quality: Quality::default(),
+            colour_blind: false,
+            car: MissionCar::default(),
+            time: TimeOfDay::default(),
+            city: 1,
+        }
     }
 }
 

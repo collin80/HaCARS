@@ -50,6 +50,27 @@ impl Tool {
     }
 }
 
+/// How light it is. It changes what the city looks like, and nothing on any bus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimeOfDay {
+    #[default]
+    Day,
+    Evening,
+    Night,
+}
+
+impl TimeOfDay {
+    pub const ALL: [Self; 3] = [Self::Day, Self::Evening, Self::Night];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Day => "Day",
+            Self::Evening => "Evening",
+            Self::Night => "Night",
+        }
+    }
+}
+
 /// An interactive widget shown with a primer lesson.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Lesson {
@@ -251,6 +272,8 @@ pub struct Mission {
     pub briefing: String,
     #[serde(default)]
     pub scenario: Scenario,
+    #[serde(default)]
+    pub time: TimeOfDay,
     #[serde(default)]
     pub car: MissionCar,
     /// Limit the tap to one of the car's buses, counted from 0.

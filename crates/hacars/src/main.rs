@@ -8,6 +8,7 @@
 mod camera;
 mod car_view;
 mod controls;
+mod daylight;
 mod devtools;
 mod game;
 mod mission;
@@ -118,7 +119,6 @@ fn main() -> AppExit {
     let sim = SimHandle::spawn(world, args.vcan);
 
     App::new()
-        .insert_resource(ClearColor(scene::SKY_COLOR))
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window { title: "HaCARs".into(), resolution: (1600u32, 900u32).into(), ..default() }),
             ..default()
@@ -130,6 +130,7 @@ fn main() -> AppExit {
         .add_plugins((
             sync::SyncPlugin,
             scene::ScenePlugin,
+            daylight::DaylightPlugin,
             car_view::CarViewPlugin,
             camera::CameraPlugin,
             controls::ControlsPlugin,

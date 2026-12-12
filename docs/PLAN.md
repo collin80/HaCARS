@@ -361,6 +361,12 @@ hacars/
   - John resigns in the outro of *Signed off*. Hilda's "four years ago" in *Proof of sender* is now "twenty months ago".
   - **Story** window: everything people have said, by act, for finished missions and the current one.
   - **Ending** screen after the last mission (`Act::ending` in the act's file), with the player's totals.
+- **2026-12-12: M7: night** (step 4 of §14).
+  - Every mission has a `time` (day, evening or night; day if it isn't given), and free play has one in the settings. Ten missions happen after dark. *The getaway* is in the evening, because the next message comes "that night". *Who's who*, where the player looks for a blue car, stays in daylight.
+  - `daylight.rs` sets the sky, the sun or moon, the ambient light and the fog. Lit windows, lamps and the pools of light under them are four more meshes, shown after dark. The windows have dice of their own, so the city stays as it was.
+  - Headlights draw a beam on the road. Only the cars nearest the camera get a real light as well: 2, 6 or 12 of them, depending on the graphics setting.
+  - The simulation doesn't know the time, so no bus data changes. After dark, simple cars are drawn with their headlights on, whatever their driver's habit. A fully simulated car shows what its body module does, so the switch and forged frames still work. A test checks that no such car drives unlit in a dark mission, where it would stand out.
+  - The frame rate on integrated graphics isn't measured yet. That's step 6.
 
 ## 7. Risks & Mitigations
 
@@ -498,7 +504,7 @@ The story bible is [`STORY.md`](STORY.md): cast, timeline, what's revealed when,
 
 The test for everything here is the milestone's own: ready to show other people.
 
-**Already there:** the campaign story for Acts 0 to 5, DBC export, saved progress, and since step 2 a settings screen. **Missing:** sound and night.
+**Already there:** the campaign story for Acts 0 to 5, DBC export, saved progress, a settings screen (step 2) and night (step 4). **Missing:** sound.
 
 Each step can be built and committed on its own.
 
@@ -507,7 +513,7 @@ Each step can be built and committed on its own.
    - Write the save to a temporary file and rename it. Keep a copy of a save that can't be read: today the game starts fresh and the next save overwrites it. Add a progress reset that asks first, and keeps `makes_seed`.
    - A settings screen, stored apart from progress: text size, volume, graphics quality, colours that work for colour-blind players, and the free-play car and city.
 3. **Finish the story.** *Done 2026-12-12.* The two decisions below, a log where messages can be read again, and an ending screen.
-4. **Night.** Each mission has a fixed time of day; free play lets the player choose. Headlight beams, street lamps, lit windows, with few dynamic lights. **Visual only:** traffic must not switch its headlights on because it's dark, or the bus data of existing missions changes.
+4. **Night.** *Done 2026-12-12.* Each mission has a fixed time of day; free play lets the player choose. Headlight beams, street lamps, lit windows, with few dynamic lights. **Visual only:** traffic must not switch its headlights on because it's dark, or the bus data of existing missions changes.
 5. **Sound.** With a volume setting. The first asset files (see below): an engine loop whose pitch follows the real revs, indicator clicks, tyres and interface sounds. Needs Bevy's `audio` feature. Sound follows the **car on camera**, never the selected tap, or it gives away the fleet missions.
 6. **Show-ready check.** 1080p at 60 fps on integrated graphics, one full run on a fresh save, and screenshots in the README.
 

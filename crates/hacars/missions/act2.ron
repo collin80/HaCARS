@@ -9,6 +9,7 @@
         (
             id: "a2-blink",
             title: "Blink",
+            time: Evening,
             scenario: Parked,
             tools: [Transmit],
             codex: ["transmit", "injection", "replay"],
@@ -43,6 +44,7 @@ Stop a job from the \"Sending now\" list, or press Stop all. The Replay button r
         (
             id: "a2-hazards",
             title: "All at once",
+            time: Night,
             scenario: Parked,
             codex: ["frame-builder"],
             intro: [
@@ -135,6 +137,7 @@ A real cluster integrates distance from the speed it's told, and a real tachomet
         (
             id: "a2-hazards-at-speed",
             title: "Hazards at speed",
+            time: Night,
             scenario: Driving,
             codex: [],
             intro: [

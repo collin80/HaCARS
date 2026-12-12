@@ -3,6 +3,9 @@
 //! module, so when a spoofed frame turns the indicators on, this is where the
 //! player sees it. Untapped cars light theirs from what their driver is doing.
 //!
+//! After dark, lit headlights draw a beam on the road. For the cars nearest the
+//! camera a real light goes with it, so it falls on whatever is in front.
+//!
 //! Markers: a cyan pin over every tapped car, a ring under the selected one,
 //! and in the overview camera, tall beacons so they can be found at all.
 
@@ -11,8 +14,10 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use bevy::prelude::*;
 
-use crate::camera::{CameraMode, CameraRig, Focus};
-use crate::scene::{MeshParts, heading_rotation, world};
+use crate::camera::{CameraMode, CameraRig, Focus, MainCamera};
+use crate::daylight::Daylight;
+use crate::scene::{MeshParts, heading_rotation, light_film, world};
+use crate::settings::{Quality, Settings};
 use crate::sim::world::{Body, CarId, CarLook, CarView};
 use crate::sync::{FrameSet, Latest};
 
@@ -22,7 +27,7 @@ impl Plugin for CarViewPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(CarModels::default())
             .add_systems(Startup, setup)
-            .add_systems(Update, (sync_cars, place_markers).chain().in_set(FrameSet::Apply));
+            .add_systems(Update, (sync_cars, (place_markers, aim_headlights)).chain().in_set(FrameSet::Apply));
     }
 }
 
@@ -34,12 +39,27 @@ enum Lamp {
     Brake,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Glow {
+    Off,
+    /// A tail lamp after dark, with the brakes off.
+    Dim,
+    On,
+}
+
+/// One of the real headlights, shared out among the cars.
+#[derive(Component)]
+struct Headlight;
+
 struct CarModel {
     look: CarLook,
     root: Entity,
     pivots: Vec<Entity>,
     wheels: Vec<Entity>,
-    lamps: Vec<(Entity, Lamp, bool)>,
+    lamps: Vec<(Entity, Lamp, Glow)>,
+    beam: Entity,
+    /// Its headlights are lighting the road.
+    shining: bool,
     tap_pin: Entity,
     beacon: Entity,
 }
@@ -70,12 +90,15 @@ struct CarAssets {
     amber_off: Handle<StandardMaterial>,
     red_on: Handle<StandardMaterial>,
     red_tail: Handle<StandardMaterial>,
+    red_dim: Handle<StandardMaterial>,
+    beam: Handle<StandardMaterial>,
     paints: HashMap<[u32; 3], Handle<StandardMaterial>>,
 }
 
 /// A body style: its meshes by material, and where the moving parts go.
 /// Car-local axes: forward is -Z, right +X, up +Y.
 struct Shape {
+    beam: Handle<Mesh>,
     paint: Handle<Mesh>,
     glass: Handle<Mesh>,
     trim: Handle<Mesh>,
@@ -309,7 +332,10 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         .map(|body| {
             let d = Design::of(body);
             let [paint, glass, trim, plate] = d.parts().map(|p| meshes.add(p.build()));
+            let mut beam = MeshParts::default();
+            beam.headlight_beam(d.front_lamp.1, 0.17);
             let shape = Shape {
+                beam: meshes.add(beam.build()),
                 paint,
                 glass,
                 trim,
@@ -360,8 +386,25 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         amber_off: matte(&mut materials, Color::srgb(0.45, 0.28, 0.05)),
         red_on: glow(&mut materials, Color::srgb(1.0, 0.05, 0.05)),
         red_tail: matte(&mut materials, Color::srgb(0.45, 0.04, 0.04)),
+        red_dim: glow(&mut materials, Color::srgb(0.50, 0.03, 0.03)),
+        beam: light_film(&mut materials, Color::srgba(1.0, 0.95, 0.80, 0.30)),
         paints: HashMap::new(),
     });
+    for _ in 0..Quality::High.headlights() {
+        commands.spawn((
+            Headlight,
+            SpotLight {
+                color: Color::srgb(1.0, 0.95, 0.82),
+                intensity: 900_000.0,
+                range: 45.0,
+                inner_angle: 0.15,
+                outer_angle: 0.42,
+                ..default()
+            },
+            Transform::default(),
+            Visibility::Hidden,
+        ));
+    }
 
     // A ring on the road under the selected car.
     commands.spawn((
@@ -461,13 +504,23 @@ fn spawn_model(
             (Lamp::Brake, &a.big_lamp, side * lx, ry, rz),
             (indicator, &a.small_lamp, side * ix, ry - 0.13, rz),
         ] {
-            let material = lamp_material(a, kind, false);
+            let material = lamp_material(a, kind, Glow::Off);
             let e = commands
                 .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::from_xyz(x, y, z), ChildOf(root)))
                 .id();
-            lamps.push((e, kind, false));
+            lamps.push((e, kind, Glow::Off));
         }
     }
+    let beam = commands
+        .spawn((
+            Mesh3d(shape.beam.clone()),
+            MeshMaterial3d(a.beam.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+            ChildOf(root),
+            bevy::light::NotShadowCaster,
+        ))
+        .id();
     let tap_pin = commands
         .spawn((
             Mesh3d(a.pin.clone()),
@@ -487,17 +540,18 @@ fn spawn_model(
             bevy::light::NotShadowCaster,
         ))
         .id();
-    CarModel { look: view.look.clone(), root, pivots, wheels, lamps, tap_pin, beacon }
+    CarModel { look: view.look.clone(), root, pivots, wheels, lamps, beam, shining: false, tap_pin, beacon }
 }
 
-fn lamp_material(a: &CarAssets, kind: Lamp, on: bool) -> Handle<StandardMaterial> {
-    match (kind, on) {
-        (Lamp::Head, true) => a.head_on.clone(),
-        (Lamp::Head, false) => a.head_off.clone(),
-        (Lamp::IndicatorLeft | Lamp::IndicatorRight, true) => a.amber_on.clone(),
-        (Lamp::IndicatorLeft | Lamp::IndicatorRight, false) => a.amber_off.clone(),
-        (Lamp::Brake, true) => a.red_on.clone(),
-        (Lamp::Brake, false) => a.red_tail.clone(),
+fn lamp_material(a: &CarAssets, kind: Lamp, glow: Glow) -> Handle<StandardMaterial> {
+    match (kind, glow) {
+        (Lamp::Head, Glow::On) => a.head_on.clone(),
+        (Lamp::Head, _) => a.head_off.clone(),
+        (Lamp::IndicatorLeft | Lamp::IndicatorRight, Glow::On) => a.amber_on.clone(),
+        (Lamp::IndicatorLeft | Lamp::IndicatorRight, _) => a.amber_off.clone(),
+        (Lamp::Brake, Glow::On) => a.red_on.clone(),
+        (Lamp::Brake, Glow::Dim) => a.red_dim.clone(),
+        (Lamp::Brake, Glow::Off) => a.red_tail.clone(),
     }
 }
 
@@ -507,6 +561,7 @@ fn sync_cars(
     mut commands: Commands,
     latest: Res<Latest>,
     rig: Res<CameraRig>,
+    daylight: Res<Daylight>,
     mut models: ResMut<CarModels>,
     mut assets: ResMut<CarAssets>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -544,21 +599,33 @@ fn sync_cars(
             }
         }
         let l = view.lamps;
+        // Nobody drives in the dark without lights. But a car that's really simulated
+        // shows what it does, or the player couldn't see the switch work.
+        let head = l.head || daylight.dark() && !view.real_lamps;
+        model.shining = head && daylight.dark();
         for (entity, kind, shown) in &mut model.lamps {
             let on = match kind {
-                Lamp::Head => l.head,
+                Lamp::Head => head,
                 Lamp::IndicatorLeft => l.left,
                 Lamp::IndicatorRight => l.right,
                 Lamp::Brake => l.brake,
             };
-            if on != *shown
+            let glow = match kind {
+                _ if on => Glow::On,
+                Lamp::Brake if model.shining => Glow::Dim,
+                _ => Glow::Off,
+            };
+            if glow != *shown
                 && let Ok(mut m) = lamp_mats.get_mut(*entity)
             {
-                m.0 = lamp_material(&assets, *kind, on);
-                *shown = on;
+                m.0 = lamp_material(&assets, *kind, glow);
+                *shown = glow;
             }
         }
         let show = |v: bool| if v { Visibility::Inherited } else { Visibility::Hidden };
+        if let Ok(mut vis) = visibility.get_mut(model.beam) {
+            vis.set_if_neq(show(model.shining));
+        }
         if let Ok(mut vis) = visibility.get_mut(model.tap_pin) {
             vis.set_if_neq(show(view.tapped));
         }
@@ -571,6 +638,37 @@ fn sync_cars(
         {
             t.translation = world(view.x, view.y, 40.0);
         }
+    }
+}
+
+/// Gives the real lights to the shining cars nearest the camera.
+fn aim_headlights(
+    latest: Res<Latest>,
+    models: Res<CarModels>,
+    assets: Res<CarAssets>,
+    settings: Res<Settings>,
+    camera: Single<&Transform, (With<MainCamera>, Without<Headlight>)>,
+    mut lights: Query<(&mut Transform, &mut Visibility), With<Headlight>>,
+) {
+    let mut near: Vec<(f32, &CarView)> = latest
+        .cars
+        .iter()
+        .filter(|v| models.0.get(&v.id).is_some_and(|m| m.shining))
+        .map(|v| (world(v.x, v.y, 0.0).distance_squared(camera.translation), v))
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut near = near.into_iter().take(settings.quality.headlights());
+    for (mut place, mut visible) in &mut lights {
+        let Some((_, car)) = near.next() else {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        visible.set_if_neq(Visibility::Visible);
+        let (height, z) = assets.shapes[&car.look.body].front_lamp;
+        let ahead = heading_rotation(car.heading);
+        let lamp = world(car.x, car.y, 0.0) + ahead * Vec3::new(0.0, height, z - 0.1);
+        // Dipped a little, like a low beam.
+        *place = Transform::from_translation(lamp).looking_to(ahead * Vec3::new(0.0, -0.09, -1.0), Vec3::Y);
     }
 }
 

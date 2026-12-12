@@ -17,13 +17,12 @@ use bevy::prelude::*;
 use bevy::render::render_resource::PrimitiveTopology;
 use vehicle_sim::rng::SimRng;
 
+use crate::daylight::{AfterDark, Sun};
 use crate::sim::geom::{Path, Pose2};
 use crate::sim::roads::{
     Dir, JUNCTION_HALF, LANE_WIDTH, LaneKind, Light, RoadKind, RoadNetwork, SIDEWALK_WIDTH, STREET_HALF_WIDTH,
 };
 use crate::sync::{FrameSet, Latest, NetRes};
-
-pub const SKY_COLOR: Color = Color::srgb(0.62, 0.76, 0.90);
 
 const HALF_LANE: f64 = LANE_WIDTH / 2.0;
 /// Expressway shoulder, right of the outer lane.
@@ -58,6 +57,8 @@ pub struct MeshParts {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
+    /// Opacity per corner, for meshes made of light. Empty in all others.
+    alphas: Vec<f32>,
     indices: Vec<u32>,
 }
 
@@ -233,12 +234,66 @@ impl MeshParts {
         self.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
     }
 
+    /// A round pool of light on the ground, fading to nothing at its rim.
+    fn light_pool(&mut self, centre: Vec3, radius: f32) {
+        const SIDES: u32 = 14;
+        const RINGS: [(f32, f32); 3] = [(0.35, 0.8), (0.7, 0.3), (1.0, 0.0)];
+        let first = self.positions.len() as u32;
+        self.light(centre, 1.0);
+        for (r, alpha) in RINGS {
+            for i in 0..SIDES {
+                let (sin, cos) = (i as f32 / SIDES as f32 * TAU).sin_cos();
+                self.light(centre + Vec3::new(cos, 0.0, -sin) * r * radius, alpha);
+            }
+        }
+        for i in 0..SIDES {
+            let j = (i + 1) % SIDES;
+            self.indices.extend([first, first + 1 + i, first + 1 + j]);
+            for ring in 0..RINGS.len() as u32 - 1 {
+                let (a, b) = (first + 1 + ring * SIDES, first + 1 + (ring + 1) * SIDES);
+                self.indices.extend([a + i, b + i, b + j, a + i, b + j, a + j]);
+            }
+        }
+    }
+
+    /// What headlights draw on the road: a fan from `z` forwards (-Z).
+    pub fn headlight_beam(&mut self, z: f32, height: f32) {
+        // How far ahead, how wide to each side, how bright.
+        const ROWS: [(f32, f32, f32); 5] =
+            [(0.3, 0.9, 0.0), (3.0, 1.6, 0.8), (9.0, 2.9, 0.6), (17.0, 4.4, 0.25), (27.0, 6.0, 0.0)];
+        const ACROSS: [(f32, f32); 5] = [(-1.0, 0.0), (-0.55, 0.8), (0.0, 1.0), (0.55, 0.8), (1.0, 0.0)];
+        let first = self.positions.len() as u32;
+        for (ahead, width, bright) in ROWS {
+            for (side, part) in ACROSS {
+                self.light(Vec3::new(side * width, height, z - ahead), bright * part);
+            }
+        }
+        let n = ACROSS.len() as u32;
+        for row in 0..ROWS.len() as u32 - 1 {
+            for i in 0..n - 1 {
+                let (a, b) = (first + row * n + i, first + (row + 1) * n + i);
+                self.indices.extend([a, a + 1, b + 1, a, b + 1, b]);
+            }
+        }
+    }
+
+    /// One corner of something made of light, facing up.
+    fn light(&mut self, at: Vec3, alpha: f32) {
+        self.positions.push(at.into());
+        self.normals.push([0.0, 1.0, 0.0]);
+        self.uvs.push([0.0, 0.0]);
+        self.alphas.push(alpha);
+    }
+
     pub fn build(self) -> Mesh {
-        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
-            .with_inserted_indices(Indices::U32(self.indices))
+        let colors: Vec<[f32; 4]> = self.alphas.iter().map(|&a| [1.0, 1.0, 1.0, a]).collect();
+        let mesh =
+            Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
+                .with_inserted_indices(Indices::U32(self.indices));
+        if colors.is_empty() { mesh } else { mesh.with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors) }
     }
 
     fn is_empty(&self) -> bool {
@@ -248,6 +303,17 @@ impl MeshParts {
 
 pub fn flat(materials: &mut Assets<StandardMaterial>, color: Color) -> Handle<StandardMaterial> {
     materials.add(StandardMaterial { base_color: color, perceptual_roughness: 0.95, ..default() })
+}
+
+/// Light falling on something: it's added to what's already drawn there.
+pub fn light_film(materials: &mut Assets<StandardMaterial>, color: Color) -> Handle<StandardMaterial> {
+    materials.add(StandardMaterial {
+        base_color: color,
+        unlit: true,
+        alpha_mode: AlphaMode::Add,
+        fog_enabled: false,
+        ..default()
+    })
 }
 
 fn glow(materials: &mut Assets<StandardMaterial>, color: Color) -> Handle<StandardMaterial> {
@@ -287,16 +353,13 @@ fn spawn_environment(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    // `daylight.rs` sets the sky, the sun and the ambient light.
     commands.spawn((
-        DirectionalLight {
-            illuminance: bevy::light::light_consts::lux::AMBIENT_DAYLIGHT,
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        Transform::from_xyz(0.0, 100.0, 0.0).looking_at(Vec3::new(-0.6, 0.0, -0.9), Vec3::Y),
+        Sun,
+        DirectionalLight { shadow_maps_enabled: true, ..default() },
+        Transform::default(),
         shadow_cascades(220.0), // until the settings are applied
     ));
-    commands.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 450.0, ..default() });
 
     let (cx, cy) = ((net.0.grid.0 + net.0.grid.2) / 2.0, (net.0.grid.1 + net.0.grid.3) / 2.0);
     commands.spawn((
@@ -559,6 +622,8 @@ struct CityParts {
     walls: Vec<MeshParts>,
     houses: Vec<MeshParts>,
     windows: MeshParts,
+    /// Rooms with the light on, in front of the windows: warm and cool.
+    lit: [MeshParts; 2],
     curtain: MeshParts,
     frame: MeshParts,
     roof_tiles: MeshParts,
@@ -600,6 +665,7 @@ impl CityParts {
             let u = Vec3::Y.cross(n).normalize();
             let mut y = y0;
             while y + 2.2 < top {
+                self.light_rooms(c + Vec3::Y * (y + 1.57), n, len, facade);
                 match facade {
                     Facade::Ribbon => self.windows.panel(c + Vec3::Y * (y + 1.55), n, len - 1.4, 1.5),
                     Facade::Punched => {
@@ -613,6 +679,28 @@ impl CityParts {
                     Facade::Curtain => {}
                 }
                 y += FLOOR;
+            }
+        }
+    }
+
+    /// Lights up some of the rooms behind one wall of one floor, whose windows are centred on `c`.
+    fn light_rooms(&mut self, c: Vec3, n: Vec3, len: f32, facade: Facade) {
+        // Dice of their own, thrown by place, so that the city itself stays as it was.
+        let seed = [c.x, c.y, c.z].iter().fold(0x11F0, |h: u64, v| h.rotate_left(21) ^ u64::from(v.to_bits()));
+        let mut dice = SimRng::new(seed);
+        let u = Vec3::Y.cross(n).normalize();
+        let (span, width, height) = match facade {
+            Facade::Ribbon => (len - 1.4, 0.94, 1.4),
+            Facade::Punched => (len - 1.2, 0.43, 1.42),
+            Facade::Curtain => (len - 0.6, 0.94, 2.3),
+        };
+        let bays = (span / 3.0).floor().max(1.0);
+        let pitch = span / bays;
+        for b in 0..bays as i32 {
+            let (on, cool) = (dice.below(100) < 32, dice.below(4) == 0);
+            if on {
+                let at = c + n * 0.02 + u * (pitch * (b as f32 + 0.5) - span / 2.0);
+                self.lit[usize::from(cool)].panel(at, n, pitch.min(3.0) * width, height);
             }
         }
     }
@@ -632,6 +720,13 @@ impl CityParts {
             while y < h - 1.0 {
                 self.frame.cuboid(base + Vec3::Y * y, Vec3::new(w + 0.12, 0.35, d + 0.12), 0.0);
                 y += FLOOR;
+            }
+            for (n, centre, len) in Self::faces(base, w, d) {
+                let mut y = 0.35;
+                while y + FLOOR < h {
+                    self.light_rooms(centre + n * 0.02 + Vec3::Y * (y + 1.5), n, len, facade);
+                    y += FLOOR;
+                }
             }
         } else {
             self.walls[colour].cuboid(base, size, 0.0);
@@ -793,6 +888,8 @@ fn spawn_city(
 
     // Street lights along the right-hand pavement, and along the expressway.
     let mut poles = MeshParts::default();
+    let mut bulbs = MeshParts::default();
+    let mut pools = MeshParts::default();
     for lane in &net.lanes {
         let (offset, every) = match (lane.kind, net.roads[lane.road].kind) {
             (LaneKind::Connector { .. }, _) => continue,
@@ -809,6 +906,10 @@ fn spawn_city(
             poles.prism(base, 0.09, 0.07, 6.0, 5);
             let arm = p.shifted(offset + 0.7);
             poles.cuboid(world(arm.x, arm.y, 5.9), Vec3::new(1.4, 0.15, 0.3), p.heading as f32 + FRAC_PI_2);
+            let head = p.shifted(offset + 1.2);
+            bulbs.cuboid(world(head.x, head.y, 5.82), Vec3::new(0.5, 0.08, 0.26), p.heading as f32 + FRAC_PI_2);
+            let lit = p.shifted(offset + 2.0);
+            pools.light_pool(world(lit.x, lit.y, WALK_Y + 0.02), 11.0);
             s += every;
         }
     }
@@ -816,6 +917,22 @@ fn spawn_city(
     for (parts, &(r, g, b)) in city.walls.into_iter().zip(&palette).chain(city.houses.into_iter().zip(&house_palette)) {
         let m = flat(&mut materials, Color::srgb(r, g, b));
         spawn_parts(&mut commands, &mut meshes, m, parts, true);
+    }
+    let [warm, cool] = city.lit;
+    let sodium = Color::srgb(1.0, 0.78, 0.48);
+    for (parts, material) in [
+        (warm, glow(&mut materials, Color::srgb(0.98, 0.78, 0.46))),
+        (cool, glow(&mut materials, Color::srgb(0.74, 0.84, 0.92))),
+        (bulbs, glow(&mut materials, Color::srgb(1.0, 0.90, 0.68))),
+        (pools, light_film(&mut materials, sodium.with_alpha(0.30))),
+    ] {
+        commands.spawn((
+            AfterDark,
+            Visibility::Hidden,
+            Mesh3d(meshes.add(parts.build())),
+            MeshMaterial3d(material),
+            bevy::light::NotShadowCaster,
+        ));
     }
     let glass = |materials: &mut Assets<StandardMaterial>, (r, g, b): (f32, f32, f32)| {
         materials.add(StandardMaterial {
@@ -867,6 +984,20 @@ mod tests {
             let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(parts.positions[tri[k] as usize]));
             assert!((b - a).cross(c - a).y > 0.0);
         }
+    }
+
+    #[test]
+    fn light_on_the_ground_faces_up_and_fades_out() {
+        let mut parts = MeshParts::default();
+        parts.light_pool(Vec3::ZERO, 5.0);
+        parts.headlight_beam(-2.0, 0.1);
+        for tri in parts.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(parts.positions[tri[k] as usize]));
+            assert!((b - a).cross(c - a).y > 0.0);
+        }
+        assert_eq!(parts.alphas.len(), parts.positions.len());
+        let rim = parts.positions.iter().zip(&parts.alphas).filter(|(p, _)| p[1] == 0.0 && p[0].hypot(p[2]) > 4.9);
+        assert!(rim.clone().count() > 0 && rim.clone().all(|(_, &alpha)| alpha == 0.0));
     }
 
     #[test]

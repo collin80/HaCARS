@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::input::EguiWantsInput;
 
-use crate::scene::{SKY_COLOR, heading_rotation, world};
+use crate::scene::{heading_rotation, world};
 use crate::sim::world::CarId;
 use crate::sync::{FrameSet, Latest, NetRes};
 
@@ -107,7 +107,7 @@ fn spawn_camera(mut commands: Commands) {
         MainCamera,
         Camera3d::default(),
         Transform::from_xyz(0.0, 6.0, 30.0).looking_at(Vec3::ZERO, Vec3::Y),
-        DistanceFog { color: SKY_COLOR, falloff: FogFalloff::Linear { start: 250.0, end: 900.0 }, ..default() },
+        DistanceFog { falloff: FogFalloff::Linear { start: 250.0, end: 900.0 }, ..default() },
     ));
 }
 

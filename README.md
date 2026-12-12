@@ -69,7 +69,7 @@ The **tap panel**'s tools unlock as you go:
 
 **Story** keeps what people have told you in the missions, in case you want to read it again. Near the end it also asks you something, and people remember the answer.
 
-**Settings** has the text size, graphics quality, colour-blind friendly colours, your free-play car, the city (after a restart), and a progress reset that keeps a backup. `--car` and `--city` override it for one session.
+**Settings** has the text size, graphics quality, colour-blind friendly colours, your free-play car and time of day, the city (after a restart), and a progress reset that keeps a backup. `--car` and `--city` override it for one session.
 
 Progress, your signals and the settings are saved in `~/.local/share/hacars/` (`$HACARS_DATA_DIR` overrides it). A save the game can't read is set aside there, never overwritten.
 With vcan0 up, `candump vcan0` shows exactly what the game shows, and `cansend vcan0 25F#0000090000000000` (sent repeatedly) makes the car indicate left.

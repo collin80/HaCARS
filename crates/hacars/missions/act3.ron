@@ -62,6 +62,7 @@ That's what a gateway is for. But there's one kind of message it lets through in
         (
             id: "a3-diagnostics",
             title: "Ask nicely",
+            time: Evening,
             car: Merlin,
             scenario: Parked,
             bus: Some(2),
@@ -116,6 +117,7 @@ Reading was free for all. Changing something isn't, as you're about to see. And 
         (
             id: "a3-security",
             title: "Shared secret",
+            time: Night,
             car: Merlin,
             scenario: Parked,
             bus: Some(2),

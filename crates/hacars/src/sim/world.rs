@@ -157,6 +157,9 @@ pub struct CarView {
     pub road_wheel_angle: f64,
     pub wheel_spin: f64,
     pub lamps: Lamps,
+    /// The lamps are what its body module does (or it's parked), not a guess from its driving.
+    /// (Only for drawing: it would tell which cars have a hidden tap.)
+    pub real_lamps: bool,
     pub look: CarLook,
     pub plate: String,
     pub tapped: bool,
@@ -1218,6 +1221,7 @@ impl World {
                     road_wheel_angle: wheel,
                     wheel_spin: car.wheel_spin,
                     lamps,
+                    real_lamps: car.full.is_some() || (car.curb > 0.0 && car.v == 0.0),
                     look: car.look.clone(),
                     plate: car.plate.clone(),
                     tapped: car.tapped() && !self.anonymous_taps,

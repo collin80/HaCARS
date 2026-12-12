@@ -77,6 +77,7 @@ Notice that the number is simply believed. The cluster adds up the speed it's to
         (
             id: "a4-getaway",
             title: "The getaway",
+            time: Evening,
             scenario: Driving,
             fleet: Some(Getaway),
             codex: [],

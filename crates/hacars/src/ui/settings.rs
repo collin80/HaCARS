@@ -5,6 +5,7 @@ use bevy_egui::egui::{self, DragValue, Grid, RichText};
 use super::UiState;
 use super::palette::{DIM, bad};
 use crate::game::{Game, Start};
+use crate::mission::data::TimeOfDay;
 use crate::settings::{Quality, Settings, TEXT_SCALES};
 use crate::sim::scenario::MissionCar;
 
@@ -77,6 +78,15 @@ pub(super) fn settings_window(
                         } else if game.next_car != game.car && ui.button("Restart free play in it").clicked() {
                             game.pending = Some(Start::FreePlay);
                         }
+                    });
+                    ui.end_row();
+
+                    ui.label("Free-play time");
+                    ui.horizontal(|ui| {
+                        for time in TimeOfDay::ALL {
+                            ui.selectable_value(&mut s.time, time, time.label());
+                        }
+                        ui.weak("missions have their own");
                     });
                     ui.end_row();
 

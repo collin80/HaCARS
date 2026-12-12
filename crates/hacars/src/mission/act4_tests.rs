@@ -7,10 +7,10 @@ use vehicle_sim::reference::kestrel_merlin;
 use vehicle_sim::{EcuKind, Semantic};
 
 use super::act3_tests::Play;
-use super::data::{Check, Goal};
+use super::data::{Campaign, Check, Goal, TimeOfDay};
 use super::grade::{Verdict, grade_signal};
 use super::progress::{KESTREL, PlayerSignal};
-use crate::sim::scenario::GETAWAY_SECS;
+use crate::sim::scenario::{GETAWAY_SECS, Scenario};
 use crate::sim::world::CarId;
 
 /// The speed on each tap agrees with the radar gun on the blue sedan's only.
@@ -164,4 +164,24 @@ fn mixed_fleet() {
         }
         assert!(held > 800, "makes {makes}: {} shows 200 km/h only {held} of 1000 times", layout.model);
     }
+}
+
+/// After dark the renderer lights every simple car's headlights. A tapped one
+/// that drove without would stand out, and point at the car to find.
+#[test]
+fn nobody_drives_unlit_in_the_dark() {
+    let campaign = Campaign::load().unwrap();
+    let dark = campaign.missions().filter(|(_, m)| m.time != TimeOfDay::Day && m.scenario == Scenario::Driving);
+    let mut seen = 0;
+    for (_, m) in dark {
+        for seed in 0..4 {
+            let mut p = Play::start(&m.id, seed);
+            p.run(1000);
+            for v in p.world.views().iter().filter(|v| v.real_lamps) {
+                assert!(v.lamps.head, "{}, seed {seed}: the {} has no lights on", m.id, v.look.describe());
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 0);
 }
