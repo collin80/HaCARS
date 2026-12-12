@@ -17,7 +17,7 @@ use super::tap::lerp;
 use super::{ATTACKER, BAD, DIM, GOOD, HOT, MINE, NORMAL, PlotRef, Tab, UiState, WARN};
 use crate::game::Game;
 use crate::mission::data::{Check, Tool};
-use crate::mission::progress::{PlayerSignal, Progress};
+use crate::mission::progress::{KESTREL, PlayerSignal, Progress};
 use crate::sim::traffic::{DiffHit, DiffPhase};
 use crate::sim::transmit::{AutoCounter, Transmitter, TxJob};
 use crate::sync::{Capture, Latest};
@@ -257,7 +257,8 @@ fn format_value(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 { format!("{v:.0}") } else { format!("{v:.3}") }
 }
 
-pub(super) fn signal_view(ui: &mut Ui, capture: &Capture, state: &mut UiState, game: &mut Game) {
+pub(super) fn signal_view(ui: &mut Ui, latest: &Latest, capture: &Capture, state: &mut UiState, game: &mut Game) {
+    let make = latest.car.make.as_str();
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.strong("Signal editor");
         let e = &mut state.editor;
@@ -330,8 +331,9 @@ pub(super) fn signal_view(ui: &mut Ui, capture: &Capture, state: &mut UiState, g
             {
                 game.check(i, &state.editor, |id| capture.ids.get(id).map(|s| s.last));
             }
-            if ui.button("Save to my signals").clicked() {
-                game.remember_signal(&state.editor);
+            let save = ui.add_enabled(!make.is_empty(), egui::Button::new("Save to my signals"));
+            if save.on_disabled_hover_text("Tap a car first").clicked() {
+                game.remember_signal(&state.editor, make);
             }
             if ui.button("New").on_hover_text("Start a fresh signal on the same ID").clicked() {
                 state.editor = PlayerSignal { id: state.editor.id.clone(), ..PlayerSignal::default() };
@@ -348,18 +350,24 @@ pub(super) fn signal_view(ui: &mut Ui, capture: &Capture, state: &mut UiState, g
 
         ui.separator();
         ui.horizontal(|ui| {
-            ui.strong("My signals");
-            if ui.button("Export DBC").on_hover_text("Write them as a DBC file for real tools").clicked() {
-                game.notice = Some(export_dbc(&game.progress));
+            ui.strong(if make.is_empty() { "My signals".into() } else { format!("My signals for {make} cars") });
+            let export = ui.add_enabled(!make.is_empty(), egui::Button::new("Export DBC"));
+            if export.on_hover_text("Write them as a DBC file for real tools").clicked() {
+                game.notice = Some(export_dbc(&game.progress, make));
             }
         });
-        if game.progress.signals.is_empty() {
+        let here = game.progress.signals.iter().filter(|s| s.make == make).count();
+        let elsewhere = game.progress.signals.len() - here;
+        if here == 0 {
             ui.weak("Signals you save (or get right) are kept here, with their live values.");
+        }
+        if elsewhere > 0 {
+            ui.weak(format!("{elsewhere} more for other makes. They show when you look at one of those cars."));
         }
         let mut load = None;
         let mut delete = None;
         egui::Grid::new("my-signals").striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
-            for (i, s) in game.progress.signals.iter().enumerate() {
+            for (i, s) in game.progress.signals.iter().enumerate().filter(|(_, s)| s.make == make) {
                 ui.label(&s.name);
                 ui.monospace(&s.id);
                 let value =
@@ -384,10 +392,18 @@ pub(super) fn signal_view(ui: &mut Ui, capture: &Capture, state: &mut UiState, g
     });
 }
 
-fn export_dbc(progress: &Progress) -> String {
+/// "my_signals.dbc" for Kestrels, "my_signals_tamarin_auto.dbc" for a Tamarin Auto.
+fn dbc_name(make: &str) -> String {
+    if make == KESTREL {
+        return "my_signals.dbc".into();
+    }
+    format!("my_signals_{}.dbc", make.to_lowercase().replace(' ', "_"))
+}
+
+fn export_dbc(progress: &Progress, make: &str) -> String {
     let Some(dir) = Progress::dir() else { return "No home directory to export to.".into() };
-    let path = dir.join("my_signals.dbc");
-    let text = can_core::dbc::to_dbc(&progress.signal_db());
+    let path = dir.join(dbc_name(make));
+    let text = can_core::dbc::to_dbc(&progress.signal_db(make));
     match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, text)) {
         Ok(()) => format!(
             "Exported to {}\nTry: candump vcan0 | python3 -m cantools decode {}",
@@ -758,8 +774,13 @@ pub(super) fn transmit_view(
         // --- Frame builder ---------------------------------------------------
         let id = parse_frame(&d.raw).ok().map(|f| f.id());
         egui::CollapsingHeader::new("Build it from a signal").default_open(false).show(ui, |ui| {
-            let matching: Vec<(usize, &PlayerSignal)> =
-                game.progress.signals.iter().enumerate().filter(|(_, s)| s.can_id() == id).collect();
+            let matching: Vec<(usize, &PlayerSignal)> = game
+                .progress
+                .signals
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.can_id() == id && s.make == latest.car.make)
+                .collect();
             if matching.is_empty() {
                 ui.weak("Save a signal for this ID in the Signals tab, then set its value here.");
                 return;
@@ -1025,6 +1046,13 @@ pub(super) fn solver_view(ui: &mut Ui, capture: &Capture, state: &mut UiState) {
                 }
             });
         }
+        let xor = |g: &&ChecksumGuess| g.spec.algorithm == can_core::ChecksumAlgorithm::Xor8;
+        if checksums.iter().filter(xor).count() > 1 {
+            ui.small(
+                "With XOR, every byte is the XOR of all the others, so they all fit. The real one is usually \
+                 the last byte or the first, and means nothing by itself.",
+            );
+        }
         ui.small("Several algorithms can fit a short sample. Send a frame and watch for rejections to confirm.");
     }
 }
@@ -1039,6 +1067,12 @@ mod tests {
         assert_eq!(big_endian_length_to(7, 8), Some(16));
         assert_eq!(big_endian_length_to(7, 0), Some(8));
         assert_eq!(big_endian_length_to(7, 7), Some(1));
+    }
+
+    #[test]
+    fn every_make_has_its_own_dbc() {
+        assert_eq!(dbc_name(KESTREL), "my_signals.dbc");
+        assert_eq!(dbc_name("Tamarin Auto"), "my_signals_tamarin_auto.dbc");
     }
 
     #[test]

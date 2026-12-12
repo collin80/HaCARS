@@ -11,6 +11,9 @@ use super::data::{Campaign, Tool};
 /// A signal as the player defines it in the signal editor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlayerSignal {
+    /// The make of car it's for. An ID means something else in another make's cars.
+    #[serde(default = "kestrel")]
+    pub make: String,
     /// The message ID as typed (hex).
     pub id: String,
     pub name: String,
@@ -24,9 +27,17 @@ pub struct PlayerSignal {
     pub unit: String,
 }
 
+/// Before there were other makes, every signal was for this one.
+pub const KESTREL: &str = "Kestrel Motors";
+
+fn kestrel() -> String {
+    KESTREL.into()
+}
+
 impl Default for PlayerSignal {
     fn default() -> Self {
         Self {
+            make: kestrel(),
             id: String::new(),
             name: "NewSignal".into(),
             start_bit: 0,
@@ -69,6 +80,10 @@ pub struct Progress {
     pub hints_used: BTreeMap<String, u32>,
     /// The player's own signal database.
     pub signals: Vec<PlayerSignal>,
+    /// Decides which makes drive around in this player's city. It never changes,
+    /// or the signals they've saved would stop being true. 0 means not chosen yet.
+    #[serde(default)]
+    pub makes_seed: u64,
     /// Has the welcome screen been seen?
     pub welcomed: bool,
 }
@@ -85,12 +100,25 @@ impl Progress {
         Some(base.join("hacars"))
     }
 
-    /// Loads saved progress. Missing or unreadable files start fresh.
+    /// Loads saved progress, or starts fresh. Chooses the player's makes the
+    /// first time, and saves that choice.
     pub fn load() -> Self {
-        Self::dir()
-            .and_then(|d| std::fs::read_to_string(d.join("progress.ron")).ok())
-            .and_then(|text| ron::from_str(&text).ok())
-            .unwrap_or_default()
+        let text = Self::dir().and_then(|d| std::fs::read_to_string(d.join("progress.ron")).ok());
+        let saved = text.as_deref().map(ron::from_str::<Self>);
+        let readable = !matches!(saved, Some(Err(_)));
+        if let Some(Err(e)) = &saved {
+            eprintln!("can't read saved progress, starting fresh: {e}");
+        }
+        let mut progress = saved.and_then(Result::ok).unwrap_or_default();
+        if progress.makes_seed == 0 {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            progress.makes_seed = now.map_or(1, |t| t.as_nanos() as u64).max(1);
+            // An unreadable file may still be worth something to its owner: don't replace it just yet.
+            if readable && let Err(e) = progress.save() {
+                eprintln!("can't save progress: {e}");
+            }
+        }
+        progress
     }
 
     pub fn save(&self) -> Result<PathBuf, String> {
@@ -130,10 +158,18 @@ impl Progress {
             .collect()
     }
 
-    /// The player's signals as a database, one message per ID, for DBC export.
-    pub fn signal_db(&self) -> SignalDb {
+    /// Adds a signal, replacing one with the same name for the same make.
+    pub fn remember_signal(&mut self, signal: PlayerSignal) {
+        match self.signals.iter_mut().find(|s| s.name == signal.name && s.make == signal.make) {
+            Some(existing) => *existing = signal,
+            None => self.signals.push(signal),
+        }
+    }
+
+    /// The player's signals for one make as a database, one message per ID, for DBC export.
+    pub fn signal_db(&self, make: &str) -> SignalDb {
         let mut messages: Vec<MessageDef> = Vec::new();
-        for s in &self.signals {
+        for s in self.signals.iter().filter(|s| s.make == make) {
             let (Some(id), Some(def)) = (s.can_id(), s.to_def()) else { continue };
             match messages.iter_mut().find(|m| m.id == id) {
                 Some(m) => m.signals.push(def),
@@ -178,14 +214,28 @@ mod tests {
     }
 
     #[test]
+    fn saves_from_before_there_were_makes_still_load() {
+        let old = r#"(completed: ["a1-first-tap"], hints_used: {}, welcomed: true, signals: [(id: "1A4", name: "Speed",
+            start_bit: 7, length: 16, big_endian: true, signed: false, scale: 0.01, offset: 0.0, unit: "km/h")])"#;
+        let p: Progress = ron::from_str(old).unwrap();
+        assert_eq!((p.makes_seed, p.signals[0].make.as_str()), (0, KESTREL));
+        assert_eq!(vehicle_sim::reference::kestrel_sparrow().make, KESTREL);
+    }
+
+    #[test]
     fn round_trips_through_ron() {
         let mut p = Progress::default();
         p.completed.insert("a1-first-tap".into());
         p.signals.push(PlayerSignal { id: "1A4".into(), name: "Speed".into(), ..Default::default() });
         let text = ron::ser::to_string_pretty(&p, ron::ser::PrettyConfig::default()).unwrap();
         assert_eq!(ron::from_str::<Progress>(&text).unwrap(), p);
-        let db = p.signal_db();
-        assert_eq!(db.messages.len(), 1);
+        // The same ID and name for another make is another signal.
+        let other = PlayerSignal { make: "Corvane".into(), length: 12, ..p.signals[0].clone() };
+        p.remember_signal(other.clone());
+        p.remember_signal(other);
+        assert_eq!(p.signals.len(), 2);
+        let db = p.signal_db(KESTREL);
+        assert_eq!((db.messages.len(), db.messages[0].signals.len()), (1, 1));
         assert!(can_core::dbc::to_dbc(&db).contains("SG_ Speed"));
     }
 }

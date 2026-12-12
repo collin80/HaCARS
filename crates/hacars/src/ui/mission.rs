@@ -34,7 +34,7 @@ pub(super) fn mission_card(
             }
         });
         ui.label(
-            "Every tool is unlocked and the city is yours. Click any car to select it, then tap its bus (up to six at once) and switch between taps above the tools. Open Missions to learn step by step.",
+            "Every tool is unlocked and the city is yours. Click any car to select it, then tap its bus (up to six at once) and switch between taps above the tools. Not every car is a Kestrel: each make has its own messages, and which makes you meet is different for every player. Open Missions to learn step by step.",
         );
         return;
     };

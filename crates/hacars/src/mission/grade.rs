@@ -208,6 +208,7 @@ mod tests {
 
     fn sig(id: u32, start: u16, len: u8, big: bool, signed: bool, scale: f64, offset: f64) -> PlayerSignal {
         PlayerSignal {
+            make: "Kestrel Motors".into(),
             id: format!("{id:X}"),
             name: "Mine".into(),
             start_bit: start,

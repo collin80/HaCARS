@@ -273,7 +273,15 @@ hacars/
   - Mission files can now choose the car, limit the tap to one bus (also for real tools on the bridge), connect the workshop, and demand quiet. New checks: a set of IDs, text, the car's VIN. The UDS tab has an XOR calculator.
   - The workshop has to sit on the radio's bus: the gateway passes a request only to the bus of the ECU it's for, so from anywhere else the player would hear seeds but no keys.
   - Headless tests play all four missions the way their hints say, and check that flooding fails the last one.
-  - Next: Act 4 (fleet missions) and procedurally generated makes.
+- **2026-12-11: M5: procedural makes** (`vehicle_sim::procgen`).
+  - A make is generated from a seed: IDs, signal positions, byte order, scales, periods, checksums, distractors, gateway routes, bus count, diagnostics and keys. ECUs act on what a signal *means*, so every make drives alike.
+  - Each has a small car (one bus) and a large one (two or three buses, some with intrusion detection) that speak the same language.
+  - Tests take generated makes for a drive, crack every checksum and counter with the player's own solver, out-pace the stalk, and read the VIN from every bus.
+  - In the city, 40 % of the traffic is Kestrel and the rest is split over three generated makes. The seed is chosen once per player and saved. Mission cars are always Kestrels. Saved signals and DBC exports are per make.
+  - Fixed in the Crack tab: an XOR checksum fits at every byte, and on a moving car the right one could fall off the end of the list. The usual places (last byte, then first) now come first, with an explanation.
+  - Checked live on vcan with `cangen` and the kernel's ISO-TP tools: a generated two-bus car answers with its VIN on both buses and blinks when its stalk message is flooded, and Act 3's one-bus tap holds for real tools too.
+  - Not varied yet: 29-bit IDs, CAN FD, signals split over messages, counters that don't step by one.
+  - Next: Act 4 (fleet missions).
 
 ## 7. Risks & Mitigations
 

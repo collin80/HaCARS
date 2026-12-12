@@ -7,16 +7,16 @@
 //! The messages are hand-designed for the first missions. It covers the encodings
 //! Act 1 teaches (big and little endian, scale/offset, signed values,
 //! unaligned bitfields, slow counters), plus counters and checksums for Act 2,
-//! and a few distractor messages. Later makes will be generated procedurally.
+//! and a few distractor messages. Other makes are generated, see [`crate::procgen`].
 
 use std::time::Duration;
 
-use can_core::uds::{FUNCTIONAL_ID, REQUEST_BASE, RESPONSE_BASE, did};
+use can_core::uds::{REQUEST_BASE, RESPONSE_BASE, did};
 use can_core::{BusId, CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
 
 use crate::diag::{DiagSpec, DidSource, KeyAlgorithm, Setting};
 use crate::ids::IdsSpec;
-use crate::layout::{BusSpec, EcuKind, MessageSpec, Route, Semantic, SignalRole, VehicleLayout};
+use crate::layout::{BusSpec, EcuKind, MessageSpec, Route, Semantic, SignalRole, VehicleLayout, open_to_diagnostics};
 
 fn id(raw: u16) -> CanId {
     CanId::standard(raw).expect("valid standard ID")
@@ -82,34 +82,15 @@ pub fn kestrel_merlin() -> VehicleLayout {
     layout
 }
 
-/// Adds routes so every ECU can be diagnosed from any bus. Convenient for the
-/// workshop, and a way past the gateway for everyone else.
-fn open_to_diagnostics(layout: &mut VehicleLayout) {
-    let buses: Vec<BusId> = (0..layout.buses.len() as u8).map(BusId).collect();
-    for &from in &buses {
-        for &to in buses.iter().filter(|&&to| to != from) {
-            layout.routes.push(Route { id: id(FUNCTIONAL_ID), from, to });
-            for d in &layout.diag {
-                if layout.bus_of(d.ecu) == Some(to) {
-                    layout.routes.push(Route { id: d.request, from, to });
-                }
-                if layout.bus_of(d.ecu) == Some(from) {
-                    layout.routes.push(Route { id: d.response, from, to });
-                }
-            }
-        }
-    }
-}
-
 /// Four ECUs answer diagnostics. The maker's own data starts at 0100.
 fn kestrel_diag() -> Vec<DiagSpec> {
     use DidSource::{Live, Text, Vin};
     let live = |semantic, bytes, scale, offset| Live { semantic, bytes, scale, offset };
-    let spec = |n: u16, ecu, part, software, own: &[(u16, DidSource)], rotate, xor| DiagSpec {
+    let spec = |n: u16, ecu, part: &str, software: &str, own: &[(u16, DidSource)], rotate, xor| DiagSpec {
         ecu,
         request: id(REQUEST_BASE + n),
         response: id(RESPONSE_BASE + n),
-        dids: [&[(did::PART_NUMBER, Text(part)), (did::SOFTWARE_VERSION, Text(software))], own].concat(),
+        dids: [&[(did::PART_NUMBER, Text(part.into())), (did::SOFTWARE_VERSION, Text(software.into()))], own].concat(),
         key: KeyAlgorithm { rotate, xor },
     };
     vec![

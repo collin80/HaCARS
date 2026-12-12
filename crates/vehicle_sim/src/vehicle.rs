@@ -134,7 +134,7 @@ impl Vehicle {
             rx,
             diag: layout.diag.iter().map(DiagServer::new).collect(),
             ids: layout.ids.map(Ids::new),
-            vin: make_vin(&layout.model, config.seed),
+            vin: make_vin(&layout.make, &layout.model, config.seed),
             rng,
             diag_rng: SimRng::new(config.seed ^ 0xD1A6),
             now: config.start,
@@ -359,13 +359,22 @@ impl Vehicle {
     }
 }
 
-/// A made-up VIN: 17 characters without I, O or Q. No real maker's starts with 0KM.
-fn make_vin(model: &str, seed: u64) -> String {
+/// A made-up VIN: 17 characters without I, O or Q. No real maker's starts with 0.
+fn make_vin(make: &str, model: &str, seed: u64) -> String {
     const LETTERS: &[u8] = b"ABCDEFGHJKLMNPRSTUVWXYZ0123456789";
     let mut rng = SimRng::new(seed ^ 0x0056_494E);
-    let code: String = model.chars().take(2).map(|c| c.to_ascii_uppercase()).collect();
+    let two = |chars: &mut dyn Iterator<Item = char>| -> String {
+        chars.take(2).map(|c| c.to_ascii_uppercase()).map(|c| if "IOQ".contains(c) { 'X' } else { c }).collect()
+    };
+    // "Kestrel Motors" is KM, "Corvane" is CR.
+    let rest = make.chars().skip(1).filter(|c| c.is_alphabetic() && !"aeiou".contains(*c));
+    let maker = match make.split_once(' ') {
+        Some((a, b)) => two(&mut a.chars().take(1).chain(b.chars().take(1))),
+        None => two(&mut make.chars().take(1).chain(rest)),
+    };
+    let code = two(&mut model.chars());
     let middle: String = (0..4).map(|_| LETTERS[rng.below(LETTERS.len() as u64) as usize] as char).collect();
-    format!("0KM{code}{middle}TH{:06}", rng.below(1_000_000))
+    format!("0{maker}{code}{middle}TH{:06}", rng.below(1_000_000))
 }
 
 /// Fills a frame for `spec`: values first, then counter and constants, and

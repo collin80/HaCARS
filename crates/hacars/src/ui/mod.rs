@@ -374,7 +374,7 @@ fn tap_panel(
         Tab::Log => tap::log_view(ui, capture, state),
         Tab::Diff => tools::diff_view(ui, capture, state, &tools),
         Tab::Bits => tools::bit_view(ui, latest.car.now, capture, state),
-        Tab::Signals => tools::signal_view(ui, capture, state, game),
+        Tab::Signals => tools::signal_view(ui, latest, capture, state, game),
         Tab::Plot => tools::plot_view(ui, latest, capture, state),
         Tab::Tx => tools::transmit_view(ui, latest, capture, state, game, tx_commands),
         Tab::Solve => tools::solver_view(ui, capture, state),

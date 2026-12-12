@@ -9,6 +9,7 @@
 //! hacars-cli --export-dbc car.dbc # the ground-truth DBC
 //! hacars-cli --vcan vcan0         # bridge: candump/cansend/SavvyCAN on vcan0
 //! hacars-cli --car merlin         # three buses behind a gateway
+//! hacars-cli --car gen:7          # a car of a generated make
 //! ```
 
 mod watch;
@@ -23,6 +24,7 @@ use can_bridge::SocketCanBridge;
 use can_core::dbc::to_dbc;
 use can_core::log::{format_candump_line, format_log_line};
 use can_core::{BusId, CanFrame, CanId, NodeId, SignalDb};
+use vehicle_sim::procgen::Make;
 use vehicle_sim::reference::{kestrel_merlin, kestrel_sparrow};
 use vehicle_sim::{DemoDriver, DriverInput, EcuKind, Vehicle, VehicleConfig, VehicleLayout};
 
@@ -45,6 +47,10 @@ OPTIONS:
         --car <CAR>          sparrow  everything on one bus (default)
                              merlin   powertrain, body and infotainment buses,
                                       joined by a gateway
+                             gen:N         a small car of the make generated from
+                                           seed N, everything on one bus
+                             gen:N:large   its large one: two or three buses
+                                           and a gateway
     -i, --iface <NAMES>      Interface names to print, one per bus, comma-separated
                              (default vcan0,vcan1,..., or the --vcan names)
     -s, --seed <N>           Random seed for timing jitter (default 1)
@@ -86,6 +92,11 @@ enum Driver {
 enum Car {
     Sparrow,
     Merlin,
+    /// From a generated make.
+    Generated {
+        seed: u64,
+        large: bool,
+    },
 }
 
 impl Car {
@@ -93,6 +104,22 @@ impl Car {
         match self {
             Self::Sparrow => kestrel_sparrow(),
             Self::Merlin => kestrel_merlin(),
+            Self::Generated { seed, large } => {
+                let make = Make::generate(seed);
+                if large { make.large } else { make.small }
+            }
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "sparrow" => Some(Self::Sparrow),
+            "merlin" => Some(Self::Merlin),
+            _ => {
+                let seed = text.strip_prefix("gen:")?;
+                let (seed, large) = seed.strip_suffix(":large").map_or((seed, false), |s| (s, true));
+                Some(Self::Generated { seed: seed.parse().ok()?, large })
+            }
         }
     }
 }
@@ -162,11 +189,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
             }
             "-i" | "--iface" => ifaces = Some(name_list(&arg, &value(&arg)?)?),
             "--car" => {
-                opts.car = match value(&arg)?.as_str() {
-                    "sparrow" => Car::Sparrow,
-                    "merlin" => Car::Merlin,
-                    other => return Err(format!("unknown car {other:?} (sparrow or merlin)")),
-                }
+                let v = value(&arg)?;
+                opts.car = Car::parse(&v)
+                    .ok_or_else(|| format!("unknown car {v:?} (sparrow, merlin, gen:N or gen:N:large)"))?;
             }
             "-s" | "--seed" => {
                 let v = value(&arg)?;
@@ -281,7 +306,9 @@ fn run(opts: &Options) -> Result<(), Box<dyn Error>> {
         // The column module's bus is where a stalk frame does something.
         let stalk = vehicle.layout().bus_of(EcuKind::SteeringColumn).and_then(|b| opts.vcan.get(b.index()));
         writeln!(err, "Try: candump -ta {}", opts.vcan.join(" "))?;
-        if let Some(iface) = stalk {
+        if let Car::Generated { .. } = opts.car {
+            writeln!(err, "Finding the right frames is up to you. --export-dbc has the answers.")?;
+        } else if let Some(iface) = stalk {
             writeln!(err, "     cansend {iface} 25F#0000010000000000")?;
         }
     }
@@ -427,6 +454,11 @@ mod tests {
         assert!(parse(&["--vcan", "vcan0,vcan1"]).is_err(), "a Sparrow has one bus");
         assert!(parse(&["--car", "merlin", "--vcan", "vcan0,"]).is_err());
         assert!(parse(&["--car", "zebra"]).is_err());
+        assert!(parse(&["--car", "gen:x"]).is_err());
+        let o = parse(&["--car", "gen:7"]).unwrap().unwrap();
+        assert_eq!(o.car, Car::Generated { seed: 7, large: false });
+        let o = parse(&["--car", "gen:7:large"]).unwrap().unwrap();
+        assert!(o.car.layout().buses.len() > 1);
     }
 
     #[test]

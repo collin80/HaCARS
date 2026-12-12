@@ -95,6 +95,8 @@ fn main() -> AppExit {
     let net = Arc::new(RoadNetwork::city(args.city));
     let mut world = Scenario::Driving.build(&net, args.seed, None, args.traffic);
     world.unlock_all();
+    let progress = mission::progress::Progress::load();
+    world.use_makes(progress.makes_seed);
     let sim = SimHandle::spawn(world, args.vcan);
 
     App::new()
@@ -114,7 +116,7 @@ fn main() -> AppExit {
             controls::ControlsPlugin,
             ui::UiPlugin,
             devtools::DevToolsPlugin,
-            game::GamePlugin { seed: args.seed, traffic: args.traffic },
+            game::GamePlugin { seed: args.seed, traffic: args.traffic, progress },
         ))
         .run()
 }

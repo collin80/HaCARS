@@ -39,10 +39,10 @@ impl Setting {
 }
 
 /// Where the value behind a data identifier comes from.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum DidSource {
     Vin,
-    Text(&'static str),
+    Text(String),
     /// A live reading, as `bytes` big-endian bytes of `(value - offset) / scale`.
     Live {
         semantic: Semantic,
@@ -259,8 +259,8 @@ impl DiagServer {
             return Err(Nrc::IncorrectLength);
         }
         let number = u16::from_be_bytes([hi, lo]);
-        let source = ctx.spec.dids.iter().find(|(d, _)| *d == number).map(|(_, s)| *s);
-        let Some(DidSource::Setting(setting)) = source else { return Err(Nrc::RequestOutOfRange) };
+        let source = ctx.spec.dids.iter().find(|(d, _)| *d == number).map(|(_, s)| s);
+        let Some(&DidSource::Setting(setting)) = source else { return Err(Nrc::RequestOutOfRange) };
         if !self.unlocked {
             return Err(Nrc::SecurityAccessDenied);
         }
@@ -274,14 +274,14 @@ impl DiagServer {
 }
 
 fn value_of(source: &DidSource, ctx: &Context) -> Vec<u8> {
-    match *source {
+    match source {
         DidSource::Vin => ctx.vin.as_bytes().to_vec(),
         DidSource::Text(text) => text.as_bytes().to_vec(),
-        DidSource::Live { semantic, bytes, scale, offset } => {
+        &DidSource::Live { semantic, bytes, scale, offset } => {
             let max = ((1u64 << (8 * bytes)) - 1) as f64;
             let raw = ((ctx.ecu.signal_value(semantic, ctx.state) - offset) / scale).round().clamp(0.0, max);
             (raw as u64).to_be_bytes()[8 - bytes..].to_vec()
         }
-        DidSource::Setting(s) => vec![ctx.ecu.setting(s).unwrap_or(0)],
+        DidSource::Setting(s) => vec![ctx.ecu.setting(*s).unwrap_or(0)],
     }
 }

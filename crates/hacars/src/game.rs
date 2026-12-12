@@ -24,12 +24,13 @@ pub struct GamePlugin {
     pub seed: u64,
     /// Cars in the world besides the player's.
     pub traffic: usize,
+    pub progress: Progress,
 }
 
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         let campaign = Campaign::load().unwrap_or_else(|e| panic!("built-in missions are broken: {e}"));
-        let progress = Progress::load();
+        let progress = self.progress.clone();
         let start = match std::env::var("HACARS_MISSION") {
             Ok(id) if campaign.mission(&id).is_some() => Some(Start::Mission(id)),
             _ => None,
@@ -176,7 +177,7 @@ impl Game {
         };
         let correct = verdict == Verdict::Correct;
         if correct && matches!(mission.objectives[i].check, Check::FindSignal(_)) {
-            self.remember_signal(signal);
+            self.remember_signal(signal, &self.layout.make.clone());
         }
         self.record(i, verdict);
     }
@@ -242,13 +243,9 @@ impl Game {
         }
     }
 
-    /// Adds a signal to the player's database, replacing one with the same name.
-    pub fn remember_signal(&mut self, signal: &PlayerSignal) {
-        let signals = &mut self.progress.signals;
-        match signals.iter_mut().find(|s| s.name == signal.name) {
-            Some(existing) => *existing = signal.clone(),
-            None => signals.push(signal.clone()),
-        }
+    /// Adds a signal to the player's database for cars of `make`.
+    pub fn remember_signal(&mut self, signal: &PlayerSignal, make: &str) {
+        self.progress.remember_signal(PlayerSignal { make: make.into(), ..signal.clone() });
         self.save();
     }
 
@@ -382,6 +379,7 @@ fn start_pending(
     };
     game.seed = game.seed.wrapping_add(1);
     let mut world = setup.build(&net.0, game.seed);
+    world.use_makes(game.progress.makes_seed);
     if active.is_none() {
         world.unlock_all(); // free play: the red hatchback is just a car
     }

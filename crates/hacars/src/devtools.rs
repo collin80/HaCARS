@@ -211,7 +211,7 @@ fn parse_draft(spec: &str) -> Option<PlayerSignal> {
         signed: sign == "s",
         scale: scale.parse().ok()?,
         offset: offset.parse().ok()?,
-        unit: String::new(),
+        ..PlayerSignal::default()
     })
 }
 

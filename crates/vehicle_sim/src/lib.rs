@@ -18,6 +18,7 @@
 //! - [`vehicle`]: ties it together on its [`can_core::Bus`]es, gateway included
 //! - [`driver`]: a scripted demo driver
 //! - [`reference`](mod@reference): the hand-made reference cars used for early missions
+//! - [`procgen`]: every other make, generated from a seed
 
 pub mod diag;
 pub mod driver;
@@ -25,6 +26,7 @@ pub mod dynamics;
 pub mod ecu;
 pub mod ids;
 pub mod layout;
+pub mod procgen;
 pub mod reference;
 pub mod rng;
 pub mod state;
@@ -35,5 +37,6 @@ pub use ecu::{Ecu, VehicleOutputs};
 pub use layout::{
     BusSpec, EcuKind, GATEWAY_NODE, LayoutError, MessageSpec, Route, Semantic, SignalRole, VehicleLayout,
 };
+pub use procgen::Make;
 pub use state::{DriverInput, Gear, GearSelector, TurnStalk, VehicleState};
 pub use vehicle::{RejectReason, Rejection, Vehicle, VehicleConfig, VehicleStats};

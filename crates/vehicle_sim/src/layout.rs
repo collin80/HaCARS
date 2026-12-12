@@ -394,3 +394,22 @@ impl VehicleLayout {
         Ok(())
     }
 }
+
+/// Adds routes so every ECU can be diagnosed from any bus. Convenient for the
+/// workshop, and a way past the gateway for everyone else.
+pub(crate) fn open_to_diagnostics(layout: &mut VehicleLayout) {
+    let buses: Vec<BusId> = (0..layout.buses.len() as u8).map(BusId).collect();
+    for &from in &buses {
+        for &to in buses.iter().filter(|&&to| to != from) {
+            layout.routes.push(Route { id: CanId::Standard(FUNCTIONAL_ID), from, to });
+            for d in &layout.diag {
+                if layout.bus_of(d.ecu) == Some(to) {
+                    layout.routes.push(Route { id: d.request, from, to });
+                }
+                if layout.bus_of(d.ecu) == Some(from) {
+                    layout.routes.push(Route { id: d.response, from, to });
+                }
+            }
+        }
+    }
+}

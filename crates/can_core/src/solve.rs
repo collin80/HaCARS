@@ -40,7 +40,7 @@ pub struct ChecksumGuess {
 }
 
 /// Catalogue of non-reflected CRC-8 variants the solver tries: `(name, poly, init, xor_out)`.
-const CRC8_VARIANTS: &[(&str, u8, u8, u8)] = &[
+pub const CRC8_VARIANTS: &[(&str, u8, u8, u8)] = &[
     ("CRC-8/SAE-J1850", 0x1D, 0xFF, 0xFF),
     ("CRC-8/SAE-J1850-ZERO", 0x1D, 0x00, 0x00),
     ("CRC-8/SMBUS", 0x07, 0x00, 0x00),
@@ -147,6 +147,10 @@ fn algorithms() -> Vec<(&'static str, ChecksumAlgorithm)> {
 /// CRC candidates are also tried with every possible implicit data ID (a byte
 /// fed into the CRC but never sent), which is how the solver recovers a hidden
 /// per-message constant.
+///
+/// XOR can't tell its checksum from its data: if one byte is the XOR of all the
+/// others, every byte is. So the usual places come first: the last byte, then
+/// the first, then the rest.
 pub fn find_checksums(frames: &[&[u8]]) -> Vec<ChecksumGuess> {
     let Some(len) = frames.iter().map(|f| f.len()).min() else { return Vec::new() };
     // Too few or too similar, and almost anything "verifies".
@@ -178,6 +182,11 @@ pub fn find_checksums(frames: &[&[u8]]) -> Vec<ChecksumGuess> {
             }
         }
     }
+    out.sort_by_key(|g| match g.spec.byte_index {
+        i if i == len - 1 => 0,
+        0 => 1,
+        _ => 2,
+    });
     out
 }
 
@@ -222,6 +231,21 @@ mod tests {
         let best = counters.first().expect("a counter");
         assert_eq!((best.start_bit, best.length, best.step), (48, 4, 1));
         assert!(best.confidence > 0.9);
+    }
+
+    /// On a driving car most bytes change, and with XOR they all fit.
+    #[test]
+    fn xor_candidates_start_with_the_usual_places() {
+        let spec = ChecksumSpec { algorithm: ChecksumAlgorithm::Xor8, byte_index: 7, data_id: None };
+        let frames: Vec<[u8; 8]> = (0..40u8)
+            .map(|i| {
+                let mut f = [i, i.wrapping_mul(3), i / 2, i ^ 0x55, i / 5, i.wrapping_mul(7), i % 16, 0];
+                spec.apply(&mut f);
+                f
+            })
+            .collect();
+        let bytes: Vec<usize> = find_checksums(&refs(&frames)).iter().map(|g| g.spec.byte_index).collect();
+        assert_eq!(bytes, [7, 0, 1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

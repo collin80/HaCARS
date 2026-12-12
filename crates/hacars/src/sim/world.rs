@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use can_core::{BusEvent, BusId, CanFrame, NodeId, SimTime};
 use vehicle_sim::ids::Alert;
-use vehicle_sim::reference::{kestrel_merlin, kestrel_sparrow};
+use vehicle_sim::procgen::Make;
 use vehicle_sim::rng::SimRng;
 use vehicle_sim::{
     DriverInput, TurnStalk, Vehicle, VehicleConfig, VehicleLayout, VehicleOutputs, VehicleState, VehicleStats,
@@ -87,12 +87,12 @@ impl CarLook {
         format!("{} {}", self.color_name, self.body.label())
     }
 
-    /// Which car this is under the paint. Hatchbacks and wagons are Sparrows,
-    /// with one bus; sedans and vans are Merlins, with three behind a gateway.
-    fn layout(&self) -> VehicleLayout {
+    /// Which of its make's cars this is. Hatchbacks and wagons are small, with
+    /// one bus; sedans and vans are large, with several behind a gateway.
+    fn layout<'a>(&self, make: &'a Make) -> &'a VehicleLayout {
         match self.body {
-            Body::Hatchback | Body::Wagon => kestrel_sparrow(),
-            Body::Sedan | Body::Van => kestrel_merlin(),
+            Body::Hatchback | Body::Wagon => &make.small,
+            Body::Sedan | Body::Van => &make.large,
         }
     }
 
@@ -105,6 +105,15 @@ impl CarLook {
     pub fn blue_sedan() -> Self {
         Self { body: Body::Sedan, color: [0.16, 0.30, 0.68], color_name: "blue" }
     }
+}
+
+/// Makes on the road besides Kestrel.
+pub const OTHER_MAKES: usize = 3;
+/// How much of the traffic is a Kestrel, which the player knows from the missions.
+const KESTRELS: f64 = 0.4;
+
+fn all_makes(seed: u64) -> Vec<Make> {
+    std::iter::once(Make::kestrel()).chain(Make::several(seed, OTHER_MAKES)).collect()
 }
 
 const PAINTS: [(&str, [f32; 3]); 11] = [
@@ -176,6 +185,8 @@ pub struct CarSnapshot {
     pub place: String,
     /// "Kestrel Motors Merlin".
     pub model: String,
+    /// "Kestrel Motors".
+    pub make: String,
     /// The car's buses, and the one being viewed.
     pub buses: Vec<BusInfo>,
     pub bus: BusId,
@@ -264,6 +275,8 @@ impl FullCar {
 pub struct Car {
     pub id: CarId,
     pub look: CarLook,
+    /// Index into the world's makes.
+    make: usize,
     pub plate: String,
     pub personality: Personality,
     seed: u64,
@@ -401,6 +414,8 @@ pub struct World {
     next_id: CarId,
     /// The tapped car the console shows and the bridge carries.
     active: Option<CarId>,
+    /// Kestrel first, then [`OTHER_MAKES`] generated ones.
+    makes: Vec<Make>,
     rng: SimRng,
     seed: u64,
     /// Cars per lane, sorted by distance along it: (s, index into `cars`).
@@ -422,6 +437,7 @@ impl World {
             cars: Vec::new(),
             next_id: 1,
             active: None,
+            makes: all_makes(0),
             rng: SimRng::new(seed ^ 0x007A_4F1C),
             seed,
             occupancy: vec![Vec::new(); lanes],
@@ -493,9 +509,17 @@ impl World {
             (b'A' + rng.below(26) as u8) as char,
             rng.below(1000)
         );
+        // Cars tapped from the start belong to missions, which are about Kestrels.
+        // Its own dice, so the traffic drives the same whatever the makes.
+        let mut dice = SimRng::new(seed ^ 0x4D41_4B45);
+        let make = match new.tapped {
+            None if dice.next_f64() >= KESTRELS => 1 + dice.below(OTHER_MAKES as u64) as usize,
+            _ => 0,
+        };
         let mut car = Car {
             id,
             look: new.look,
+            make,
             plate,
             personality: new.personality,
             seed,
@@ -534,7 +558,13 @@ impl World {
     fn vehicle_for(&self, car: &Car) -> Vehicle {
         let config =
             VehicleConfig { seed: car.seed, odometer_km: car.odometer_km, start: self.now, ..Default::default() };
-        Vehicle::new(car.look.layout(), config).expect("reference layouts are valid")
+        let layout = car.look.layout(&self.makes[car.make]).clone();
+        Vehicle::new(layout, config).expect("every make's layouts are valid")
+    }
+
+    /// Chooses the makes on the road besides Kestrel. Cars already tapped keep what they are.
+    pub fn use_makes(&mut self, seed: u64) {
+        self.makes = all_makes(seed);
     }
 
     pub fn now(&self) -> SimTime {
@@ -1034,6 +1064,7 @@ impl World {
             snap.outputs = full.vehicle.outputs().clone();
             let layout = full.vehicle.layout();
             snap.model = format!("{} {}", layout.make, layout.model);
+            snap.make = layout.make.clone();
             snap.buses = layout
                 .buses
                 .iter()
@@ -1208,11 +1239,12 @@ mod tests {
         assert!(world.car(id).unwrap().odometer_km() >= odo);
     }
 
-    /// A sedan has three buses. Each has its own transmitter, and the view
+    /// A Kestrel sedan has three buses. Each has its own transmitter, and the view
     /// stays on the bus last picked for that car.
     #[test]
     fn tapping_a_gatewayed_car_gives_three_buses() {
         let mut world = World::new(city(), 2, 20);
+        world.cars.iter_mut().for_each(|c| c.make = 0);
         let by_body = |w: &World, body| w.cars().iter().find(|c| c.look.body == body).unwrap().id;
         let (sedan, hatch) = (by_body(&world, Body::Sedan), by_body(&world, Body::Hatchback));
         world.tap(sedan).unwrap();
@@ -1236,6 +1268,36 @@ mod tests {
         assert!(!world.view_bus(BusId(1)), "a hatchback has one bus");
         world.set_active(sedan);
         assert_eq!(world.viewed(), Some((sedan, BusId(1))));
+    }
+
+    #[test]
+    fn traffic_mixes_makes_without_changing_how_it_drives() {
+        let drive = |makes: u64| {
+            let mut world = World::new(city(), 2, 30);
+            world.use_makes(makes);
+            for _ in 0..500 {
+                world.step(Duration::from_millis(10), &mut Vec::new());
+            }
+            world
+        };
+        let mut world = drive(1);
+        let places = |w: &World| w.cars().iter().map(|c| (c.lane, c.s)).collect::<Vec<_>>();
+        assert_eq!(places(&world), places(&drive(2)));
+
+        let mut seen = std::collections::BTreeMap::<String, VehicleLayout>::new();
+        let ids: Vec<CarId> = world.cars().iter().map(|c| c.id).collect();
+        for id in ids {
+            world.tap(id).unwrap();
+            let (look, snap) = (world.car(id).unwrap().look.clone(), world.active_snapshot());
+            let layout = world.active_full().unwrap().vehicle.layout().clone();
+            assert_eq!(snap.make, layout.make);
+            assert_eq!(layout.buses.len() > 1, matches!(look.body, Body::Sedan | Body::Van));
+            // Every car of a model speaks the same language.
+            assert_eq!(*seen.entry(snap.model).or_insert_with(|| layout.clone()), layout);
+            world.untap(id).unwrap();
+        }
+        let makes: std::collections::HashSet<&str> = seen.values().map(|l| l.make.as_str()).collect();
+        assert!(makes.len() == 1 + OTHER_MAKES && makes.contains("Kestrel Motors"), "{makes:?}");
     }
 
     #[test]
