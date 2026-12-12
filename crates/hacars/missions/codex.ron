@@ -166,4 +166,16 @@
         body: "Some gateways watch for trouble. CAN traffic is very regular, so the simplest detector just counts: if a message that normally comes 50 times a second suddenly comes 250 times, someone is adding frames. It also notices IDs that don't belong on a bus. What it doesn't do is read the frames. One well-made frame that does its job at once, or a diagnostic request at an ordinary pace, looks like any other day.",
         real_world: Some("cansniffer vcan0      # you can spot a flood the same way: by its rate"),
     ),
+    (
+        id: "correlation",
+        title: "Matching traffic to a car",
+        body: "To learn what a message means, or whose it is, compare it with something you can measure yourself. A radar gun, a stopwatch, a dashcam or your own eyes will do. If a value on the bus and the thing you measured rise and fall together, over several changes, they belong together. One match can be luck. Look for moments when the candidates behave differently, like one car stopping while the others drive on.",
+        real_world: Some("candump -ta vcan0 > drive.log   # time stamps let you line it up with a video or a GPS track"),
+    ),
+    (
+        id: "makes",
+        title: "Makes and platforms",
+        body: "There's no standard for what normal CAN messages mean. Each maker decides which ID carries the speed and how it's encoded, and usually keeps that to itself. Cars built on the same platform tend to share their messages, so one good signal database covers several models and years. Diagnostics are the exception: UDS requests and a few data IDs, like F190 for the VIN, are the same everywhere.",
+        real_world: Some("git clone https://github.com/commaai/opendbc   # signal databases for many real cars"),
+    ),
 ]

@@ -2,12 +2,13 @@
 //! from the start, in a city full of traffic.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use can_core::BusId;
 use serde::{Deserialize, Serialize};
 
 use super::roads::RoadNetwork;
-use super::world::{CarLook, NewCar, Personality, TapDriver, World};
+use super::world::{Body, CarLook, NewCar, Personality, TapDriver, World};
 
 /// Kinematic cars around the mission car.
 pub const TRAFFIC: usize = 40;
@@ -41,6 +42,32 @@ impl MissionCar {
     }
 }
 
+/// A mission about more than one car.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FleetScene {
+    /// Five taps, and nobody knows which car each is on. Find the blue sedan's.
+    WhosWho,
+    /// Eight fleet cars to tap. One has over 150,000 km.
+    Odometers,
+    /// Find the black sedan that drives like a getaway car, and stop it in time.
+    Getaway,
+    /// The player sits in a small car of another make. A Kestrel drives about for comparison.
+    MixedFleet,
+}
+
+impl FleetScene {
+    /// Whether the player chooses which cars to tap.
+    pub fn free_taps(self) -> bool {
+        matches!(self, Self::Odometers | Self::Getaway)
+    }
+}
+
+/// How long the getaway car stays in town.
+pub const GETAWAY_SECS: u64 = 240;
+/// Fleet missions need a city with people in it, whatever the command line says.
+const FLEET_TRAFFIC: usize = 30;
+const GETAWAY_TRAFFIC: usize = 16;
+
 /// Everything that decides the world a mission starts in.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Setup {
@@ -53,12 +80,21 @@ pub struct Setup {
     pub workshop: bool,
     /// Other cars around.
     pub traffic: usize,
+    /// Decides the makes besides Kestrel.
+    pub makes_seed: u64,
+    /// A mission about several cars, which replaces the single mission car.
+    pub fleet: Option<FleetScene>,
 }
 
 impl Setup {
     /// A fresh world with the mission car, tapped and in view.
     pub fn build(self, net: &Arc<RoadNetwork>, seed: u64) -> World {
         let mut world = World::new(Arc::clone(net), seed, 0);
+        world.use_makes(self.makes_seed);
+        if let Some(scene) = self.fleet {
+            self.stage(scene, &mut world);
+            return world;
+        }
         let (spot, driver) = match self.scenario {
             Scenario::Parked => (net.parking, TapDriver::Player),
             Scenario::Driving => (net.drive_start, TapDriver::Ai),
@@ -70,6 +106,7 @@ impl Setup {
             odometer_km: self.odometer_km.unwrap_or(DEFAULT_ODOMETER_KM),
             tapped: Some(driver),
             parked: self.scenario == Scenario::Parked,
+            make: None,
         });
         if let Some(bus) = self.only_bus {
             world.restrict_tap(BusId(bus));
@@ -79,6 +116,40 @@ impl Setup {
         }
         world.spawn_traffic(self.traffic);
         world
+    }
+
+    fn stage(self, scene: FleetScene, world: &mut World) {
+        let traffic = match scene {
+            // Room to speed.
+            FleetScene::Getaway => GETAWAY_TRAFFIC,
+            _ => self.traffic.max(FLEET_TRAFFIC),
+        };
+        if scene != FleetScene::MixedFleet {
+            world.spawn_traffic(traffic);
+        }
+        match scene {
+            FleetScene::WhosWho => world.stage_whos_who(),
+            FleetScene::Odometers => world.stage_odometers(),
+            FleetScene::Getaway => world.stage_getaway(Duration::from_secs(GETAWAY_SECS)),
+            FleetScene::MixedFleet => {
+                let (parking, start) = (world.net.parking, world.net.drive_start);
+                let car = |spot, look, driver, parked, make| NewCar {
+                    spot,
+                    look,
+                    personality: Personality::steady(),
+                    odometer_km: self.odometer_km.unwrap_or(DEFAULT_ODOMETER_KM),
+                    tapped: Some(driver),
+                    parked,
+                    make: Some(make),
+                };
+                world.add(car(start, CarLook::red_hatchback(), TapDriver::Ai, false, 0));
+                let teal = CarLook { body: Body::Wagon, color: [0.10, 0.50, 0.52], color_name: "teal" };
+                let theirs = world.add(car(parking, teal, TapDriver::Player, true, 1));
+                world.set_active(theirs);
+                world.target_active();
+                world.spawn_traffic(traffic);
+            }
+        }
     }
 }
 

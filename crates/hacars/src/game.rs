@@ -11,13 +11,14 @@ use bevy_egui::input::EguiWantsInput;
 use can_core::CanId;
 use vehicle_sim::reference::kestrel_sparrow;
 use vehicle_sim::{DriverInput, GearSelector, TurnStalk, VehicleLayout};
+use vehicle_sim::{VehicleOutputs, VehicleState};
 
 use crate::camera::Focus;
 use crate::mission::data::{Campaign, Check, Goal, Mission, Tool};
 use crate::mission::grade::{self, Verdict};
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::sim::scenario::{Scenario, Setup};
-use crate::sim::world::CarSnapshot;
+use crate::sim::world::{CarId, CarSnapshot};
 use crate::sync::{Capture, FrameSet, Latest, NetRes, OtherTaps, Sim};
 
 pub struct GamePlugin {
@@ -41,6 +42,9 @@ impl Plugin for GamePlugin {
             progress,
             layout: kestrel_sparrow(),
             vin: String::new(),
+            target: None,
+            roster: Vec::new(),
+            flees_at: None,
             active: None,
             seed: self.seed,
             traffic: self.traffic,
@@ -66,6 +70,26 @@ pub enum Start {
     FreePlay,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// Intrusion detection raised an alert in a mission that must stay quiet.
+    Noticed,
+    /// The getaway car reached the expressway.
+    Escaped,
+}
+
+/// What the live objectives look at.
+pub struct Scene<'a> {
+    pub outputs: &'a VehicleOutputs,
+    /// What the viewed car is really doing.
+    pub state: Option<&'a VehicleState>,
+    /// The car's intrusion detection has raised an alert.
+    pub alerted: bool,
+    /// The viewed car is the one the mission is about.
+    pub on_target: bool,
+    pub escaped: bool,
+}
+
 /// Where the player is in one mission.
 #[derive(Clone, Debug)]
 pub struct ActiveMission {
@@ -80,8 +104,8 @@ pub struct ActiveMission {
     pub held: Vec<f32>,
     pub finished: bool,
     pub show_debrief: bool,
-    /// Intrusion detection raised an alert in a mission that must stay quiet.
-    pub caught: bool,
+    /// Set when the mission can't be finished any more. Only a restart helps.
+    pub failed: Option<Failure>,
     /// Whether the doors have been locked yet. Unlocking only counts after that.
     pub seen_locked: bool,
 }
@@ -94,6 +118,12 @@ pub struct Game {
     pub layout: VehicleLayout,
     /// Its VIN, likewise.
     pub vin: String,
+    /// The car a fleet mission is about.
+    pub target: Option<CarId>,
+    /// The cars a fleet mission lists for the player.
+    pub roster: Vec<CarId>,
+    /// When the getaway car makes for the expressway.
+    pub flees_at: Option<can_core::SimTime>,
     /// `None` in free play.
     pub active: Option<ActiveMission>,
     pub seed: u64,
@@ -172,8 +202,9 @@ impl Game {
             Check::IdSet(ids) => grade::grade_id_set(ids, answer),
             Check::Text(answers) => grade::grade_text(answers, answer),
             Check::Vin => grade::grade_text(&[&self.vin], answer),
-            Check::FlipBits(_) => return,  // checked live by the lesson widget
-            Check::Cause { .. } => return, // checked live by tick_goals
+            Check::PickTap | Check::PickCar => return, // see report()
+            Check::FlipBits(_) => return,              // checked live by the lesson widget
+            Check::Cause { .. } => return,             // checked live by tick_goals
         };
         let correct = verdict == Verdict::Correct;
         if correct && matches!(mission.objectives[i].check, Check::FindSignal(_)) {
@@ -182,10 +213,29 @@ impl Game {
         self.record(i, verdict);
     }
 
+    /// Grades "this is the car": `car` is the viewed tap's or the selected one.
+    pub fn report(&mut self, i: usize, car: Option<CarId>, tapped: bool) {
+        let Some(check) = self.mission().map(|m| m.objectives[i].check.clone()) else { return };
+        let wrong = |why: &str| Verdict::Wrong(why.into());
+        let verdict = match (car, check) {
+            (None, _) => wrong("Select a car first."),
+            (Some(_), Check::PickCar) if !tapped => wrong("You haven't tapped that car, so how would you know?"),
+            (Some(id), _) if Some(id) == self.target => Verdict::Correct,
+            (_, Check::PickTap) => wrong("No, that tap is on another car. Compare them when the blue sedan brakes."),
+            _ => wrong("No, not that one. Read its value again, then try the next."),
+        };
+        self.record(i, verdict);
+    }
+
+    /// Whether the player may tap cars of their own choosing.
+    pub fn can_tap(&self) -> bool {
+        self.mission().is_none_or(|m| m.fleet.is_some_and(|f| f.free_taps()))
+    }
+
     /// Marks objective `i` right or wrong, finishing the mission when all are right.
     pub fn record(&mut self, i: usize, verdict: Verdict) {
         let Some(active) = &mut self.active else { return };
-        if active.caught {
+        if active.failed.is_some() {
             return; // only a restart helps
         }
         match verdict {
@@ -206,15 +256,18 @@ impl Game {
 
     /// Advances every `Cause` objective: grows its held timer while the car
     /// meets the goal, resets it otherwise, and marks it done once held long
-    /// enough. Returns the fraction held (0..=1) per objective, for the UI.
-    /// `alerted`: whether the car's intrusion detection has raised an alert.
-    pub fn tick_goals(&mut self, out: &vehicle_sim::VehicleOutputs, alerted: bool, dt: f32) {
+    /// enough.
+    pub fn tick_goals(&mut self, scene: &Scene, dt: f32) {
+        let out = scene.outputs;
         let Some(mission) = self.mission().cloned() else { return };
         let Some(active) = self.active.as_mut() else { return };
-        if mission.quiet && alerted && !active.finished {
-            active.caught = true;
+        if mission.quiet && scene.alerted && !active.finished {
+            active.failed = Some(Failure::Noticed);
         }
-        if active.caught {
+        if scene.escaped && !active.finished {
+            active.failed = Some(Failure::Escaped);
+        }
+        if active.failed.is_some() {
             return;
         }
         active.seen_locked |= out.doors_locked;
@@ -229,7 +282,13 @@ impl Game {
             // the bus (meet the goal more than half the time), not hold a
             // perfect signal.
             let hold = *hold as f32;
-            if goal.met(out) && (*goal != Goal::DoorsUnlocked || active.seen_locked) {
+            let met = goal.met(out)
+                && !scene.state.is_some_and(|s| goal.genuine(s))
+                && (*goal != Goal::DoorsUnlocked || active.seen_locked);
+            if met && !scene.on_target && *goal == Goal::Hazards {
+                active.feedback[i] = Some("That car is flashing, but it's not the one you're after.".into());
+            }
+            if met && scene.on_target {
                 active.held[i] = (active.held[i] + dt).min(hold);
                 if active.held[i] >= hold {
                     newly_done.push(i);
@@ -264,7 +323,14 @@ fn tick_goals(mut game: ResMut<Game>, latest: Res<Latest>, time: Res<Time>) {
         return;
     }
     let alerted = latest.car.alerts.as_ref().is_some_and(|a| !a.is_empty());
-    game.tick_goals(&latest.car.outputs, alerted, time.delta_secs());
+    let scene = Scene {
+        outputs: &latest.car.outputs,
+        state: latest.car.state.as_ref(),
+        alerted,
+        on_target: game.target.is_none() || game.target == latest.active,
+        escaped: latest.escaped,
+    };
+    game.tick_goals(&scene, time.delta_secs());
 }
 
 /// The player's controls, for missions where they sit in the parked car.
@@ -357,8 +423,11 @@ fn start_pending(
     mut notes: ResMut<crate::ui::fleet::TapNotes>,
 ) {
     let Some(start) = game.pending.take() else { return };
+    let makes_seed = game.progress.makes_seed;
     let (setup, active) = match &start {
-        Start::FreePlay => (Setup { scenario: Scenario::Driving, traffic: game.traffic, ..Default::default() }, None),
+        Start::FreePlay => {
+            (Setup { scenario: Scenario::Driving, traffic: game.traffic, makes_seed, ..Default::default() }, None)
+        }
         Start::Mission(id) => {
             let Some((_, m)) = game.campaign.mission(id) else { return };
             let n = m.objectives.len();
@@ -371,28 +440,38 @@ fn start_pending(
                 held: vec![0.0; n],
                 finished: false,
                 show_debrief: false,
-                caught: false,
+                failed: None,
                 seen_locked: false,
             };
-            (m.setup(game.traffic), Some(active))
+            (m.setup(game.traffic, makes_seed), Some(active))
         }
     };
     game.seed = game.seed.wrapping_add(1);
     let mut world = setup.build(&net.0, game.seed);
-    world.use_makes(game.progress.makes_seed);
     if active.is_none() {
         world.unlock_all(); // free play: the red hatchback is just a car
     }
-    if let Some(full) = world.active_full() {
+    game.target = world.target();
+    game.roster = world.roster().to_vec();
+    game.flees_at = world.flees_at();
+    let graded = game.target.and_then(|id| world.car(id)?.full()).or(world.active_full());
+    if let Some(full) = graded {
         game.layout = full.vehicle.layout().clone();
         game.vin = full.vehicle.vin().to_string();
     }
+    let world_is_untapped = world.active().is_none();
     sim.0.restart(world);
     // What the old car did mustn't count for the new mission.
     latest.car = CarSnapshot::default();
+    latest.escaped = false;
+    latest.taps.clear(); // or the old ones would use up the first tap names
     *capture = Capture::default();
     others.0.clear();
     *focus = Focus::default();
+    if world_is_untapped {
+        // Nothing to follow yet: look at the first car on the list.
+        focus.selected = game.roster.first().copied();
+    }
     notes.reset();
     *seat = DriverSeat::default();
     ui.on_new_mission();
@@ -411,9 +490,17 @@ fn start_pending(
 
 #[cfg(test)]
 mod tests {
-    use vehicle_sim::VehicleOutputs;
-
     use super::*;
+
+    fn scene(outputs: &VehicleOutputs) -> Scene<'_> {
+        Scene { outputs, state: None, alerted: false, on_target: true, escaped: false }
+    }
+
+    fn playing(id: &str) -> Game {
+        let mut game = quiet_game();
+        game.active.as_mut().unwrap().id = id.into();
+        game
+    }
 
     /// A game in the middle of "Quiet please". (Nothing here finishes it, so nothing is saved.)
     fn quiet_game() -> Game {
@@ -422,6 +509,9 @@ mod tests {
             progress: Progress::default(),
             layout: kestrel_sparrow(),
             vin: String::new(),
+            target: None,
+            roster: Vec::new(),
+            flees_at: None,
             active: Some(ActiveMission {
                 id: "a3-quiet".into(),
                 done: vec![false; 2],
@@ -431,7 +521,7 @@ mod tests {
                 held: vec![0.0; 2],
                 finished: false,
                 show_debrief: false,
-                caught: false,
+                failed: None,
                 seen_locked: false,
             }),
             seed: 1,
@@ -449,21 +539,58 @@ mod tests {
         let mut game = quiet_game();
         let held = |g: &Game| g.active.as_ref().unwrap().held[1];
         let locked = |doors_locked| VehicleOutputs { doors_locked, ..Default::default() };
-        game.tick_goals(&locked(false), false, 0.5);
+        game.tick_goals(&scene(&locked(false)), 0.5);
         assert_eq!(held(&game), 0.0, "a car that hasn't locked its doors yet isn't a success");
-        game.tick_goals(&locked(true), false, 0.5);
-        game.tick_goals(&locked(false), false, 0.5);
+        game.tick_goals(&scene(&locked(true)), 0.5);
+        game.tick_goals(&scene(&locked(false)), 0.5);
         assert_eq!(held(&game), 0.5);
     }
 
     #[test]
     fn an_alert_ends_a_quiet_mission() {
         let mut game = quiet_game();
-        game.tick_goals(&VehicleOutputs::default(), true, 0.1);
+        game.tick_goals(&Scene { alerted: true, ..scene(&VehicleOutputs::default()) }, 0.1);
         // Going quiet again afterwards doesn't help, nor do right answers.
-        game.tick_goals(&VehicleOutputs::default(), false, 0.1);
+        game.tick_goals(&scene(&VehicleOutputs::default()), 0.1);
         game.record(0, Verdict::Correct);
         let active = game.active.as_ref().unwrap();
-        assert!(active.caught && !active.done[0]);
+        assert!(active.failed == Some(Failure::Noticed) && !active.done[0]);
+    }
+
+    #[test]
+    fn the_drivers_own_indicator_is_no_hack() {
+        let mut game = playing("a2-blink");
+        let out = VehicleOutputs { left_blinking: true, ..Default::default() };
+        let stalk = VehicleState { turn_stalk: vehicle_sim::TurnStalk::Left, ..VehicleState::parked(0.0) };
+        game.tick_goals(&Scene { state: Some(&stalk), ..scene(&out) }, 0.5);
+        assert_eq!(game.active.as_ref().unwrap().held[0], 0.0);
+        game.tick_goals(&Scene { state: Some(&VehicleState::parked(0.0)), ..scene(&out) }, 0.5);
+        assert_eq!(game.active.as_ref().unwrap().held[0], 0.5);
+    }
+
+    #[test]
+    fn the_getaway_needs_the_right_car_in_time() {
+        let mut game = playing("a4-getaway");
+        let out = VehicleOutputs { left_blinking: true, right_blinking: true, ..Default::default() };
+        game.tick_goals(&Scene { on_target: false, ..scene(&out) }, 0.5);
+        let active = game.active.as_ref().unwrap();
+        assert!(active.held[0] == 0.0 && active.feedback[0].is_some());
+        game.tick_goals(&scene(&out), 0.5);
+        assert_eq!(game.active.as_ref().unwrap().held[0], 0.5);
+        game.tick_goals(&Scene { escaped: true, ..scene(&out) }, 0.5);
+        assert_eq!(game.active.as_ref().unwrap().failed, Some(Failure::Escaped));
+    }
+
+    #[test]
+    fn reports_need_the_right_car_and_proof() {
+        let mut game = playing("a4-odometer");
+        game.active.as_mut().unwrap().done = vec![false; 2]; // so that nothing is saved
+        game.target = Some(7);
+        for (car, tapped) in [(None, false), (Some(3), true), (Some(7), false)] {
+            game.report(0, car, tapped);
+            assert!(!game.active.as_ref().unwrap().done[0], "{car:?}");
+        }
+        game.report(0, Some(7), true);
+        assert!(game.active.as_ref().unwrap().done[0]);
     }
 }

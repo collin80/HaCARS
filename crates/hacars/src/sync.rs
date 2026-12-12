@@ -32,6 +32,8 @@ pub struct TapInfo {
     pub id: CarId,
     /// A mission's tap, which can't be removed.
     pub locked: bool,
+    /// The player isn't told which car it's on.
+    pub anonymous: bool,
 }
 
 /// The most recent state, copied out of the sim thread.
@@ -44,6 +46,10 @@ pub struct Latest {
     pub taps: Vec<TapInfo>,
     /// The tap being viewed. (`car.bus` says which of its buses.)
     pub active: Option<CarId>,
+    /// The car the camera follows when none is selected: normally the viewed one.
+    pub watched: Option<CarId>,
+    /// A getaway car has reached the expressway.
+    pub escaped: bool,
     pub control: SimControl,
     pub bridges: Vec<BridgeStatus>,
     pub events_dropped: u64,
@@ -125,6 +131,8 @@ impl Plugin for SyncPlugin {
             cars: Vec::new(),
             taps: Vec::new(),
             active: None,
+            watched: None,
+            escaped: false,
             control: SimControl::default(),
             bridges: Vec::new(),
             events_dropped: 0,
@@ -148,8 +156,15 @@ fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>,
         let tx_jobs = g.world.active_full().map(|f| f.viewed_tx().views()).unwrap_or_default();
         let tester = g.world.active_full().map(|f| &f.viewed_tx().tester);
         let diag = tester.map(|t| (t.log().cloned().collect(), t.keeping_alive())).unwrap_or_default();
-        let taps: Vec<TapInfo> =
-            g.world.cars().iter().filter(|c| c.tapped()).map(|c| TapInfo { id: c.id, locked: c.locked }).collect();
+        let anonymous = g.world.anonymous_taps();
+        let taps: Vec<TapInfo> = g
+            .world
+            .cars()
+            .iter()
+            .filter(|c| c.tapped())
+            .map(|c| TapInfo { id: c.id, locked: c.locked, anonymous })
+            .collect();
+        (latest.watched, latest.escaped) = (g.world.watched(), g.world.target_escaped());
         (
             g.world.active_snapshot(),
             g.world.views(),
@@ -173,7 +188,8 @@ fn pull(sim: Res<Sim>, mut latest: ResMut<Latest>, mut capture: ResMut<Capture>,
         }
         *capture = viewed.and_then(|v| others.0.remove(&v)).unwrap_or_default();
     }
-    if active != latest.active {
+    // (With anonymous taps, what the player sees stays the same car.)
+    if active != latest.active && !taps.iter().any(|t| t.anonymous) {
         latest.trace.clear();
     }
     others.0.retain(|(id, _), _| taps.iter().any(|t| t.id == *id));

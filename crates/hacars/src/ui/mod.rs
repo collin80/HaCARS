@@ -239,7 +239,7 @@ fn draw_ui(
             let card = (height * state.card_fraction).max(40.0);
             ui.allocate_ui(egui::Vec2::new(ui.available_width(), card), |ui| {
                 ui.set_height(card);
-                mission::mission_card(ui, card, game, state, &capture, &latest);
+                mission::mission_card(ui, card, game, state, &capture, &latest, &mut focus, &notes);
             });
             let (handle, drag) =
                 ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 8.0), egui::Sense::drag());
@@ -268,8 +268,8 @@ fn draw_ui(
     );
     let hud_bottom = hud(&ctx, top, &latest, &rig, game, &notes);
     let card_at = egui::pos2(view.left() + 12.0, hud_bottom + 6.0);
-    fleet::selection_card(&ctx, view, card_at, &latest, &mut focus, &notes, game.free_play(), &mut world_commands);
-    fleet::tap_manager(&ctx, &latest, &mut focus, &mut notes, &mut world_commands);
+    fleet::selection_card(&ctx, view, card_at, &latest, &mut focus, &notes, game.can_tap(), &mut world_commands);
+    fleet::tap_manager(&ctx, &latest, &mut focus, &mut notes, game.can_tap(), &mut world_commands);
 
     if !commands.is_empty() || !tx_commands.is_empty() || !world_commands.is_empty() {
         let mut g = sim.0.lock();
@@ -487,23 +487,34 @@ fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &G
     let car = &latest.car;
     let keys = "Keys: C camera · Space pause · . step · [ ] speed\n\
         Click a car to select it · Tab next tap · Esc back to your tap";
+    let anonymous = latest.taps.iter().any(|t| t.anonymous);
     let area = egui::Area::new("hud".into()).fixed_pos(egui::pos2(12.0, top + 10.0)).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            let Some(view) = latest.active.and_then(|id| latest.view(id)) else {
+            let tap = latest.active;
+            let Some(view) = latest.watched.and_then(|id| latest.view(id)) else {
                 ui.label("No tap. Click a car, then \"Tap its bus\".");
                 ui.small(keys);
                 return;
             };
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{}: {}", notes.name(view.id), view.look.describe())).strong());
+                let title = if tap == Some(view.id) && !anonymous {
+                    format!("{}: {}", notes.name(view.id), view.look.describe())
+                } else {
+                    format!("Watching the {}", view.look.describe())
+                };
+                ui.label(RichText::new(title).strong());
                 ui.small(format!("{} camera", rig.mode.label().split(' ').next().unwrap_or("")))
                     .on_hover_text(format!("{}\n\n{keys}", rig.mode.label()));
             });
             ui.small(&car.model);
             ui.label(RichText::new(format!("Radar gun: {:5.1} km/h", car.speed_kph)).monospace().size(17.0))
                 .on_hover_text("The car's true speed, measured from outside");
-            cluster_readout(ui, latest);
-            ids_readout(ui, latest);
+            if car.dashboard {
+                cluster_readout(ui, latest);
+            }
+            if !anonymous {
+                ids_readout(ui, latest);
+            }
             ui.label(format!("On: {}", car.place));
             if let Some(m) = game.mission() {
                 ui.small(m.scenario.label());

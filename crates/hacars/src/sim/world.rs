@@ -197,6 +197,8 @@ pub struct CarSnapshot {
     /// The car's true physical state (for the HUD and plot overlays).
     pub state: Option<VehicleState>,
     pub player_driving: bool,
+    /// Whether the player can see what the car's dashboard shows.
+    pub dashboard: bool,
     /// Injection and rejection tallies, for the Transmit tool's feedback.
     pub stats: VehicleStats,
 }
@@ -298,6 +300,18 @@ pub struct Car {
     full: Option<Box<FullCar>>,
     /// A mission's car: its tap can't be removed.
     pub locked: bool,
+    bound: Bound,
+}
+
+/// Where a car's driver is going.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Bound {
+    /// Nowhere in particular.
+    #[default]
+    Anywhere,
+    /// Keeps to the streets until this time, then makes for the expressway.
+    TownUntil(SimTime),
+    Expressway,
 }
 
 impl Car {
@@ -338,7 +352,25 @@ impl Car {
         let player = self.player();
         while ahead < ROUTE_AHEAD_M || self.route.len() < 2 {
             let last = *self.route.back().unwrap_or(&self.lane);
-            let next = choose_next(net, last, &mut self.rng, self.personality.speed, player);
+            let next = match self.bound {
+                Bound::Anywhere => choose_next(net, last, &mut self.rng, self.personality.speed, player),
+                Bound::TownUntil(_) => {
+                    let town = net.can_stay_in_town();
+                    let streets: Vec<LaneId> = net.lane(last).next.iter().copied().filter(|&l| town[l]).collect();
+                    // Straight on when there's a choice: that's where it can speed.
+                    let ahead = streets.iter().copied().find(|&l| net.lane(l).turn() == Some(Turn::Straight));
+                    match streets.len() {
+                        _ if ahead.is_some() && self.rng.below(4) != 0 => ahead.unwrap_or_default(),
+                        0 => net.lane(last).next[0],
+                        n => streets[self.rng.below(n as u64) as usize],
+                    }
+                }
+                Bound::Expressway => {
+                    let steps = net.steps_to_expressway();
+                    let next = net.lane(last).next.iter().copied().min_by_key(|&l| steps[l]);
+                    next.expect("every lane leads somewhere")
+                }
+            };
             ahead += net.lane(next).path.length();
             self.route.push_back(next);
         }
@@ -397,6 +429,8 @@ pub struct NewCar {
     pub tapped: Option<TapDriver>,
     /// Parked at the kerb, out of the traffic.
     pub parked: bool,
+    /// Index into the world's makes. `None`: a Kestrel if tapped from the start, else any.
+    pub make: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -424,6 +458,15 @@ pub struct World {
     in_box: Vec<Vec<u16>>,
     last_plan: Option<SimTime>,
     scratch: Vec<BusEvent>,
+    /// The car a fleet mission is about.
+    target: Option<CarId>,
+    /// The cars of the fleet the player works for, as their list has them.
+    roster: Vec<CarId>,
+    /// The player doesn't know which car each tap is on. The camera and the
+    /// radar gun stay with the target.
+    anonymous_taps: bool,
+    /// Whether the player can see the tapped car's dashboard.
+    dashboard: bool,
 }
 
 impl World {
@@ -444,6 +487,10 @@ impl World {
             in_box,
             last_plan: None,
             scratch: Vec::new(),
+            target: None,
+            roster: Vec::new(),
+            anonymous_taps: false,
+            dashboard: true,
         };
         world.spawn_traffic(traffic);
         world
@@ -488,6 +535,7 @@ impl World {
                 odometer_km,
                 tapped: None,
                 parked: false,
+                make: None,
             });
             let v = self.net.lane(lane).speed_limit_kph / 3.6 * 0.6;
             if let Some(car) = self.car_mut(id) {
@@ -513,6 +561,7 @@ impl World {
         // Its own dice, so the traffic drives the same whatever the makes.
         let mut dice = SimRng::new(seed ^ 0x4D41_4B45);
         let make = match new.tapped {
+            _ if new.make.is_some() => new.make.unwrap_or_default(),
             None if dice.next_f64() >= KESTRELS => 1 + dice.below(OTHER_MAKES as u64) as usize,
             _ => 0,
         };
@@ -537,6 +586,7 @@ impl World {
             plan: Plan::default(),
             full: None,
             locked: false,
+            bound: Bound::default(),
         };
         if let Some(driver) = new.tapped {
             let vehicle = self.vehicle_for(&car);
@@ -656,6 +706,123 @@ impl World {
         }
     }
 
+    pub fn target(&self) -> Option<CarId> {
+        self.target
+    }
+
+    pub fn roster(&self) -> &[CarId] {
+        &self.roster
+    }
+
+    pub fn anonymous_taps(&self) -> bool {
+        self.anonymous_taps
+    }
+
+    /// The car the camera and the radar gun follow: the viewed one, unless
+    /// the player isn't supposed to know which that is.
+    pub fn watched(&self) -> Option<CarId> {
+        if self.anonymous_taps { self.target } else { self.active }
+    }
+
+    /// When the target makes for the expressway, if it's going to.
+    pub fn flees_at(&self) -> Option<SimTime> {
+        match self.car(self.target?)?.bound {
+            Bound::TownUntil(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn target_escaped(&self) -> bool {
+        let target = self.target.and_then(|id| self.car(id));
+        target.is_some_and(|c| c.bound != Bound::Anywhere && self.net.on_expressway(c.lane))
+    }
+
+    /// `n` different cars from the traffic, in random order.
+    fn draw_cars(&mut self, n: usize, suits: impl Fn(&Car) -> bool) -> Vec<usize> {
+        let mut pool: Vec<usize> = (0..self.cars.len()).filter(|&i| suits(&self.cars[i])).collect();
+        for i in (1..pool.len()).rev() {
+            pool.swap(i, self.rng.below(i as u64 + 1) as usize);
+        }
+        pool.truncate(n);
+        pool
+    }
+
+    /// Makes `color` `body`s rare: repaints every one there is.
+    fn repaint_all(&mut self, body: Body, color: &str) {
+        for car in self.cars.iter_mut().filter(|c| c.look.body == body && c.look.color_name == color) {
+            (car.look.color_name, car.look.color) = ("white", [0.88, 0.88, 0.86]);
+        }
+    }
+
+    /// "Who's who": taps on five Kestrel sedans, one of them the only blue
+    /// one in town. Which tap is on which car got lost.
+    pub fn stage_whos_who(&mut self) {
+        self.repaint_all(Body::Sedan, "blue");
+        let picked = self.draw_cars(5, |_| true);
+        let colors = [0, 1, 2, 4, 5].map(|i: usize| PAINTS[i]);
+        for (&i, (color_name, color)) in picked.iter().zip(colors) {
+            let car = &mut self.cars[i];
+            (car.look, car.make) = (CarLook { body: Body::Sedan, color, color_name }, 0);
+        }
+        let ids: Vec<CarId> = picked.iter().map(|&i| self.cars[i].id).collect();
+        for &id in &ids {
+            self.tap(id).expect("five taps are allowed");
+        }
+        for car in self.cars.iter_mut().filter(|c| c.tapped()) {
+            car.locked = true;
+        }
+        self.target = Some(ids[0]);
+        self.active = self.taps().first().copied();
+        self.anonymous_taps = true;
+        self.dashboard = false;
+    }
+
+    /// "Odometer hunt": a fleet of eight Kestrels, one with over 150,000 km.
+    pub fn stage_odometers(&mut self) {
+        let picked = self.draw_cars(8, |_| true);
+        for (n, &i) in picked.iter().enumerate() {
+            let km = match n {
+                0 => 152_000.0 + self.rng.next_f64() * 60_000.0,
+                1 => 148_000.0 + self.rng.next_f64() * 1_000.0, // a near miss
+                _ => 20_000.0 + self.rng.next_f64() * 110_000.0,
+            };
+            (self.cars[i].odometer_km, self.cars[i].make) = (km, 0);
+        }
+        self.target = Some(self.cars[picked[0]].id);
+        self.roster = picked.iter().map(|&i| self.cars[i].id).collect();
+        self.roster.sort_unstable();
+        self.dashboard = false;
+    }
+
+    /// "The getaway": four black Kestrel sedans, one of them in a hurry. It
+    /// keeps to the streets for a while and then makes for the expressway.
+    pub fn stage_getaway(&mut self, stays: Duration) {
+        self.repaint_all(Body::Sedan, "black");
+        let town = self.net.can_stay_in_town();
+        let picked = self.draw_cars(4, |c| town[c.lane]);
+        let (color_name, color) = PAINTS[2];
+        for &i in &picked {
+            let car = &mut self.cars[i];
+            (car.look, car.make) = (CarLook { body: Body::Sedan, color, color_name }, 0);
+            car.personality = Personality { speed: 0.92, runs_reds: false, ..car.personality };
+        }
+        let net = Arc::clone(&self.net);
+        let until = self.now + stays;
+        let car = &mut self.cars[picked[0]];
+        car.personality = Personality { speed: 1.7, accel: 4.0, headway: 0.7, runs_reds: true, ..car.personality };
+        car.bound = Bound::TownUntil(until);
+        car.route.clear();
+        car.extend_route(&net);
+        self.target = Some(car.id);
+        self.roster = picked.iter().map(|&i| self.cars[i].id).collect();
+        self.roster.sort_unstable();
+    }
+
+    /// "Mixed fleet": the viewed car is the one the mission is about.
+    pub fn target_active(&mut self) {
+        self.target = self.active;
+    }
+
     /// Limits the viewed car's tap to one of its buses.
     pub fn restrict_tap(&mut self, bus: BusId) {
         if self.view_bus(bus)
@@ -711,6 +878,11 @@ impl World {
             self.last_plan = Some(self.now);
         }
         let t = self.now.as_secs_f64();
+        for car in &mut self.cars {
+            if matches!(car.bound, Bound::TownUntil(until) if self.now >= until) {
+                car.bound = Bound::Expressway;
+            }
+        }
         for i in 0..self.cars.len() {
             if replan || self.cars[i].tapped() {
                 let plan = self.plan(i, t);
@@ -1033,7 +1205,7 @@ impl World {
                     lamps,
                     look: car.look.clone(),
                     plate: car.plate.clone(),
-                    tapped: car.tapped(),
+                    tapped: car.tapped() && !self.anonymous_taps,
                     speed_kph: car.v.abs() * 3.6,
                     place: self.net.describe(car.lane),
                 }
@@ -1046,21 +1218,27 @@ impl World {
         let Some(car) = self.active.and_then(|id| self.car(id)) else {
             return CarSnapshot { now: self.now, ..Default::default() };
         };
-        let pose = car.pose(&self.net);
+        // What can be seen from outside is the watched car's, what's on the bus the tapped one's.
+        let seen = self.watched().and_then(|id| self.car(id)).unwrap_or(car);
+        let pose = seen.pose(&self.net);
         let mut snap = CarSnapshot {
             now: self.now,
             x: pose.x,
             y: pose.y,
             heading: pose.heading,
-            speed_kph: car.v.abs() * 3.6,
-            place: self.net.describe(car.lane),
+            speed_kph: seen.v.abs() * 3.6,
+            place: self.net.describe(seen.lane),
+            dashboard: self.dashboard,
             ..Default::default()
         };
-        if let Some(full) = &car.full {
+        if let Some(full) = &seen.full {
             let state = full.vehicle.state();
             snap.speed_kph = state.speed_kph();
             snap.road_wheel_angle = state.steering_deg.to_radians() / STEERING_RATIO;
             snap.brake = state.brake;
+            snap.state = Some(state.clone());
+        }
+        if let Some(full) = &car.full {
             snap.outputs = full.vehicle.outputs().clone();
             let layout = full.vehicle.layout();
             snap.model = format!("{} {}", layout.make, layout.model);
@@ -1080,7 +1258,6 @@ impl World {
             snap.bus = full.bus;
             snap.alerts = full.vehicle.ids().map(|ids| ids.alerts().copied().collect());
             snap.bus_busy = full.vehicle.bus(full.bus).map_or(Duration::ZERO, |b| b.stats().busy);
-            snap.state = Some(state.clone());
             snap.player_driving = matches!(full.driver, Driver::Player(_));
             snap.stats = *full.vehicle.stats();
         }
@@ -1311,6 +1488,7 @@ mod tests {
             odometer_km: 1000.0,
             tapped: Some(TapDriver::Player),
             parked: true,
+            make: None,
         });
         assert_eq!(world.active(), Some(mission));
         assert!(world.untap(mission).is_err());
@@ -1337,6 +1515,7 @@ mod tests {
             odometer_km: 48_000.0,
             tapped: Some(TapDriver::Ai),
             parked: false,
+            make: None,
         });
         let mut out = Vec::new();
         let (mut max_kph, mut stopped_at_light, mut left, mut right) = (0.0f64, false, false, false);

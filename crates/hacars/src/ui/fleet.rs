@@ -63,7 +63,7 @@ pub enum WorldCommand {
     ViewBus(BusId),
 }
 
-fn describe(v: &CarView) -> String {
+pub(super) fn describe(v: &CarView) -> String {
     let mut d = v.look.describe();
     if let Some(first) = d.get_mut(0..1) {
         first.make_ascii_uppercase();
@@ -96,7 +96,7 @@ pub fn selection_card(
                 }
             });
             ui.label(format!("{} · {:.0} km/h", car.place, car.speed_kph));
-            let tapped = latest.taps.iter().find(|t| t.id == car.id);
+            let tapped = latest.taps.iter().find(|t| t.id == car.id && !t.anonymous);
             match tapped {
                 Some(tap) => {
                     let viewing = latest.active == Some(car.id);
@@ -141,12 +141,14 @@ pub fn tap_switcher(ui: &mut Ui, latest: &Latest, notes: &mut TapNotes, commands
             let Some(car) = latest.view(tap.id) else { continue };
             let active = latest.active == Some(tap.id);
             let text = RichText::new(notes.name(tap.id)).color(if active { MINE } else { NORMAL });
-            let r = ui.selectable_label(active, text).on_hover_text(format!(
-                "{} {} on {}\nClick to show this bus in the tools",
-                describe(car),
-                car.plate,
-                car.place
-            ));
+            let whose = if tap.anonymous {
+                "On one of the five sedans. Which one?".into()
+            } else {
+                format!("{} {} on {}", describe(car), car.plate, car.place)
+            };
+            let r = ui
+                .selectable_label(active, text)
+                .on_hover_text(format!("{whose}\nClick to show this bus in the tools"));
             if r.clicked() && !active {
                 commands.push(WorldCommand::View(tap.id));
             }
@@ -189,11 +191,13 @@ pub fn tap_manager(
     latest: &Latest,
     focus: &mut Focus,
     notes: &mut TapNotes,
+    can_tap: bool,
     commands: &mut Vec<WorldCommand>,
 ) {
     let mut open = notes.show_manager;
     egui::Window::new("Taps").open(&mut open).default_width(420.0).show(ctx, |ui| {
-        ui.label(format!("{} of {MAX_TAPS} taps in use. Click a car in the world to tap another.", latest.taps.len()));
+        let more = if can_tap { " Click a car in the world to tap another." } else { "" };
+        ui.label(format!("{} of {MAX_TAPS} taps in use.{more}", latest.taps.len()));
         ui.separator();
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             for tap in &latest.taps {
@@ -202,15 +206,19 @@ pub fn tap_manager(
                 let active = latest.active == Some(tap.id);
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut note.name).desired_width(90.0));
-                    ui.label(describe(car));
-                    ui.monospace(&car.plate);
+                    if tap.anonymous {
+                        ui.weak("some sedan");
+                    } else {
+                        ui.label(describe(car));
+                        ui.monospace(&car.plate);
+                    }
                     if active {
                         ui.colored_label(MINE, "viewing");
                     }
                 });
-                ui.horizontal(|ui| {
+                if !tap.anonymous {
                     ui.colored_label(DIM, format!("{} · {:.0} km/h", car.place, car.speed_kph));
-                });
+                }
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut note.note)
@@ -220,7 +228,8 @@ pub fn tap_manager(
                     if ui.add_enabled(!active, egui::Button::new("View")).clicked() {
                         commands.push(WorldCommand::View(tap.id));
                     }
-                    if ui.button("Follow").on_hover_text("Point the camera at this car").clicked() {
+                    let follow = ui.add_enabled(!tap.anonymous, egui::Button::new("Follow"));
+                    if follow.on_hover_text("Point the camera at this car").clicked() {
                         focus.selected = Some(tap.id);
                     }
                     let remove = ui.add_enabled(!tap.locked, egui::Button::new("Remove"));

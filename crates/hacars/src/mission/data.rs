@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use vehicle_sim::Semantic;
 
-use crate::sim::scenario::{MissionCar, Scenario, Setup};
+use crate::sim::scenario::{FleetScene, MissionCar, Scenario, Setup};
 
 /// A tool in the hacker's console. Tools unlock as missions introduce them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -105,6 +105,22 @@ impl Goal {
     }
 }
 
+impl Goal {
+    /// Whether the car would do this anyway, without any forged frames.
+    pub fn genuine(self, s: &vehicle_sim::VehicleState) -> bool {
+        use vehicle_sim::TurnStalk;
+        match self {
+            Self::LeftIndicator => s.hazard_switch || s.turn_stalk == TurnStalk::Left,
+            Self::RightIndicator => s.hazard_switch || s.turn_stalk == TurnStalk::Right,
+            Self::Hazards => s.hazard_switch,
+            Self::Headlights => s.headlight_switch,
+            Self::ClusterSpeedAtLeast(v) => s.speed_kph() >= v,
+            Self::ClusterRpmAtLeast(v) => s.engine_rpm >= v,
+            Self::DoorsLocked | Self::DoorsUnlocked | Self::AutoLockAtLeast(_) => false,
+        }
+    }
+}
+
 /// How an objective is checked.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Check {
@@ -123,6 +139,10 @@ pub enum Check {
     Text(Vec<String>),
     /// Type the car's VIN, which differs from game to game.
     Vin,
+    /// Report the tap being viewed as the one on the target car.
+    PickTap,
+    /// Report the selected car as the target.
+    PickCar,
     /// Set the primer's bit switches to this byte.
     FlipBits(u8),
     /// Make the car do something, and hold it for `hold` seconds.
@@ -153,6 +173,9 @@ pub struct Mission {
     /// A workshop's tester is connected and unlocks the body module now and then.
     #[serde(default)]
     pub workshop: bool,
+    /// A mission about several cars. `car`, `bus` and `workshop` don't apply then.
+    #[serde(default)]
+    pub fleet: Option<FleetScene>,
     /// An intrusion alert fails the mission.
     #[serde(default)]
     pub quiet: bool,
@@ -173,7 +196,7 @@ pub struct Mission {
 }
 
 impl Mission {
-    pub fn setup(&self, traffic: usize) -> Setup {
+    pub fn setup(&self, traffic: usize, makes_seed: u64) -> Setup {
         Setup {
             scenario: self.scenario,
             car: self.car,
@@ -181,6 +204,8 @@ impl Mission {
             only_bus: self.bus,
             workshop: self.workshop,
             traffic,
+            makes_seed,
+            fleet: self.fleet,
         }
     }
 }
@@ -209,11 +234,12 @@ pub struct Campaign {
     pub codex: Vec<CodexEntry>,
 }
 
-const ACT_FILES: [(&str, &str); 4] = [
+const ACT_FILES: [(&str, &str); 5] = [
     ("act0.ron", include_str!("../../missions/act0.ron")),
     ("act1.ron", include_str!("../../missions/act1.ron")),
     ("act2.ron", include_str!("../../missions/act2.ron")),
     ("act3.ron", include_str!("../../missions/act3.ron")),
+    ("act4.ron", include_str!("../../missions/act4.ron")),
 ];
 const CODEX_FILE: &str = include_str!("../../missions/codex.ron");
 

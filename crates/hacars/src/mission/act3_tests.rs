@@ -12,20 +12,24 @@ use crate::sim::roads::RoadNetwork;
 use crate::sim::tester::{Entry, Target, Tester};
 use crate::sim::world::World;
 
-struct Play {
-    mission: Mission,
-    world: World,
-    log: Vec<BusEvent>,
+pub(super) struct Play {
+    pub mission: Mission,
+    pub world: World,
+    pub log: Vec<BusEvent>,
 }
 
 impl Play {
-    fn start(id: &str, seed: u64) -> Self {
+    pub fn start(id: &str, seed: u64) -> Self {
+        Self::start_with(id, seed, 1)
+    }
+
+    pub fn start_with(id: &str, seed: u64, makes: u64) -> Self {
         let mission = Campaign::load().unwrap().mission(id).unwrap().1.clone();
-        let world = mission.setup(15).build(&Arc::new(RoadNetwork::city(1)), seed);
+        let world = mission.setup(15, makes).build(&Arc::new(RoadNetwork::city(1)), seed);
         Self { mission, world, log: Vec::new() }
     }
 
-    fn run(&mut self, ms: u32) {
+    pub fn run(&mut self, ms: u32) {
         let mut out = Vec::new();
         for _ in 0..ms {
             self.world.step(Duration::from_millis(1), &mut out);
@@ -47,7 +51,7 @@ impl Play {
         self.tester().log().filter_map(|e| answer(&e.entry)).collect()
     }
 
-    fn check(&self, i: usize) -> &Check {
+    pub fn check(&self, i: usize) -> &Check {
         &self.mission.objectives[i].check
     }
 

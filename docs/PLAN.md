@@ -281,7 +281,16 @@ hacars/
   - Fixed in the Crack tab: an XOR checksum fits at every byte, and on a moving car the right one could fall off the end of the list. The usual places (last byte, then first) now come first, with an explanation.
   - Checked live on vcan with `cangen` and the kernel's ISO-TP tools: a generated two-bus car answers with its VIN on both buses and blinks when its stalk message is flooded, and Act 3's one-bus tap holds for real tools too.
   - Not varied yet: 29-bit IDs, CAN FD, signals split over messages, counters that don't step by one.
-  - Next: Act 4 (fleet missions).
+- **2026-12-11: M5: Act 4, "The Fleet".** Four missions about more than one car:
+  - *Who's who*: five taps on five Merlin sedans, and only one is the blue one the camera and radar gun follow. The game hides everything that would tell (pins, names, dashboards), and the player matches speeds.
+  - *Odometer hunt*: eight listed Kestrels, six taps, one car over 150,000 km and one just under. The answer is the car itself, selected and tapped, instead of a typed location, which would change while typing.
+  - *The getaway*: four black sedans, one of them speeding. It stays on the streets for four minutes and then makes for the expressway; reaching it fails the mission. The hazards only count on the right car.
+  - *Mixed fleet*: the player sits in a small car of one of their own generated makes, next to a tapped Kestrel: define its speed signal, then forge it.
+  - A mission can name a `fleet` scene, which sets up the traffic and the target car. New checks: report a tap, report a car. Grading follows the target car.
+  - The getaway car first drove too much like everyone else. Measured over 40 cities, it now passes 60 km/h in town in all of them and the innocent cars never do.
+  - Also changed: flipping the driver's own hazard or indicator switch no longer counts as causing it (that also solved two Act 2 missions), and tap names start from "Tap 1" in every mission.
+  - Headless tests cover all four, with several cities, and "Mixed fleet" with 24 makes.
+  - Next: story writing, which finishes M5.
 
 ## 7. Risks & Mitigations
 

@@ -1,0 +1,127 @@
+// Act 4: "The Fleet". Many cars at once: telling them apart by what they do,
+// searching a fleet, racing one car against the clock, and reading a make
+// nobody has documented.
+(
+    number: 4,
+    title: "The Fleet",
+    blurb: "One car is a puzzle. A city of them is a search. Match traffic to the cars you can see, find the one that matters, and take on a make you've never met.",
+    missions: [
+        (
+            id: "a4-whos-who",
+            title: "Who's who",
+            scenario: Driving,
+            fleet: Some(WhosWho),
+            codex: ["correlation"],
+            briefing: "Five taps went onto five sedans last night, all Kestrel Merlins, and nobody wrote down which went where. One of the five is the blue sedan, and that's the one we need.
+
+The camera and the radar gun are on the blue sedan. The console shows one tap at a time, and you can switch between all five. Every one of those cars is telling its bus how fast it's going. Only one of them is doing what you see.",
+            objectives: [
+                (
+                    prompt: "Which tap is on the blue sedan? Switch to it and report it.",
+                    check: PickTap,
+                    hints: [
+                        "You know where the speed is from Act 1: ID 1A4, the first two bytes. If you saved that signal, it's in the Signals tab with its live value, on every tap.",
+                        "Compare that value with the radar gun, top left. Two cars can go equally fast for a moment, so look again when the blue sedan brakes or pulls away. Pausing makes it easy: while paused, go through all five.",
+                        "Or use the Plot tab: plot your speed signal against radar speed and go through the taps. On the right one, the two lines lie on top of each other.",
+                    ],
+                ),
+            ],
+            debrief: "You matched what a car says with what a car does. The signal could have been anything the two have in common: brake lights, indicators, a stop at a light. The more the cars' behaviour differs, the faster it goes, which is why waiting for a stop beats comparing cruising speeds.
+
+There's a quicker way, if you don't mind being noticed: flash the hazards on one tap and see which car lights up.
+
+It also works against you. A car that broadcasts its speed, even without a name, can be recognised by anyone who can see the road.",
+        ),
+        (
+            id: "a4-odometer",
+            title: "Odometer hunt",
+            scenario: Driving,
+            fleet: Some(Odometers),
+            codex: [],
+            briefing: "You look after a ride-share fleet of eight Kestrels. One of them has gone past 150,000 km and is overdue for a big service, but the paperwork doesn't say which.
+
+Their list is below. Select a car, tap its bus, and read its odometer off the traffic. You have six taps, so you'll have to take some off again. You can't see the dashboards from out here.
+
+Some of them are Sparrows with a single bus, and some are Merlins with three.",
+            objectives: [
+                (
+                    prompt: "Find the car with more than 150,000 km. Select it, tap it and report it.",
+                    check: PickCar,
+                    hints: [
+                        "The odometer is in 4F0, as in Act 1: bytes 0 to 2, most significant first, times 0.1. It's sent once a second, so give each tap a moment.",
+                        "On a Merlin, 4F0 is on the Body and Infotainment buses, not on Powertrain. Switch buses if you don't see it.",
+                        "Quick check without a calculator: 150,000 km is 16 E3 60 in those three bytes. You want a car whose bytes are higher. One of them comes close, but is under.",
+                    ],
+                ),
+            ],
+            debrief: "That's how fleet telematics works: the same question, asked of every car, over the bus. One definition of the odometer served all eight, because they're all one make.
+
+You could also have asked. The cluster answers diagnostics at 7E3, and data ID 0400 is the odometer, from any bus.
+
+Notice that the number is simply believed. The cluster adds up the speed it's told, so whoever controls 1A4 controls the mileage.",
+        ),
+        (
+            id: "a4-getaway",
+            title: "The getaway",
+            scenario: Driving,
+            fleet: Some(Getaway),
+            codex: [],
+            briefing: "A black sedan has just left a robbery. Traffic cameras found four black sedans in town, all Kestrel Merlins. Three belong to people on their way home. One is driving like there's no tomorrow.
+
+The police want it marked: hazard lights on, so every officer can see which one it is. It will circle the streets for about four minutes until the driver thinks they're clear, and then make for the Harbor Expressway. Once it's there, it's gone.
+
+Find it, tap it, light it up. You can pause whenever you need to think.",
+            objectives: [
+                (
+                    prompt: "Flash the getaway car's hazards for three seconds before it reaches the expressway.",
+                    check: Cause(goal: Hazards, hold: 3.0),
+                    hints: [
+                        "Watch the speeds in the list. Three of the sedans never pass 60 km/h in town (the expressway doesn't count). The fourth does, whenever the road ahead is clear.",
+                        "Tap it, then send the hazard frame from Act 2: 25F#0000040000000000, repeating, every 10 ms.",
+                        "Nothing flashes? On a Merlin, 25F has to go onto the Body bus. Pick Body in the Bus row before you press Send repeating.",
+                    ],
+                ),
+            ],
+            debrief: "Three skills in a row, against a clock: picking a car by how it behaves, getting onto the right bus, and out-pacing the steering-column module.
+
+Real police have asked for something like this for years, and some connected cars can be slowed down or stopped remotely by their maker. The difficult part isn't the CAN frame. It's making sure nobody else can send it.",
+        ),
+        (
+            id: "a4-mixed",
+            title: "Mixed fleet",
+            scenario: Parked,
+            fleet: Some(MixedFleet),
+            codex: ["makes"],
+            briefing: "The fleet has bought a car of another make. You're sitting in it: the teal wagon on Market Ave. Nobody has documented it, and everything you saved for Kestrels is worthless here. There's a red Kestrel on Tap 1 if you want to compare.
+
+So start from scratch, as in Act 1, but with everything you've learned since. You have the pedals and the radar gun. Which makes drive around your city is different for every player, so no one can tell you the answer.
+
+Find its speed, then take control of it.",
+            objectives: [
+                (
+                    prompt: "Define this car's speed signal in the Signals tab.",
+                    check: FindSignal(["VehicleSpeed"]),
+                    hints: [
+                        "Select D and pull away, then watch which bytes change with the radar gun and rest at zero when you stop. Two messages follow your foot too, but only speed keeps going when you lift off.",
+                        "It's 12 to 16 bits long. Try both byte orders: with the right one the plot is smooth, with the wrong one it jumps. If it's shorter than 16 bits, the spare bits next to it stay zero or belong to something else.",
+                        "For the scale, divide the radar speed by the raw value at a steady speed. Makers like simple steps: 0.01, 0.05, 0.1 or 0.0625, which is 1/16.",
+                    ],
+                ),
+                (
+                    prompt: "Make its cluster show at least 200 km/h for three seconds.",
+                    check: Cause(goal: ClusterSpeedAtLeast(200.0), hold: 3.0),
+                    hints: [
+                        "The speed message has a counter and a checksum, but not the ones you know. Run Crack on it, ideally with frames from when you were driving.",
+                        "Use in Transmit on both, then build the frame: in the builder pick your speed signal, type 220 and write it into the frame.",
+                        "Send repeating every 4 ms or faster, and let the counter continue the sequence seen on the bus. If frames are rejected, the note under Transmit says whether it's the counter or the checksum: try the next suggestion from Crack.",
+                    ],
+                ),
+            ],
+            debrief: "Same ideas, different details. Every make has speed, a counter and a checksum, and every make puts them somewhere else. What carries over is the method: change one thing, see what moves, work out the scale, crack the protection.
+
+Your notes are now filed under this make, and they hold for every one of its cars you meet in free play. That's how the open databases of real car signals were built: one make, one signal, one volunteer at a time.
+
+So far a message was believed if it looked right. The next cars want proof of who sent it.",
+        ),
+    ],
+)

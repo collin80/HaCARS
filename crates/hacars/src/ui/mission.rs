@@ -2,15 +2,21 @@
 
 use bevy_egui::egui::{self, RichText, Ui};
 
+use super::fleet::{TapNotes, describe as describe_car};
 use super::{BAD, DIM, GOOD, Tab, UiState, WARN, lessons};
-use crate::game::{Game, Start};
+use crate::camera::Focus;
+use crate::game::{Failure, Game, Start};
 use crate::mission::data::{Check, Goal, semantic};
 use crate::mission::grade::{Verdict, describe};
+use crate::sim::world::CarId;
 use crate::sync::{Capture, Latest};
 
 /// Things the card asks for, applied once drawing is done.
 enum Action {
     Check(usize),
+    /// Report this car (and whether it's tapped) as the answer.
+    Report(usize, Option<CarId>, bool),
+    Select(CarId),
     Hint(usize),
     Correct(usize),
     OpenTab(Tab),
@@ -18,6 +24,7 @@ enum Action {
     Start(Start),
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn mission_card(
     ui: &mut Ui,
     height: f32,
@@ -25,6 +32,8 @@ pub(super) fn mission_card(
     state: &mut UiState,
     capture: &Capture,
     latest: &Latest,
+    focus: &mut Focus,
+    notes: &TapNotes,
 ) {
     let Some(mission) = game.mission().cloned() else {
         ui.horizontal(|ui| {
@@ -55,14 +64,34 @@ pub(super) fn mission_card(
             });
         }
         ui.add_space(6.0);
-        if active.caught {
+        if let Some(failure) = active.failed {
+            let (what, why) = match failure {
+                Failure::Noticed => (
+                    "You were noticed.",
+                    "The intrusion detection raised an alert (hover over it, top left, to see why).",
+                ),
+                Failure::Escaped => ("It got away.", "The getaway car reached the expressway."),
+            };
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(BAD, RichText::new("You were noticed.").strong());
-                ui.label("The intrusion detection raised an alert (hover over it, top left, to see why).");
+                ui.colored_label(BAD, RichText::new(what).strong());
+                ui.label(why);
                 if ui.button("Try again").clicked() {
                     actions.push(Action::Start(Start::Mission(mission.id.clone())));
                 }
             });
+            ui.add_space(6.0);
+        }
+        if let Some(at) = game.flees_at.filter(|_| active.failed.is_none() && !active.finished) {
+            let left = at.as_secs_f64() - latest.car.now.as_secs_f64();
+            if left > 0.0 {
+                let left = left.ceil() as u32;
+                ui.label(format!("It makes for the expressway in about {}:{:02}.", left / 60, left % 60));
+            } else {
+                ui.colored_label(BAD, "It's on its way to the expressway!");
+            }
+        }
+        if !game.roster.is_empty() {
+            roster(ui, &game.roster, latest, focus, &mut actions);
             ui.add_space(6.0);
         }
         for (i, objective) in mission.objectives.iter().enumerate() {
@@ -100,6 +129,27 @@ pub(super) fn mission_card(
                             ui.label("Build it in the Signals tab, then submit it there.");
                             if ui.small_button("Open Signals").clicked() {
                                 actions.push(Action::OpenTab(Tab::Signals));
+                            }
+                        });
+                    }
+                    Check::PickTap => {
+                        ui.horizontal_wrapped(|ui| {
+                            let Some(id) = latest.active else { return };
+                            ui.label(format!("The console shows {}.", notes.name(id)));
+                            if ui.button("This one is on the blue sedan").clicked() {
+                                actions.push(Action::Report(i, Some(id), true));
+                            }
+                        });
+                    }
+                    Check::PickCar => {
+                        let car = focus.selected.and_then(|id| latest.view(id));
+                        ui.horizontal_wrapped(|ui| {
+                            match car {
+                                Some(car) => ui.label(format!("Selected: {} {}", describe_car(car), car.plate)),
+                                None => ui.weak("No car selected"),
+                            };
+                            if ui.add_enabled(car.is_some(), egui::Button::new("Report this car")).clicked() {
+                                actions.push(Action::Report(i, car.map(|c| c.id), car.is_some_and(|c| c.tapped)));
                             }
                         });
                     }
@@ -165,6 +215,8 @@ pub(super) fn mission_card(
     for action in actions {
         match action {
             Action::Check(i) => game.check(i, &state.editor, |id| capture.ids.get(id).map(|s| s.last)),
+            Action::Report(i, car, tapped) => game.report(i, car, tapped),
+            Action::Select(id) => focus.selected = Some(id),
             Action::Hint(i) => game.reveal_hint(i),
             Action::Correct(i) => game.record(i, Verdict::Correct),
             Action::OpenTab(tab) => state.tab = tab,
@@ -176,6 +228,25 @@ pub(super) fn mission_card(
             Action::Start(s) => game.pending = Some(s),
         }
     }
+}
+
+/// The cars the mission is about, to select with a click.
+fn roster(ui: &mut Ui, cars: &[CarId], latest: &Latest, focus: &Focus, actions: &mut Vec<Action>) {
+    egui::Grid::new("roster").striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
+        for car in cars.iter().filter_map(|&id| latest.view(id)) {
+            let selected = focus.selected == Some(car.id);
+            if ui.selectable_label(selected, describe_car(car)).on_hover_text("Select it and follow it").clicked() {
+                actions.push(Action::Select(car.id));
+            }
+            ui.monospace(&car.plate);
+            ui.monospace(format!("{:3.0} km/h", car.speed_kph));
+            ui.weak(&car.place);
+            if car.tapped {
+                ui.colored_label(GOOD, "tapped");
+            }
+            ui.end_row();
+        }
+    });
 }
 
 /// A short description of what the player is trying to make the car do.
