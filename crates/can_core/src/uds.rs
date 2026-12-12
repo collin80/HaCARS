@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 /// Service IDs.
 pub mod sid {
     pub const SESSION_CONTROL: u8 = 0x10;
+    pub const READ_MEMORY: u8 = 0x23;
     pub const READ_DATA: u8 = 0x22;
     pub const SECURITY_ACCESS: u8 = 0x27;
     pub const WRITE_DATA: u8 = 0x2E;
@@ -127,9 +128,28 @@ pub fn write_request(did: u16, value: &[u8]) -> Vec<u8> {
     [&[sid::WRITE_DATA], &did.to_be_bytes()[..], value].concat()
 }
 
+/// A ReadMemoryByAddress request for `size` bytes at `address`, with a
+/// four-byte address and two-byte size (the format identifier `0x24`).
+pub fn read_memory_request(address: u32, size: u16) -> Vec<u8> {
+    [&[sid::READ_MEMORY, 0x24][..], &address.to_be_bytes(), &size.to_be_bytes()].concat()
+}
+
+/// The address and size fields of a ReadMemoryByAddress request body (after
+/// the service ID): the format identifier says how many bytes each takes.
+pub fn memory_address_and_size(body: &[u8]) -> Option<(u32, u32)> {
+    let (&alfid, rest) = body.split_first()?;
+    let (addr_len, size_len) = ((alfid & 0x0F) as usize, (alfid >> 4) as usize);
+    if addr_len == 0 || size_len == 0 || addr_len > 4 || size_len > 4 || rest.len() != addr_len + size_len {
+        return None;
+    }
+    let be = |b: &[u8]| b.iter().fold(0u32, |a, &x| a << 8 | u32::from(x));
+    Some((be(&rest[..addr_len]), be(&rest[addr_len..])))
+}
+
 fn service_name(service: u8) -> Option<&'static str> {
     Some(match service {
         sid::SESSION_CONTROL => "Session control",
+        sid::READ_MEMORY => "Read memory",
         sid::READ_DATA => "Read data",
         sid::SECURITY_ACCESS => "Security access",
         sid::WRITE_DATA => "Write data",
@@ -179,6 +199,16 @@ pub fn describe(payload: &[u8]) -> String {
                 (false, true) => out += ": unlocked",
             };
         }
+        (sid::READ_MEMORY, body) if !positive => {
+            if let Some((address, size)) = memory_address_and_size(body) {
+                let _ = write!(out, " at {address:08X}, {size} bytes");
+            }
+        }
+        (sid::READ_MEMORY, data) if positive => {
+            if !data.is_empty() {
+                let _ = write!(out, ": {}", hex(data));
+            }
+        }
         (sid::READ_DATA | sid::WRITE_DATA, [hi, lo, data @ ..]) => {
             let did = u16::from_be_bytes([*hi, *lo]);
             let _ = write!(out, " {did:04X}");
@@ -214,6 +244,8 @@ mod tests {
             (&[0x62, 0xF1, 0x90, b'0', b'K', b'M', b'S'], "Read data F190 (VIN): \"0KMS\""),
             (&[0x62, 0x03, 0x00, 0x0F], "Read data 0300: 0F"),
             (&[0x6E, 0x03, 0x00], "Write data 0300: done"),
+            (&[0x23, 0x24, 0x20, 0x00, 0x04, 0x10, 0x00, 0x10], "Read memory at 20000410, 16 bytes"),
+            (&[0x63, 0xDE, 0xAD, 0xBE, 0xEF], "Read memory: DE AD BE EF"),
             (&[0x27, 0x01], "Security access: ask for a seed"),
             (&[0x67, 0x01, 0x12, 0x34], "Security access: the seed is 12 34"),
             (&[0x27, 0x02, 0xAB, 0xCD], "Security access: try key AB CD"),
@@ -228,5 +260,8 @@ mod tests {
         }
         assert_eq!(read_request(did::VIN), [0x22, 0xF1, 0x90]);
         assert_eq!(write_request(0x0300, &[30]), [0x2E, 3, 0, 30]);
+        assert_eq!(read_memory_request(0x2000_0410, 16), [0x23, 0x24, 0x20, 0, 4, 0x10, 0, 16]);
+        assert_eq!(memory_address_and_size(&[0x24, 0x20, 0, 4, 0x10, 0, 16]), Some((0x2000_0410, 16)));
+        assert_eq!(memory_address_and_size(&[0x24, 0x20, 0, 4, 0x10, 0]), None);
     }
 }

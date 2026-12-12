@@ -460,6 +460,7 @@ impl Generator {
                     request: id(REQUEST_BASE, n),
                     response: id(RESPONSE_BASE, n),
                     dids,
+                    memory: Vec::new(),
                     key: KeyAlgorithm {
                         rotate: pick(&mut self.rng, &[0, 0, 1, 3, 4, 5, 8]),
                         xor: 1 + self.rng.below(0xFFFF) as u16,

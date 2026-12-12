@@ -3,7 +3,7 @@
 An educational 3D game (Rust + Bevy) about reverse engineering and manipulating automotive CAN bus traffic.
 See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 
-## Status: M5 ("Fleet & Gateway") done: Acts 0 to 4 are playable, with their story. M6 (Act 5, modern cars) has started: there's a CAN FD car, but no missions with it yet
+## Status: M5 ("Fleet & Gateway") done: Acts 0 to 4 are playable, with their story. M6 (Act 5, modern cars) is under way: a CAN FD car with end-to-end protection and authenticated messages, diagnostics over CAN FD (reach the ECUs even from the classic bus), and reading memory by address — but no missions with it yet
 
 | Crate | What it is |
 |---|---|
@@ -62,7 +62,7 @@ The **tap panel**'s tools unlock as you go:
 | Signals | a DBC editor | Define a signal (bits, byte order, sign, scale, offset); live decoded value; submit it as an answer; your own database, exportable as DBC |
 | Plot | SavvyCAN graphing | Your signal over time next to a known quantity (radar speed, your steering, pedals) |
 | Transmit | `cansend` / `cangen` / `canplayer` | Send a frame once or repeating; a frame builder that encodes a signal value into the bits; auto counter and auto checksum to get past a receiver's checks, and an auto MAC once you have the car's key; replay a capture |
-| UDS | `isotpsend` / `isotprecv` | Ask an ECU questions over ISO-TP: read and write data by ID, scan for IDs nobody documented, change session, unlock it with a seed and key. Answers are explained |
+| UDS | `isotpsend` / `isotprecv` | Ask an ECU questions over ISO-TP: read and write data by ID, read memory by address, scan for IDs nobody documented, change session, unlock it with a seed and key. On a CAN FD car the conversation runs over CAN FD, and the gateway re-segments it so you can still reach the ECUs from the classic bus. Answers are explained |
 | Crack | manual RE / scripts | Recover a message's rolling counter and checksum (including a hidden data ID) from captured frames, and drop them straight into Transmit. On cars that authenticate messages, check a key against the capture |
 
 Progress and your signals are saved in `~/.local/share/hacars/` (`$HACARS_DATA_DIR` overrides it).

@@ -22,6 +22,7 @@
 //! - [`procgen`]: every other make, generated from a seed
 
 pub mod diag;
+pub(crate) mod diag_router;
 pub mod driver;
 pub mod dynamics;
 pub mod ecu;

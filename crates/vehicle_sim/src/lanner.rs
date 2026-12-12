@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use can_core::{AuthSpec, BusId, CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
 
-use crate::diag::DidSource;
+use crate::diag::{DidSource, MemoryRegion};
 use crate::ids::IdsSpec;
 use crate::layout::{BusSpec, EcuKind, MessageSpec, Route, Semantic, SignalRole, VehicleLayout, open_to_diagnostics};
 use crate::reference::kestrel_diag;
@@ -33,6 +33,8 @@ pub const MEDIA: BusId = BusId(2);
 
 /// Left in the cluster's diagnostics by whoever installed the keys at the factory.
 pub const NETWORK_KEY_DID: u16 = 0x0410;
+/// Where the same key sits in the cluster's memory (ReadMemoryByAddress).
+pub const NETWORK_KEY_ADDRESS: u32 = 0x2000_0410;
 
 pub fn kestrel_lanner() -> VehicleLayout {
     let id = CanId::Standard;
@@ -43,6 +45,9 @@ pub fn kestrel_lanner() -> VehicleLayout {
         d.key.xor ^= 0x6A35;
         if d.ecu == EcuKind::Cluster {
             d.dids.push((NETWORK_KEY_DID, DidSource::NetworkKey));
+            // The same key also sits in plain memory, so ReadMemoryByAddress
+            // reaches it even if someone ever hid the data identifier.
+            d.memory.push(MemoryRegion { start: NETWORK_KEY_ADDRESS, source: DidSource::NetworkKey });
         }
     }
     let mut layout = VehicleLayout {

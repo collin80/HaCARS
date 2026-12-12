@@ -121,6 +121,11 @@ pub struct Transmitter {
 }
 
 impl Transmitter {
+    /// A transmitter for one bus. `fd` makes its diagnostic tester use CAN FD.
+    pub fn new(fd: bool) -> Self {
+        Self { tester: Tester::new(fd), ..Self::default() }
+    }
+
     /// Whether there's nothing to send, now or later.
     pub fn idle(&self) -> bool {
         self.once.is_empty() && self.jobs.is_empty() && self.replay.is_none() && self.tester.idle()

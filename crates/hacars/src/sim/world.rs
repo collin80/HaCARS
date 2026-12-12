@@ -266,7 +266,7 @@ pub struct FullCar {
 
 impl FullCar {
     fn new(vehicle: Vehicle, driver: Driver) -> Box<Self> {
-        let tx = vehicle.layout().buses.iter().map(|_| Transmitter::default()).collect();
+        let tx = vehicle.layout().buses.iter().map(|b| Transmitter::new(b.fd)).collect();
         Box::new(Self { vehicle, tx, bus: BusId::default(), only_bus: None, workshop: None, driver })
     }
 

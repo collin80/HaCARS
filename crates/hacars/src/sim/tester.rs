@@ -83,11 +83,13 @@ pub struct Tester {
     ready: Vec<CanFrame>,
 }
 
-impl Default for Tester {
-    fn default() -> Self {
+impl Tester {
+    /// A tester for one bus. `fd` makes its requests CAN FD, for an FD bus.
+    pub fn new(fd: bool) -> Self {
         let channel = |n| {
             let (tx, rx) = (REQUEST_BASE + n, RESPONSE_BASE + n);
-            let config = IsoTpConfig { padding: Some(0), ..IsoTpConfig::new(CanId::Standard(tx), CanId::Standard(rx)) };
+            let config =
+                IsoTpConfig { padding: Some(0), fd, ..IsoTpConfig::new(CanId::Standard(tx), CanId::Standard(rx)) };
             Channel { link: IsoTpLink::new(config), listening_until: SimTime::ZERO }
         };
         Self {
@@ -98,6 +100,12 @@ impl Default for Tester {
             scan: None,
             ready: Vec::new(),
         }
+    }
+}
+
+impl Default for Tester {
+    fn default() -> Self {
+        Self::new(false)
     }
 }
 

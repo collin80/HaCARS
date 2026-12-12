@@ -13,6 +13,7 @@ use can_core::uds::FUNCTIONAL_ID;
 use can_core::{Bus, BusEvent, BusId, CanFrame, CanId, MacKey, NodeId, RollingCounter, SimTime};
 
 use crate::diag::{Context, DiagServer};
+use crate::diag_router::DiagRouter;
 use crate::dynamics::{self, VehicleParams};
 use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
 use crate::ids::Ids;
@@ -107,6 +108,8 @@ pub struct Vehicle {
     rx: Vec<Vec<RxCheck>>,
     /// Indexed like `layout.diag`.
     diag: Vec<DiagServer>,
+    /// Relays diagnostics between buses of different framing (CAN FD cars).
+    router: DiagRouter,
     ids: Option<Ids>,
     vin: String,
     /// Every ECU that sends or checks authenticated messages has this one key.
@@ -150,7 +153,15 @@ impl Vehicle {
             buses,
             tx,
             rx,
-            diag: layout.diag.iter().map(DiagServer::new).collect(),
+            diag: layout
+                .diag
+                .iter()
+                .map(|d| {
+                    let fd = layout.bus_of(d.ecu).is_some_and(|b| layout.buses[b.index()].fd);
+                    DiagServer::new(d, fd)
+                })
+                .collect(),
+            router: DiagRouter::new(&layout),
             ids: layout.ids.map(Ids::new),
             vin: make_vin(&layout.make, &layout.model, config.seed),
             key: MacKey::new(key),
@@ -285,6 +296,9 @@ impl Vehicle {
                 self.forward(event);
                 self.deliver(event);
                 self.diagnose(event);
+                if !self.router.is_empty() {
+                    self.router.on_frame(event.bus, &event.frame, event.timestamp);
+                }
             }
         }
         self.send_diagnostics();
@@ -319,6 +333,9 @@ impl Vehicle {
             return;
         }
         for r in self.layout.routes.iter().filter(|r| r.from == event.bus && r.id == event.frame.id()) {
+            if self.router.handles(r.from, r.to, r.id) {
+                continue; // a diagnostic relay re-segments this one, so don't copy it raw
+            }
             self.buses[r.to.index()].submit(event.frame, event.timestamp + GATEWAY_DELAY, GATEWAY_NODE);
             self.stats.frames_forwarded += 1;
         }
@@ -352,6 +369,14 @@ impl Vehicle {
             for frame in frames.drain(..) {
                 self.buses[bus.index()].submit(frame, self.now, spec.ecu.node_id());
                 self.stats.frames_sent_by_ecus += 1;
+            }
+        }
+        if !self.router.is_empty() {
+            let mut routed = Vec::new();
+            self.router.poll(self.now, &mut routed);
+            for (bus, frame) in routed {
+                self.buses[bus.index()].submit(frame, self.now, GATEWAY_NODE);
+                self.stats.frames_forwarded += 1;
             }
         }
     }

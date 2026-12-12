@@ -2,7 +2,7 @@
 //! answers (`isotpsend` and `isotprecv` with the bytes explained).
 
 use bevy_egui::egui::{self, RichText, Ui};
-use can_core::uds::{self, did, hex, read_request, sid, write_request};
+use can_core::uds::{self, did, hex, read_memory_request, read_request, sid, write_request};
 
 use super::tools::TxCommand;
 use super::{ATTACKER, BAD, DIM, GOOD, UiState, WARN};
@@ -25,6 +25,8 @@ pub(super) struct DiagDraft {
     value: String,
     key: String,
     raw: String,
+    mem_addr: String,
+    mem_size: String,
     /// The XOR calculator's two inputs.
     xor: [String; 2],
 }
@@ -37,6 +39,8 @@ impl Default for DiagDraft {
             value: String::new(),
             key: String::new(),
             raw: "22 F1 90".into(),
+            mem_addr: "20000410".into(),
+            mem_size: "16".into(),
             xor: Default::default(),
         }
     }
@@ -52,6 +56,10 @@ pub(super) fn parse_hex(text: &str) -> Option<Vec<u8>> {
 
 fn parse_did(text: &str) -> Option<u16> {
     u16::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok()
+}
+
+fn parse_addr(text: &str) -> Option<u32> {
+    u32::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok()
 }
 
 fn target_label(t: Target) -> String {
@@ -147,6 +155,20 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, cmds:
         }
     });
     ui.horizontal(|ui| {
+        ui.label("Read memory");
+        hex_field(ui, &mut d.mem_addr, 80.0, "20000410");
+        ui.label("for");
+        ui.add(egui::TextEdit::singleline(&mut d.mem_size).desired_width(40.0).font(egui::TextStyle::Monospace));
+        ui.label("bytes");
+        let read = parse_addr(&d.mem_addr).zip(d.mem_size.trim().parse::<u16>().ok().filter(|&s| s > 0));
+        let button = ui.add_enabled(read.is_some(), egui::Button::new("Read mem"));
+        if button.on_hover_text("23 and an address: some ECUs leave memory wide open").clicked()
+            && let Some((address, size)) = read
+        {
+            ask(read_memory_request(address, size));
+        }
+    });
+    ui.horizontal(|ui| {
         ui.label("Or raw");
         hex_field(ui, &mut d.raw, 200.0, "22 F1 90");
         let raw = parse_hex(&d.raw);
@@ -227,5 +249,7 @@ mod tests {
         }
         assert_eq!(parse_did("0xF190"), Some(0xF190));
         assert_eq!(parse_did("1F190"), None);
+        assert_eq!(parse_addr("20000410"), Some(0x2000_0410));
+        assert_eq!(parse_addr("0x2000"), Some(0x2000));
     }
 }

@@ -71,6 +71,18 @@ impl KeyAlgorithm {
     }
 }
 
+/// A stretch of an ECU's memory, readable with ReadMemoryByAddress. The bytes
+/// come from a [`DidSource`], so a region can expose the same secret a data
+/// identifier does — reached a different way.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemoryRegion {
+    pub start: u32,
+    pub source: DidSource,
+}
+
+/// The most bytes one ReadMemoryByAddress request returns.
+pub const MAX_MEMORY_READ: u32 = 255;
+
 /// One ECU's diagnostic interface in a make's layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiagSpec {
@@ -78,6 +90,8 @@ pub struct DiagSpec {
     pub request: CanId,
     pub response: CanId,
     pub dids: Vec<(u16, DidSource)>,
+    /// Memory ReadMemoryByAddress can reach. Empty on most ECUs.
+    pub memory: Vec<MemoryRegion>,
     pub key: KeyAlgorithm,
 }
 
@@ -103,8 +117,8 @@ pub struct DiagServer {
 }
 
 impl DiagServer {
-    pub(crate) fn new(spec: &DiagSpec) -> Self {
-        let config = IsoTpConfig { padding: Some(0xAA), ..IsoTpConfig::new(spec.response, spec.request) };
+    pub(crate) fn new(spec: &DiagSpec, fd: bool) -> Self {
+        let config = IsoTpConfig { padding: Some(0xAA), fd, ..IsoTpConfig::new(spec.response, spec.request) };
         Self {
             link: IsoTpLink::new(config),
             session: Session::Default,
@@ -185,6 +199,7 @@ impl DiagServer {
                 _ => Err(Nrc::IncorrectLength),
             },
             sid::READ_DATA => self.read(body, ctx).map(Some),
+            sid::READ_MEMORY => self.read_memory(body, ctx).map(Some),
             sid::SECURITY_ACCESS => self.security(body, now, ctx).map(Some),
             sid::WRITE_DATA => self.write(body, ctx).map(Some),
             _ => Err(Nrc::ServiceNotSupported),
@@ -209,6 +224,25 @@ impl DiagServer {
         }
         // Asking for several is fine as long as one of them exists.
         if out.len() > 1 { Ok(out) } else { Err(Nrc::RequestOutOfRange) }
+    }
+
+    /// ReadMemoryByAddress: like reading a data identifier, but by raw address.
+    /// Open, like reading is, which is exactly how a secret in memory leaks.
+    fn read_memory(&self, body: &[u8], ctx: &Context) -> Result<Vec<u8>, Nrc> {
+        let (address, size) = uds::memory_address_and_size(body).ok_or(Nrc::IncorrectLength)?;
+        if size == 0 || size > MAX_MEMORY_READ {
+            return Err(Nrc::RequestOutOfRange);
+        }
+        for region in &ctx.spec.memory {
+            let bytes = value_of(&region.source, ctx);
+            let end = region.start + bytes.len() as u32;
+            let last = address.checked_add(size).ok_or(Nrc::RequestOutOfRange)?;
+            if address >= region.start && last <= end {
+                let from = (address - region.start) as usize;
+                return Ok([&[sid::READ_MEMORY + sid::RESPONSE], &bytes[from..from + size as usize]].concat());
+            }
+        }
+        Err(Nrc::RequestOutOfRange)
     }
 
     fn security(&mut self, body: &[u8], now: SimTime, ctx: &mut Context) -> Result<Vec<u8>, Nrc> {

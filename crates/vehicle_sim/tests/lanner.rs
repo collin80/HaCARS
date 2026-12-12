@@ -6,7 +6,7 @@ use std::time::Duration;
 use can_core::auth::noisy_tail;
 use can_core::isotp::{IsoTpConfig, IsoTpLink};
 use can_core::{BusEvent, BusId, CanFrame, CanId, MacKey, find_checksums, find_counters};
-use vehicle_sim::lanner::{BODY, DRIVE, MEDIA, NETWORK_KEY_DID, kestrel_lanner};
+use vehicle_sim::lanner::{BODY, DRIVE, MEDIA, NETWORK_KEY_ADDRESS, NETWORK_KEY_DID, kestrel_lanner};
 use vehicle_sim::reference::kestrel_sparrow;
 use vehicle_sim::{DemoDriver, DriverInput, LayoutError, RejectReason, Semantic, TurnStalk, Vehicle, VehicleConfig};
 
@@ -280,6 +280,80 @@ fn the_cluster_gives_the_key_away() {
     // The other ECUs don't know that ID.
     let has = |d: &&vehicle_sim::diag::DiagSpec| d.dids.iter().any(|(n, _)| *n == NETWORK_KEY_DID);
     assert_eq!(kestrel_lanner().diag.iter().filter(has).count(), 1);
+}
+
+/// The cluster answers in CAN FD on its own bus; the gateway reassembles that
+/// and re-sends it as classic frames for a tester on the classic radio bus.
+#[test]
+fn the_gateway_re_segments_diagnostics_across_framing() {
+    let mut v = lanner(3);
+    let (tx, rx) = (CanId::Standard(0x7E3), CanId::Standard(0x7EB));
+    let mut link = IsoTpLink::new(IsoTpConfig::new(tx, rx)); // a classic tester on the radio bus
+    let [hi, lo] = NETWORK_KEY_DID.to_be_bytes();
+    link.send(&[0x22, hi, lo], v.now()).unwrap();
+    let (mut body_fd, mut media_classic, mut answer) = (false, false, None);
+    for _ in 0..300 {
+        let (mut frames, mut out) = (Vec::new(), Vec::new());
+        link.poll(v.now(), &mut frames).unwrap();
+        for f in frames {
+            v.inject(MEDIA, f);
+        }
+        v.advance(MS, &DriverInput::default(), &mut out);
+        for e in out.iter().filter(|e| e.frame.id() == rx) {
+            match e.bus {
+                BODY => body_fd |= e.frame.is_fd(),
+                MEDIA => {
+                    media_classic |= !e.frame.is_fd();
+                    answer = link.on_frame(&e.frame, e.timestamp).or(answer);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(body_fd, "the cluster answers in CAN FD on its own bus");
+    assert!(media_classic, "the radio bus carries only classic frames");
+    assert_eq!(answer, Some(Ok([&[0x62, hi, lo], &v.network_key()[..]].concat())));
+}
+
+/// ReadMemoryByAddress reaches the key just as the data identifier does.
+#[test]
+fn the_key_can_be_read_from_memory() {
+    use can_core::uds::read_memory_request;
+    let mut v = lanner(5);
+    let (tx, rx) = (CanId::Standard(0x7E3), CanId::Standard(0x7EB));
+    let mut link = IsoTpLink::new(IsoTpConfig::new(tx, rx));
+    link.send(&read_memory_request(NETWORK_KEY_ADDRESS, 16), v.now()).unwrap();
+    let mut answer = None;
+    for _ in 0..200 {
+        let (mut frames, mut out) = (Vec::new(), Vec::new());
+        link.poll(v.now(), &mut frames).unwrap();
+        for f in frames {
+            v.inject(DRIVE, f); // from the drive bus, forwarded to the cluster
+        }
+        v.advance(MS, &DriverInput::default(), &mut out);
+        for e in out.iter().filter(|e| e.bus == DRIVE && e.frame.id() == rx) {
+            answer = link.on_frame(&e.frame, e.timestamp).or(answer);
+        }
+    }
+    assert_eq!(answer, Some(Ok([&[0x63], &v.network_key()[..]].concat())));
+
+    // A neighbouring address, or another ECU, has nothing to give.
+    let mut v = lanner(5);
+    let mut link = IsoTpLink::new(IsoTpConfig::new(tx, rx));
+    link.send(&read_memory_request(NETWORK_KEY_ADDRESS + 8, 16), v.now()).unwrap();
+    let mut answer = None;
+    for _ in 0..200 {
+        let (mut frames, mut out) = (Vec::new(), Vec::new());
+        link.poll(v.now(), &mut frames).unwrap();
+        for f in frames {
+            v.inject(BODY, f);
+        }
+        v.advance(MS, &DriverInput::default(), &mut out);
+        for e in out.iter().filter(|e| e.bus == BODY && e.frame.id() == rx) {
+            answer = link.on_frame(&e.frame, e.timestamp).or(answer);
+        }
+    }
+    assert_eq!(answer, Some(Ok(vec![0x7F, 0x23, 0x31])), "reading past the key is refused");
 }
 
 /// The player's first clue: bytes at the end that no checksum explains.
