@@ -1,7 +1,9 @@
 //! The physical state of a car and the driver's inputs.
 
+use serde::{Deserialize, Serialize};
+
 /// The position of the selector lever.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GearSelector {
     #[default]
     Park,
@@ -11,7 +13,7 @@ pub enum GearSelector {
 }
 
 /// The gear the transmission is actually in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Gear {
     Park,
     Reverse,
@@ -43,7 +45,7 @@ impl Gear {
 }
 
 /// Turn-signal stalk position.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TurnStalk {
     #[default]
     Off,
@@ -72,7 +74,7 @@ impl TurnStalk {
 }
 
 /// What the driver (AI, script or player) is doing with the controls.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DriverInput {
     /// Accelerator pedal, 0..=1.
     pub throttle: f64,
@@ -90,7 +92,7 @@ pub struct DriverInput {
 
 /// The car's true physical state. Sensors read this directly. Everything
 /// else learns about it only through the bus.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VehicleState {
     /// Signed: negative when reversing.
     pub speed_mps: f64,

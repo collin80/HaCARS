@@ -1,0 +1,12 @@
+[package]
+name = "hacars_server"
+description = "Runs the worlds of HaCARs for players on other computers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+hacars_world.workspace = true
+
+[lints]
+workspace = true

@@ -5,6 +5,7 @@
 //! within a second. It only takes part in conversations it started: a
 //! real tool on the bridge sends its own flow control.
 
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 use std::time::Duration;
@@ -25,7 +26,7 @@ const LISTEN: Duration = Duration::from_secs(2);
 const PATIENCE: Duration = Duration::from_secs(1);
 const KEEPALIVE: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {
     /// One ECU: 0 is 7E0, answering on 7E8.
     Ecu(u8),
@@ -42,7 +43,7 @@ impl Target {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Entry {
     Request(Vec<u8>),
     Response(Vec<u8>),
@@ -52,7 +53,7 @@ pub enum Entry {
 }
 
 /// A line of the conversation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
     pub at: SimTime,
     pub id: CanId,

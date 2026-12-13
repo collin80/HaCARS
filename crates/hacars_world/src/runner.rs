@@ -32,6 +32,9 @@ const GOAL_TICK: Duration = Duration::from_millis(10);
 /// The longest time a mission counts at once, so that a stall proves nothing.
 const MAX_GOAL_TICK: Duration = Duration::from_millis(250);
 
+/// How often to look whether somebody has come, when nobody is there.
+const DESERTED_NAP: Duration = Duration::from_millis(20);
+
 struct SimShared {
     session: Session,
     /// The client whose view the bridges follow.
@@ -101,6 +104,28 @@ pub struct LocalLink {
     client: ClientId,
 }
 
+impl LocalLink {
+    /// See [`Session::set_away`].
+    pub fn set_away(&self, away: bool) {
+        self.handle.lock().session.set_away(self.client, away);
+    }
+
+    /// See [`Session::resume`].
+    pub fn resume(&self, seen: Option<u64>) -> u32 {
+        self.handle.lock().session.resume(self.client, seen)
+    }
+
+    /// See [`Session::confirm`].
+    pub fn confirm(&self, seen: u64) {
+        self.handle.lock().session.confirm(self.client, seen);
+    }
+
+    /// See [`Session::update_over`].
+    pub fn update_over(&self, connection: u32) -> Option<Update> {
+        self.handle.lock().session.update_over(self.client, connection)
+    }
+}
+
 impl Link for LocalLink {
     fn send(&self, command: Command) {
         self.handle.lock().session.handle(self.client, command);
@@ -165,6 +190,12 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>)
         let mut g = lock(&shared);
         if g.shutdown {
             return;
+        }
+        if g.session.deserted() {
+            drop(g);
+            std::thread::sleep(DESERTED_NAP);
+            (last, owed) = (Instant::now(), Duration::ZERO);
+            continue;
         }
 
         let now = Instant::now();

@@ -12,6 +12,7 @@
 //! itself (see [`can_core::solve`] for working those out). With the car's key it
 //! can also carry a MAC (see [`can_core::auth`]).
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -21,7 +22,7 @@ use vehicle_sim::Vehicle;
 use super::tester::Tester;
 
 /// A field that counts up on every send, to satisfy a rolling-counter check.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AutoCounter {
     pub def: SignalDef,
     /// The next value to write. Seed it from the counter seen on the bus so the
@@ -42,14 +43,14 @@ impl AutoCounter {
 }
 
 /// Writes a MAC on every send.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct AutoAuth {
     pub spec: AuthSpec,
     pub key: MacKey,
 }
 
 /// A frame sent repeatedly at a fixed period.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TxJob {
     /// The base payload. The counter, MAC and checksum are stamped onto a copy.
     pub frame: CanFrame,
@@ -97,7 +98,7 @@ pub struct Replay {
 }
 
 /// A read-only view of a running job, for the UI.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct TxJobView {
     pub serial: u32,
     pub id: can_core::CanId,

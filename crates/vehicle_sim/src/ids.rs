@@ -15,6 +15,7 @@
 //!
 //! So a flood is caught within a second, and a few well-chosen frames are not.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
@@ -44,7 +45,7 @@ impl Default for IdsSpec {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AlertKind {
     /// A message came more often than its sender sends it.
     TooFast,
@@ -56,7 +57,7 @@ pub enum AlertKind {
     Diagnostics,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alert {
     pub at: SimTime,
     pub bus: BusId,

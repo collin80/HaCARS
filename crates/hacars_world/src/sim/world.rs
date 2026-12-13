@@ -14,6 +14,7 @@
 //! frame lights the indicators of that car, and only that car. Tapping a car
 //! mid-drive starts its buses on the world's clock, already in gear and at speed.
 
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,7 +55,7 @@ const REPLAN: Duration = Duration::from_millis(10);
 /// Planned route length kept ahead of each car.
 const ROUTE_AHEAD_M: f64 = 320.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Body {
     Hatchback,
     Sedan,
@@ -73,12 +74,28 @@ impl Body {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CarLook {
     pub body: Body,
     /// Linear-ish sRGB paint colour.
     pub color: [f32; 3],
     pub color_name: &'static str,
+}
+
+/// A look as it arrives in a message.
+#[derive(Deserialize)]
+struct SentLook {
+    body: Body,
+    color: [f32; 3],
+    color_name: String,
+}
+
+impl<'de> Deserialize<'de> for CarLook {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let SentLook { body, color, color_name } = SentLook::deserialize(d)?;
+        let paint = PAINTS.iter().find(|(name, _)| *name == color_name);
+        Ok(Self { body, color, color_name: paint.map_or("painted", |(name, _)| name) })
+    }
 }
 
 impl CarLook {
@@ -138,7 +155,7 @@ const PAINTS: [(&str, [f32; 3]); 11] = [
     ("red", [0.78, 0.14, 0.12]),
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lamps {
     pub head: bool,
     /// Lit right now (indicators flash).
@@ -148,7 +165,7 @@ pub struct Lamps {
 }
 
 /// What its engine is doing, as far as you'd hear.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum EngineView {
     Real {
         rpm: f64,
@@ -159,7 +176,7 @@ pub enum EngineView {
 }
 
 /// Everything the renderer and the world UI need about one car.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CarView {
     pub id: CarId,
     pub x: f64,
@@ -181,7 +198,7 @@ pub struct CarView {
 }
 
 /// One bus of the tapped car, as the bus switcher lists it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BusInfo {
     pub name: String,
     pub bitrate: u32,
@@ -194,7 +211,7 @@ pub struct BusInfo {
 }
 
 /// Everything the HUD and tools need about the tapped car being viewed.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CarSnapshot {
     pub now: SimTime,
     /// Map position (x east, y north) and heading.

@@ -1,0 +1,122 @@
+//! A session on another computer.
+//!
+//! The [`server`] keeps one session for each team. A [`client`] is a
+//! [`Link`](crate::link::Link) to one of them, so the game can't tell the difference.
+//!
+//! Both begin by sending [`MAGIC`] and the [`VERSION`]. After that come messages: four
+//! bytes of length, then the message in postcard's format. It isn't encrypted, and
+//! whoever knows a team's name can join it, so it's for networks one trusts.
+
+pub mod bridge;
+pub mod check;
+pub mod client;
+pub mod server;
+mod smooth;
+
+use std::io::{self, Read, Write};
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::link::{Command, Update};
+
+/// Where a server listens unless it's told otherwise.
+pub const PORT: u16 = 7228;
+
+const MAGIC: [u8; 6] = *b"HaCARs";
+/// Goes up whenever a message changes, or anything a message is made of.
+pub const VERSION: u16 = 1;
+
+/// The longest messages taken. The save and a replay go up, the traffic comes down.
+const MAX_TO_SERVER: u32 = 8 << 20;
+const MAX_TO_CLIENT: u32 = 64 << 20;
+/// Before a client is let in, it has little to say.
+const MAX_HELLO: u32 = 4096;
+
+/// How often a client is told how things are.
+const UPDATE_EVERY: Duration = Duration::from_millis(33);
+/// A client says something at least this often...
+const PING_EVERY: Duration = Duration::from_secs(1);
+/// ...and whoever hears nothing for this long takes the connection for lost.
+const SILENCE: Duration = Duration::from_secs(5);
+
+/// The longest name of a person or a team, in characters.
+pub const MAX_NAME: usize = 24;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Hello {
+    /// See [`Campaign::fingerprint`](crate::mission::data::Campaign::fingerprint).
+    missions: u64,
+    name: String,
+    team: String,
+    /// From the last [`ToClient::Welcome`], to get back in as the same client, and how far
+    /// it got in the traffic ([`Update::seen`]).
+    ticket: Option<u64>,
+    seen: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+enum ToServer {
+    /// Sent regularly, with the last [`Update::seen`].
+    Ping(u64),
+    Command(Box<Command>),
+    /// This client won't be back.
+    Bye,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+enum ToClient {
+    Welcome { ticket: u64 },
+    Refused(String),
+    Update(Box<Update>),
+}
+
+/// A name fit to be shown: one line, not too long. `None` if nothing is left of it.
+pub fn clean_name(name: &str) -> Option<String> {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let name: String = name.trim().chars().take(MAX_NAME).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+fn greet(stream: &mut impl Write) -> io::Result<()> {
+    let mut greeting = [0; 8];
+    greeting[..6].copy_from_slice(&MAGIC);
+    greeting[6..].copy_from_slice(&VERSION.to_le_bytes());
+    stream.write_all(&greeting)
+}
+
+/// The other side's version. `None` if it's something else altogether.
+fn greeted(stream: &mut impl Read) -> io::Result<Option<u16>> {
+    let mut greeting = [0; 8];
+    stream.read_exact(&mut greeting)?;
+    Ok((greeting[..6] == MAGIC).then(|| u16::from_le_bytes([greeting[6], greeting[7]])))
+}
+
+fn write_message(stream: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
+    let mut bytes = postcard::to_extend(message, vec![0; 4]).map_err(io::Error::other)?;
+    let len = u32::try_from(bytes.len() - 4).map_err(io::Error::other)?;
+    bytes[..4].copy_from_slice(&len.to_le_bytes());
+    stream.write_all(&bytes)
+}
+
+fn read_message<T: DeserializeOwned>(stream: &mut impl Read, limit: u32) -> io::Result<T> {
+    let bad = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
+    let mut len = [0; 4];
+    stream.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len);
+    if len > limit {
+        return Err(bad(format!("a message of {len} bytes, with {limit} allowed")));
+    }
+    // It grows as the bytes come, so that a number alone can't claim the memory.
+    let mut bytes = Vec::new();
+    stream.take(u64::from(len)).read_to_end(&mut bytes)?;
+    if bytes.len() < len as usize {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    postcard::from_bytes(&bytes).map_err(|e| bad(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests;

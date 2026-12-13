@@ -48,7 +48,7 @@ pub struct ScenePlugin;
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_sun)
-            .add_systems(Update, build_city().in_set(FrameSet::Start).after(crate::game::start_pending))
+            .add_systems(Update, build_city().in_set(FrameSet::Start).after(crate::game::follow))
             .add_systems(Update, update_traffic_lights.in_set(FrameSet::Apply));
     }
 }

@@ -200,7 +200,7 @@ hacars/
 | **M7** | Story & Polish | Campaign story layered onto missions, audio, day/night, save/load, settings, DBC export | Ready to show other people |
 | **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14) | Release builds on all three platforms |
 | **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Built 2026-12-12* | Everything in the game can be reached without command-line options or a restart |
-| **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Steps 1 to 4 of 6 done* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
+| **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Steps 1 to 5 of 6 done* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
 | **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Not scheduled* | A room of people can compete for an afternoon with nobody looking after the server |
 
 **M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
@@ -423,7 +423,16 @@ hacars/
     - The first to touch the controls gets the driver's seat. It's freed when they leave it or disconnect, and then nobody's foot is on a pedal.
     - Removing a tap that a teammate is viewing asks again first. Periodic transmit jobs have numbers, so that two people can't stop each other's by accident.
     - What teammates do to the clock, the seat and the mission shows in the status bar. `HACARS_TEAMMATE=1` connects a scripted one, to see all this.
-    - Left for step 5: a client that joins a game, or whose teammate starts another mission, has to follow it there, and leaving must not end it for the others.
+  - **Step 5: the network.** `hacars_server` keeps one session for each team, and `hacars --connect` or "Join a server" on the title screen joins one. All of it is in `hacars_world::net`, and the game sees only another `Link`.
+    - Messages are serde types in postcard's format, over TCP, with plain threads. Both sides first say their protocol version (`net::VERSION`, to be raised by hand with every change to a message) and then compare a fingerprint of the mission files.
+    - A client gets 30 updates a second, with every frame on the tapped buses. That's 150 to 190 kB/s. It moves the cars smoothly between them.
+    - The client says how many frames have arrived, and the server keeps the rest. After a broken connection it goes on from there, so captures have no gaps. News on its way at that moment, such as "solved", can be lost; the state it's about can't. A client's place is kept for two minutes and a team's game for four hours. A world that nobody is in stands still.
+    - What a client asks while there's no connection is dropped rather than done later.
+    - **The game follows the session.** It asks for a start, and changes over when an update says that something else is being played. One's own start, a teammate's and joining late are all the same. Leaving the team starts a session in the process again.
+    - The save is written by whoever opened it, as long as the session plays with it, whoever in the team started the mission. Others can keep a copy from the menu. After leaving a team and coming back one is a guest, because the team's copy may be the older one.
+    - The SocketCAN bridge is the client's. It spreads the frames out again: 10 ms apart on the bus is 8.5 to 11.4 ms apart on vcan0. The server has no bridge yet.
+    - `net/check.rs` corrects or refuses what no window of the game would send. A test feeds a session thousands of nonsensical commands, some with a flipped byte.
+    - Now limited in the local game as well: a bus queues at most 2000 frames, and 100 periodic jobs can run on it.
   - Still given away, for M11 to deal with: the true state of the tapped car (the radar, plots and sounds use it), and `real_lamps` and `engine`, which tell a tapped car from the others. The mission files with their fixed answers are in the game as well.
 
 ---
@@ -634,7 +643,7 @@ Behind the title: the city with its traffic and a slow camera, with nothing tapp
    - When two people change the same thing, the server takes them in the order they arrive, and everyone sees the result. Untapping a car that a teammate is viewing needs a warning.
    - Someone who joins late gets the session's current state, but captures begin when they join.
    - This can be built and tested without a network, as two clients in one process.
-5. **The network.** A `hacars_server` program and `hacars --connect host:port`. TCP and plain threads, since a local network is fast enough and nothing may be lost. Messages are serde types in a compact binary format, with a protocol version checked on connecting.
+5. *(done)* **The network.** A `hacars_server` program and `hacars --connect host:port`. TCP and plain threads, since a local network is fast enough and nothing may be lost. Messages are serde types in a compact binary format, with a protocol version checked on connecting.
    - Both sides build the city from its number, so only the cars are sent.
    - Car positions go out about 20 to 30 times a second, and the client smooths between them. Bus events are batched, but every one on a client's tapped buses is sent, each with its simulation time, so the tools see exact timing.
    - A client that loses its connection gets its session back when it returns.

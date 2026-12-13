@@ -6,11 +6,12 @@
 //! Several clients can be connected. What they share is in [`Session`], and what
 //! each has for itself in `Client`.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use can_core::{BusEvent, BusId, CanFrame, CanId, SimTime};
+use can_core::{BusEvent, BusId, CanFrame, CanId, NodeId, SimTime};
 use vehicle_sim::lanner::{CLUSTER_FIRMWARE, cluster_update};
 use vehicle_sim::{DriverInput, VehicleOutputs, VehicleState};
 
@@ -18,7 +19,7 @@ use crate::link::{
     Answer, ClientId, ClientInfo, Command, DiagCommand, News, Notebook, Play, Seat, Start, TapInfo, TapNote,
     TimeCommand, TxCommand, Update,
 };
-use crate::mission::data::{Campaign, Check, Goal, Mission, semantic};
+use crate::mission::data::{Campaign, Check, Choice, Goal, Mission, semantic};
 use crate::mission::grade::{self, Verdict};
 use crate::mission::progress::PlayerSignal;
 use crate::sim::roads::RoadNetwork;
@@ -30,10 +31,15 @@ use crate::sim::world::{CarId, FullCar, World};
 const MAX_WAITING: usize = 200_000;
 /// Milliseconds advanced by one press of the step key.
 const STEP_MS: u32 = 10;
+const MAX_PENDING_STEPS: u32 = 1000;
+/// Limits on what a team can keep going. Nobody should meet them.
+const MAX_JOBS: usize = 100;
+const MAX_ONCE: usize = 1000;
+pub const MAX_SIGNALS: usize = 5000;
 
 pub const SPEEDS: [f64; 6] = [0.1, 0.25, 0.5, 1.0, 2.0, 4.0];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SimControl {
     pub paused: bool,
     /// Sim seconds per wall-clock second.
@@ -73,7 +79,7 @@ impl SimControl {
             TimeCommand::TogglePause => self.paused = !self.paused,
             TimeCommand::Step => {
                 self.paused = true;
-                self.pending_steps += STEP_MS;
+                self.pending_steps = (self.pending_steps + STEP_MS).min(MAX_PENDING_STEPS);
             }
             TimeCommand::Faster => self.faster(),
             TimeCommand::Slower => self.slower(),
@@ -83,7 +89,7 @@ impl SimControl {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Failure {
     /// Intrusion detection raised an alert in a mission that must stay quiet.
     Noticed,
@@ -92,7 +98,7 @@ pub enum Failure {
 }
 
 /// How far the player is in a mission.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MissionState {
     pub id: String,
     pub done: Vec<bool>,
@@ -149,6 +155,8 @@ const OUTDATED_FOR: Duration = Duration::from_millis(250);
 struct Client {
     id: ClientId,
     name: String,
+    /// It lost its connection, and may come back.
+    away: bool,
     /// The tapped car it's looking at. If the tap is gone, it sees the first one there is.
     car: Option<CarId>,
     /// The bus it looks at on each car, if not the usual one.
@@ -156,6 +164,12 @@ struct Client {
     /// How many frames it has seen go by, whether it took them or lost them.
     read: u64,
     lost: u64,
+    /// How many have surely arrived. The rest are kept, in case they have to be sent again.
+    confirmed: u64,
+    /// Whether it says what has arrived. In this process, everything does.
+    confirms: bool,
+    /// Counts its connections. Only the last may take updates.
+    connection: u32,
     /// What it hasn't been told yet.
     news: Vec<News>,
     /// The version of the notebook it has.
@@ -169,6 +183,8 @@ pub struct Session {
     mission: Option<MissionState>,
     /// Counts the starts.
     run: u32,
+    play: Play,
+    started_by: Option<ClientId>,
     city: u64,
     /// The car that the mission is about, and that answers are graded against.
     subject: Option<CarId>,
@@ -192,6 +208,8 @@ pub struct Session {
     /// The traffic that some client hasn't seen yet, and how many frames came before it.
     waiting: VecDeque<(CarId, BusEvent)>,
     gone: u64,
+    /// The same count when this game began.
+    began: u64,
 }
 
 impl Session {
@@ -203,6 +221,8 @@ impl Session {
             control: SimControl::default(),
             mission: None,
             run: 0,
+            play: Play::Nothing,
+            started_by: None,
             city,
             subject: None,
             flees_at: None,
@@ -217,6 +237,7 @@ impl Session {
             taps_named: 0,
             waiting: VecDeque::new(),
             gone: 0,
+            began: 0,
         }
     }
 
@@ -227,10 +248,14 @@ impl Session {
         self.clients.push(Client {
             id,
             name: name.into(),
+            away: false,
             car: self.world.active(),
             buses: HashMap::new(),
             read: self.gone + self.waiting.len() as u64,
             lost: 0,
+            confirmed: self.gone + self.waiting.len() as u64,
+            confirms: false,
+            connection: 0,
             news: Vec::new(),
             notebook: 0,
         });
@@ -244,6 +269,51 @@ impl Session {
         self.tell_others(id, "left");
         self.clients.retain(|c| c.id != id);
         self.forget_seen();
+    }
+
+    /// Notes that a client's connection was lost, or that it's back. It keeps its view,
+    /// and the traffic waits for it.
+    pub fn set_away(&mut self, id: ClientId, away: bool) {
+        let Some(client) = self.client_mut(id).filter(|c| c.away != away) else { return };
+        client.away = away;
+        // What was on its way to it may be lost.
+        client.notebook = 0;
+        if away {
+            self.leave_seat(id);
+        }
+        self.tell_others(id, if away { "lost the connection" } else { "is back" });
+    }
+
+    /// Begins a connection over which things can get lost, for a client that has got as
+    /// far as frame `seen`. Returns the connection's number, for [`update_over`](Self::update_over).
+    pub fn resume(&mut self, id: ClientId, seen: Option<u64>) -> u32 {
+        let began = self.began;
+        let Some(client) = self.client_mut(id) else { return 0 };
+        client.confirms = true;
+        if let Some(seen) = seen {
+            client.read = seen.max(began).min(client.read);
+        }
+        client.connection += 1;
+        client.connection
+    }
+
+    /// Notes that a client has got every frame up to number `seen`.
+    pub fn confirm(&mut self, id: ClientId, seen: u64) {
+        if let Some(client) = self.client_mut(id) {
+            client.confirmed = seen.min(client.read).max(client.confirmed);
+        }
+        self.forget_seen();
+    }
+
+    /// An [`update`](Self::update) for a connection, unless there has been a newer one.
+    pub fn update_over(&mut self, id: ClientId, connection: u32) -> Option<Update> {
+        self.client(id).filter(|c| c.connection == connection)?;
+        self.update(id)
+    }
+
+    /// Whether nobody is there to play. The world waits for them.
+    pub fn deserted(&self) -> bool {
+        self.clients.iter().all(|c| c.away)
     }
 
     /// Tells everybody else what `who` did, like "paused".
@@ -350,17 +420,38 @@ impl Session {
             }
             Command::Transmit { car, bus, command } => {
                 let now = self.world.now();
-                if let Some(tx) = self.world.transmitter(car, bus) {
+                let Some(tx) = self.world.transmitter(car, bus) else { return };
+                let full = match command {
+                    TxCommand::Start(_) => tx.jobs.len() >= MAX_JOBS,
+                    TxCommand::SendOnce(_) => tx.once.len() >= MAX_ONCE,
+                    _ => false,
+                };
+                if full {
+                    self.refuse(from, "Too much is being sent on this bus already.".into());
+                } else {
                     transmit(tx, now, command);
+                }
+            }
+            Command::Inject { car, bus, frames } => {
+                for frame in frames {
+                    self.world.inject(car, bus, frame, NodeId::EXTERNAL);
                 }
             }
             Command::Answer { objective, answer } => self.answer(from, objective, answer),
             Command::Hint(objective) => self.hint(objective),
+            Command::KeepSignal(_) if self.notebook.progress.signals.len() >= MAX_SIGNALS => {
+                self.refuse(from, "There are too many saved signals.".into());
+            }
             Command::KeepSignal(signal) => self.write(|n| n.progress.remember_signal(signal)),
             Command::ForgetSignal(signal) => self.write(|n| n.progress.signals.retain(|s| *s != signal)),
-            Command::Decide { choice, option } => self.write(|n| {
-                n.progress.choices.insert(choice, option);
-            }),
+            Command::Decide { choice, option } => {
+                let asked = |c: &Choice| c.id == choice && c.options.iter().any(|o| o.id == option);
+                if self.campaign.missions().filter_map(|(_, m)| m.choice.as_ref()).any(asked) {
+                    self.write(|n| {
+                        n.progress.choices.insert(choice, option);
+                    });
+                }
+            }
             Command::NoteTap(id, note) => {
                 if self.notebook.taps.contains_key(&id) {
                     self.write(|n| {
@@ -422,6 +513,9 @@ impl Session {
         let skip = client.read.saturating_sub(self.gone) as usize;
         client.lost += self.gone.saturating_sub(client.read);
         client.read = end;
+        if !client.confirms {
+            client.confirmed = end;
+        }
         let events = self.waiting.range(skip..).copied().collect();
         let news = std::mem::take(&mut client.news);
         let events_dropped = client.lost;
@@ -435,6 +529,9 @@ impl Session {
         let tx = view.and_then(|(car, bus)| world.car(car)?.full()?.tx.get(bus.index()));
         Some(Update {
             run: self.run,
+            play: self.play.clone(),
+            city: self.city,
+            started_by: self.started_by,
             you: id,
             clients: self.clients.iter().map(|c| self.describe(c)).collect(),
             seat: world.player_input().map(|input| Seat { driver: self.driver, input: input.clone() }),
@@ -453,19 +550,25 @@ impl Session {
             diag_log: tx.map(|tx| tx.tester.log().cloned().collect()).unwrap_or_default(),
             keeping_alive: tx.and_then(|tx| tx.tester.keeping_alive()),
             events,
+            seen: end,
             events_dropped,
             news,
         })
     }
 
     fn describe(&self, client: &Client) -> ClientInfo {
-        ClientInfo { id: client.id, name: client.name.clone(), viewing: self.view_of(client).map(|(car, _)| car) }
+        ClientInfo {
+            id: client.id,
+            name: client.name.clone(),
+            away: client.away,
+            viewing: self.view_of(client).map(|(car, _)| car),
+        }
     }
 
-    /// Drops the traffic that every client has seen, and the oldest if there's too much.
+    /// Drops the traffic that has reached every client, and the oldest if there's too much.
     fn forget_seen(&mut self) {
         let end = self.gone + self.waiting.len() as u64;
-        let seen = self.clients.iter().map(|c| c.read).min().unwrap_or(end);
+        let seen = self.clients.iter().map(|c| c.confirmed).min().unwrap_or(end);
         let n = (seen.saturating_sub(self.gone) as usize).max(self.waiting.len().saturating_sub(MAX_WAITING));
         self.waiting.drain(..n);
         self.gone += n as u64;
@@ -514,22 +617,32 @@ impl Session {
         self.driver = None;
         self.gone += self.waiting.len() as u64;
         self.waiting.clear();
+        self.began = self.gone;
         for client in &mut self.clients {
-            (client.car, client.read) = (self.world.active(), self.gone);
+            client.car = self.world.active();
+            (client.read, client.confirmed) = (self.gone, self.gone);
             client.buses.clear();
             client.news.clear();
         }
+        let mut progress = start.progress;
+        let ours = &mut self.notebook.progress;
+        if self.playing && ours.makes_seed == progress.makes_seed {
+            // The same save goes on. A teammate may have written in it a moment ago.
+            (ours.mission, ours.welcomed) = (progress.mission, progress.welcomed);
+            progress = std::mem::take(ours);
+        }
         self.playing = start.play != Play::Nothing;
-        self.notebook = Notebook { progress: start.progress, ..Default::default() };
+        self.notebook = Notebook { progress, ..Default::default() };
         self.taps_named = 0;
         self.name_taps();
         self.run += 1;
         let what = match (&start.play, self.definition()) {
             (Play::Mission(_), Some(m)) => format!("started \u{201c}{}\u{201d}", m.title),
             (Play::Sandbox(_), _) => "opened the sandbox".into(),
-            _ => return,
+            _ => "ended the game".into(),
         };
         self.tell_others(from, &what);
+        (self.play, self.started_by) = (start.play, Some(from));
     }
 
     /// Advances the world by `dt`, and appends the traffic of the tapped cars to `out`.
@@ -574,7 +687,10 @@ impl Session {
         if active.hints[i] < count {
             active.hints[i] += 1;
             let id = active.id.clone();
-            self.write(|n| *n.progress.hints_used.entry(id).or_default() += 1);
+            self.write(|n| {
+                let used = n.progress.hints_used.entry(id).or_default();
+                *used = used.saturating_add(1);
+            });
         }
     }
 

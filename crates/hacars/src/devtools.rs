@@ -8,7 +8,7 @@
 //! Each `;`-separated shot is `seconds,camera,tab,path`, where `camera` is
 //! chase, orbit or overview, and `tab` is ids, log, diff, bits, signals or
 //! plot, or `codex`, `settings`, `story`, `ending` or `menu` (opens that window) or `debrief` (completes the mission).
-//! `title`, `new`, `missions`, `load`, `sandbox` and `credits` go to the title screen and that page of it;
+//! `title`, `new`, `missions`, `load`, `sandbox`, `join` and `credits` go to the title screen and that page of it;
 //! `continue` then goes on with the last save, and `elsewhere` starts the sandbox in the next city.
 //! The game exits one second after the last shot.
 //!
@@ -59,9 +59,10 @@ use crate::ui::fleet::TapNotes;
 use crate::ui::title::Page;
 use crate::ui::{Tab, UiState, crack_selected};
 
-/// The way to the answers, for tools that need to show a solved mission.
+/// The way to the answers, for tools that need to show a solved mission. There's none
+/// to those on a server.
 #[derive(Resource)]
-pub struct Shortcut(pub Backdoor);
+pub struct Shortcut(pub Option<Backdoor>);
 
 /// The scripted second client, and whether it has done its part.
 #[derive(Resource)]
@@ -282,7 +283,7 @@ fn auto_crack(
         return;
     }
     *done = true;
-    if let Some(key) = door.0.network_key() {
+    if let Some(key) = door.0.as_ref().and_then(Backdoor::network_key) {
         crack_selected(&capture, &mut ui, key);
     }
 }
@@ -343,6 +344,7 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "load" => View::Title(Page::Load),
                     "sandbox" => View::Title(Page::Sandbox),
                     "credits" => View::Title(Page::Credits),
+                    "join" => View::Title(Page::Join),
                     "continue" => View::Continue,
                     "elsewhere" => View::Elsewhere,
                     _ => return Err(format!("bad tab {tab:?}")),
@@ -413,12 +415,12 @@ fn take_shots(
             View::Ending => game.show_ending = true,
             View::Menu => game.show_menu = true,
             View::Title(page) => {
-                if !game.at_title {
+                if !game.at_title && !game.busy() {
                     game.pending = Some(Start::Title(page));
                 }
                 ui.title.page = page;
             }
-            View::Continue if game.at_title && game.pending.is_none() => {
+            View::Continue if game.at_title && !game.busy() => {
                 let saves = crate::saves::dir().map(|dir| crate::saves::list(&dir).0).unwrap_or_default();
                 if let Some((n, save)) = saves.into_iter().next() {
                     game.resume(crate::saves::Slot::Save(n), save);
@@ -433,7 +435,9 @@ fn take_shots(
                 plan.moved = true;
             }
             View::Debrief => {
-                door.0.solve();
+                if let Some(door) = &door.0 {
+                    door.solve();
+                }
             }
         }
     }

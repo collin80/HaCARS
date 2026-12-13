@@ -9,10 +9,12 @@ HaCARs is an educational 3D game (Rust, Bevy 0.20, egui) about reverse engineeri
 ```sh
 cargo run -p hacars                            # the game (-- --no-bridge to skip SocketCAN, -- --city 7 --traffic 60)
 cargo run -p hacars_cli -- -f log -d 60        # headless: one car's traffic in candump format
+cargo run -p hacars_server                     # worlds for games on other computers (hacars --connect localhost)
 
 cargo test --workspace
 cargo test -p hacars_world act4                # tests whose path contains "act4"
 cargo test -p vehicle_sim --test gateway       # one integration test file
+cargo test -p hacars_world vcan -- --ignored   # the game's bridge and a network client's, live (vcan0, can-utils)
 cargo test -p can_bridge -- --ignored          # live vcan tests (needs scripts/setup-vcan.sh, which uses sudo)
 cargo test -p hacars_world traffic_report -- --ignored --nocapture   # traffic statistics, for tuning
 
@@ -31,7 +33,7 @@ HACARS_DATA_DIR=/tmp/hacars HACARS_MISSION=a4-getaway HACARS_SHOTS="10,chase,ids
 
 ## Architecture
 
-Dependencies go one way: `can_core` (frames, signals, buses, DBC, ISO-TP/UDS) → `vehicle_sim` (a car and its ECUs) → `hacars_world` (traffic, taps, missions, grading) → `hacars` (the game). `hacars_cli` needs only `vehicle_sim`. `can_bridge` connects `can_core` buses to SocketCAN for both programs.
+Dependencies go one way: `can_core` (frames, signals, buses, DBC, ISO-TP/UDS) → `vehicle_sim` (a car and its ECUs) → `hacars_world` (traffic, taps, missions, grading) → `hacars` (the game). `hacars_cli` needs only `vehicle_sim`, and `hacars_server` only `hacars_world`. `can_bridge` connects `can_core` buses to SocketCAN for both programs.
 
 - Only `hacars` may depend on Bevy. The rest is tested headlessly, and is to run on a server without a screen (M10). `main.rs` imports `hacars_world`'s `sim` and `mission`, so in the game they're still `crate::sim` and `crate::mission`.
 - Only the `hacars` crate needs a recent Rust. The others declare Rust 1.85, so no let-chains there (the compiler doesn't complain about them).
@@ -47,9 +49,11 @@ A make's CAN layout is data (`VehicleLayout`), and code finds signals by `Semant
 - `sim/world.rs` holds all the traffic. Untapped cars are cheap kinematic models; a **tapped** car gets a full `Vehicle` in 1 ms steps.
 - `session.rs` is one game: its world, time controls and mission, **and the answers**. It does all grading. `runner.rs` gives it a thread. Several clients can be connected: what's in `Session` is shared, what's in its `Client` (view, traffic not yet taken, news) is each one's own. `World::active` is only where they begin looking.
 - The game reaches it only through a `Link` (`link.rs`): it sends `Command`s and gets an `Update` once per frame, which `sync.rs` turns into `Latest` and the bus `Capture`s (`FrameSet::Pull`). Rendering, camera and input read those (`FrameSet::Apply`). The UI collects commands while drawing and sends them afterwards in `ui/mod.rs`; `Game::requests` holds those about the mission. Never put an answer in an `Update`, and don't call `Link::update` twice in a frame, because it takes the events and the news. Only `devtools.rs` has a way round it (`Backdoor`).
+- The session can be on a server: `net/` has the protocol, the server (a session for each team) and `NetLink`, a `Link` like the local one. Messages are postcard, which needs every field in order, so no `skip_serializing_if` or untagged enums in anything that's sent. **Raise `net::VERSION` when a message, or a type inside one, changes.** Whatever a new `Command` carries has to be checked in `net/check.rs`.
+- The game never assumes that a start has happened. `ask_to_start` sends it, and `follow` (`game.rs`) changes over when `Latest::entered` says the session plays something else, whoever started it. `online.rs` swaps the link when joining or leaving a team.
 - `Game::active` is the player's copy of the mission (`MissionState`) plus what they've typed. What happens in it arrives as `News`. While a game runs the session also has the save: change it with a `Command` (`KeepSignal`, `Decide`...), never in `Game::progress`, which is overwritten by the next `Notebook`.
 - Everything random is seeded. When adding a random choice, use separate dice or draw after the existing ones, or every existing city and mission changes.
-- The game starts at a title screen (`ui/title.rs`), which is the city with nothing tapped. What to play next goes into `Game::pending`: a mission, the sandbox or a page of the title screen. A campaign is only missions; the sandbox is the only place without one. `start_pending` loads it in `FrameSet::Start`, between `Pull` and `Apply`, and `scene.rs` rebuilds the city there when `NetRes` changes. Everything built from the road network needs the `Scenery` marker, or it stays behind.
+- The game starts at a title screen (`ui/title.rs`), which is the city with nothing tapped. What to play next goes into `Game::pending`: a mission, the sandbox or a page of the title screen. A campaign is only missions; the sandbox is the only place without one. `follow` loads it in `FrameSet::Start`, between `Pull` and `Apply`, and `scene.rs` rebuilds the city there when `NetRes` changes. Everything built from the road network needs the `Scenery` marker, or it stays behind.
 - A save is a `Progress` in `saves/<number>.ron` (`saves.rs`), and the sandbox without a save has `sandbox.ron`. Scripted runs, and options such as `--city`, skip the title screen.
 - Saves and settings go through `store.rs`, which replaces files in one step and sets unreadable ones aside. New fields need a serde default, or old saves stop loading.
 - The scene has no asset files (the title screen has a song and a picture, listed in `assets/CREDITS.md`): cars and buildings are built from primitives in code. The WAV files in `crates/hacars/assets/sounds/` are made by `scripts/make-sounds.py`; change the script, not the files. The engine has no file: `engine_sound.rs` synthesises it live from revs and throttle. To hear it without driving: `HACARS_ENGINE_WAV=/tmp/engine.wav cargo test -p hacars engine_wav -- --ignored`.

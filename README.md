@@ -16,9 +16,10 @@ The campaign, Acts 0 to 5, can be played to its end. What's being worked on now 
 
 | Crate | What it is |
 |---|---|
-| `crates/can_core` | CAN / CAN FD frames, DBC-style signals, checksums & counters, a solver that recovers a message's counter and checksum from observed frames, message authentication (AES-CMAC with a freshness value), timed bus with arbitration, DBC read/write, candump/cansend formats. No dependencies, no Bevy. |
+| `crates/can_core` | CAN / CAN FD frames, DBC-style signals, checksums & counters, a solver that recovers a message's counter and checksum from observed frames, message authentication (AES-CMAC with a freshness value), timed bus with arbitration, DBC read/write, candump/cansend formats. Its only dependency is serde. |
 | `crates/vehicle_sim` | Simulated cars: driving model, ECUs that send *and react to* frames, one or more buses joined by a gateway, three reference cars (the single-bus Kestrel Sparrow, the three-bus Kestrel Merlin and the CAN FD Kestrel Lanner), a generator for other makes, scripted demo driver. |
 | `crates/can_bridge` | Connects a simulated bus to a SocketCAN interface (Linux) in both directions, with echo suppression. |
+| `crates/hacars_server` | `hacars_server`: runs worlds for games on other computers. |
 | `crates/hacars_cli` | `hacars-cli`: headless simulator. Prints traffic like `candump`, or bridges it to `vcan`. |
 | `crates/hacars_world` | The city's traffic, the taps, the missions and their grading, without graphics. |
 | `crates/hacars` | **The game** (Bevy 0.20 + egui): a generated city with an expressway and 40 cars in traffic; tap up to six of them and work on their buses in the console. |
@@ -92,6 +93,21 @@ Saves are in `~/.local/share/hacars/saves/`, the settings next to it (`$HACARS_D
 With vcan0 up, `candump vcan0` shows exactly what the game shows, and `cansend vcan0 25F#0000090000000000` (sent repeatedly) makes the car indicate left.
 
 Developer screenshots: `HACARS_SHOTS="8,chase,ids,/tmp/a.png;20,overview,log,/tmp/b.png" cargo run -p hacars` (see `crates/hacars/src/devtools.rs` for starting a mission, pre-filling a signal, and `HACARS_TAP=3` to tap nearby cars). `cargo test -p hacars_world traffic_report -- --ignored --nocapture` prints traffic statistics for tuning. Mission text lives in `crates/hacars_world/missions/*.ron`.
+
+## Play on a server, alone or as a team
+
+The simulation can run on another computer, and several people can play one game together. They share the city, the taps, the mission and its save. Each has their own view, camera and captures.
+
+```sh
+cargo run --release -p hacars_server                                  # on the server: it needs no screen
+cargo run --release -p hacars -- --connect pi.local --name Ann --team Red   # on each player's computer
+```
+
+Or choose "Join a server" on the title screen. Whoever names the same team plays together, and each team has a city of its own. Whoever starts a game has its save; the others can keep a copy from the menu. If the connection breaks, the game picks up where it was. Both sides need the same version of HaCARs. `hacars_server --help` lists the options, and the server listens on TCP port 7228.
+
+The bridge to real tools is on the player's computer: `candump vcan0` there shows the bus that player is looking at.
+
+**Use it only on a network you trust.** Nothing is encrypted, there are no passwords, and anyone who can reach the server can join any team. Don't make it reachable from the internet.
 
 ## Headless tools
 

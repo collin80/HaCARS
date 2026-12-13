@@ -158,10 +158,11 @@ fn ending_window(ctx: &egui::Context, game: &mut Game) {
                 );
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui
-                        .button(RichText::new("Sandbox").strong())
-                        .on_hover_text("Three other makes are out there, different for every player")
-                        .clicked()
+                    if !game.online.on
+                        && ui
+                            .button(RichText::new("Sandbox").strong())
+                            .on_hover_text("Three other makes are out there, different for every player")
+                            .clicked()
                     {
                         game.pending = Some(Start::Title(Page::Sandbox));
                         close = true;

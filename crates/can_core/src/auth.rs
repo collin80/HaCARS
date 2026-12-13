@@ -19,6 +19,7 @@
 
 use crate::frame::CanId;
 use crate::signal::SignalDef;
+use serde::{Deserialize, Serialize};
 
 const SBOX: [u8; 256] = make_sbox();
 
@@ -53,11 +54,24 @@ fn xor_into(a: &mut [u8; 16], b: &[u8]) {
 }
 
 /// A 16-byte key, ready for use.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "[u8; 16]", into = "[u8; 16]")]
 pub struct MacKey {
     round_keys: [[u8; 16]; 11],
     /// CMAC's subkeys, for a last block that is full or not.
     subkeys: [[u8; 16]; 2],
+}
+
+impl From<[u8; 16]> for MacKey {
+    fn from(key: [u8; 16]) -> Self {
+        Self::new(key)
+    }
+}
+
+impl From<MacKey> for [u8; 16] {
+    fn from(key: MacKey) -> Self {
+        key.bytes()
+    }
 }
 
 impl std::fmt::Debug for MacKey {
@@ -138,7 +152,7 @@ impl MacKey {
 }
 
 /// Where a message carries its MAC, and what the MAC covers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AuthSpec {
     /// The first byte covered. Whatever is before it (a CRC) is written after the MAC.
     pub first: usize,

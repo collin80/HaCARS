@@ -371,6 +371,14 @@ const ACT_FILES: [(&str, &str); 6] = [
 const CODEX_FILE: &str = include_str!("../../missions/codex.ron");
 
 impl Campaign {
+    /// A number that's different when anything in the mission files is. Two games that
+    /// play together need the same files.
+    pub fn fingerprint() -> u64 {
+        let texts = ACT_FILES.iter().map(|(_, text)| *text).chain([CODEX_FILE]);
+        // FNV-1a
+        texts.flat_map(str::bytes).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    }
+
     /// Loads the built-in campaign. Fails with the file name and RON error.
     pub fn load() -> Result<Self, String> {
         let acts = ACT_FILES

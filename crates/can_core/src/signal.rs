@@ -10,9 +10,10 @@
 //!   significant bit. Going toward the LSB, the position moves down inside a
 //!   byte and then jumps to bit 7 of the next byte (the DBC "sawtooth").
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ByteOrder {
     /// Intel byte order (`@1` in DBC). `start_bit` is the LSB.
     LittleEndian,
@@ -20,7 +21,7 @@ pub enum ByteOrder {
     BigEndian,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ValueType {
     Unsigned,
     /// Two's complement.
@@ -48,7 +49,7 @@ impl std::error::Error for SignalError {}
 /// One signal inside a message, as a DBC `SG_` line describes it.
 ///
 /// `physical = raw * scale + offset`
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SignalDef {
     pub name: String,
     pub start_bit: u16,

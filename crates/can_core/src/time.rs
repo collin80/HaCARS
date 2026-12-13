@@ -1,5 +1,6 @@
 //! Simulation time.
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::{Add, AddAssign, Sub};
 use std::time::Duration;
@@ -7,7 +8,7 @@ use std::time::Duration;
 /// A point in simulation time, in nanoseconds since the simulation started.
 ///
 /// Durations between instants are plain [`std::time::Duration`]s.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SimTime(u64);
 
 impl SimTime {

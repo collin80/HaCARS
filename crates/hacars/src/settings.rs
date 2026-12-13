@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mission::data::TimeOfDay;
 use crate::scene::shadow_cascades;
+pub use crate::sim::scenario::MAX_TRAFFIC;
 use crate::sim::scenario::{MissionCar, TRAFFIC};
 use crate::store::{self, Loaded};
 
@@ -76,10 +77,11 @@ pub struct Settings {
     pub city: u64,
     /// Cars driving around in the sandbox, besides the player's.
     pub traffic: usize,
+    /// The server joined last, and as whom.
+    pub server: String,
+    pub player: String,
+    pub team: String,
 }
-
-/// The most traffic the sandbox offers.
-pub const MAX_TRAFFIC: usize = 100;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -93,6 +95,9 @@ impl Default for Settings {
             time: TimeOfDay::default(),
             city: 1,
             traffic: TRAFFIC,
+            server: String::new(),
+            player: String::new(),
+            team: String::new(),
         }
     }
 }

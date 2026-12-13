@@ -82,8 +82,8 @@ pub(super) fn settings_window(
                     });
                     ui.end_row();
                 });
-                if game.at_title || game.sandbox() {
-                    return; // there's no campaign to reset
+                if game.at_title || game.sandbox() || game.online.on {
+                    return; // there's no campaign to reset, or it's the team's
                 }
                 ui.separator();
                 if !draft.resetting {

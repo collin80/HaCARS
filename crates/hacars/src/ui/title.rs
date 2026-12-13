@@ -11,6 +11,10 @@ use crate::mission::progress::Progress;
 use crate::saves::{self, Slot};
 use crate::settings::{MAX_TRAFFIC, Settings};
 use crate::sim::scenario::MissionCar;
+use crate::sync::Latest;
+use hacars_world::link::LinkStatus;
+use hacars_world::net::MAX_NAME;
+use hacars_world::net::client::Login;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
@@ -21,6 +25,8 @@ pub enum Page {
     Missions,
     Load,
     Sandbox,
+    /// Joining a team on a server.
+    Join,
     Credits,
 }
 
@@ -37,6 +43,8 @@ pub struct TitleState {
     deleting: Option<u32>,
     /// The save whose makes and signals the sandbox uses.
     source: Option<u32>,
+    /// The player has asked to end the team's game, and hasn't confirmed it yet.
+    pub ending: bool,
 }
 
 impl Default for TitleState {
@@ -49,6 +57,7 @@ impl Default for TitleState {
             city: 1,
             deleting: None,
             source: None,
+            ending: false,
         }
     }
 }
@@ -68,6 +77,7 @@ impl TitleState {
 pub(super) fn title_screen(
     ctx: &egui::Context,
     game: &mut Game,
+    latest: &Latest,
     title: &mut TitleState,
     settings: &mut Settings,
     settings_open: &mut bool,
@@ -95,7 +105,7 @@ pub(super) fn title_screen(
     if title.page != Page::Load {
         title.deleting = None;
     }
-    if title.page != Page::Missions && game.slot.is_some() && game.pending.is_none() {
+    if title.page != Page::Missions && game.slot.is_some() && !game.busy() {
         // Back from the missions: this save isn't being played after all.
         game.close();
         title.stale = true;
@@ -113,12 +123,14 @@ pub(super) fn title_screen(
                 ui.label(RichText::new("HaCARs").size(52.0).strong());
                 ui.label(RichText::new("Every car talks. Learn to listen.").color(NORMAL));
                 ui.add_space(16.0);
+                team(ui, game, latest);
                 match title.page {
                     Page::Main => quit = main_page(ui, game, title, settings_open),
                     Page::NewGame => new_game(ui, game, title),
                     Page::Missions => missions(ui, screen.height(), game),
                     Page::Load => load_game(ui, screen.height(), game, title),
                     Page::Sandbox => sandbox(ui, game, title, settings),
+                    Page::Join => join(ui, game, title, settings),
                     Page::Credits => credits(ui, screen.height()),
                 }
                 if title.page != Page::Main {
@@ -151,10 +163,17 @@ fn main_page(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings_open
         ("New game", Page::NewGame),
         ("Load game", Page::Load),
         ("Sandbox", Page::Sandbox),
+        ("Join a server", Page::Join),
         ("Settings", Page::Main),
         ("Credits", Page::Credits),
     ] {
         if page == Page::Load && title.list.is_empty() {
+            continue;
+        }
+        if page == Page::Join && game.online.on {
+            if entry(ui, "Leave the team").clicked() {
+                game.online.leave = Some(Page::Main);
+            }
             continue;
         }
         if entry(ui, text).clicked() {
@@ -163,6 +182,76 @@ fn main_page(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings_open
         }
     }
     entry(ui, "Quit").clicked()
+}
+
+/// Which team we're in, while nothing is being played.
+fn team(ui: &mut Ui, game: &Game, latest: &Latest) {
+    let text = match &latest.link {
+        LinkStatus::Local | LinkStatus::Closed(_) => return,
+        LinkStatus::Lost { server, .. } => {
+            ui.colored_label(bad(), format!("No connection to {server}, trying again…"));
+            ui.add_space(8.0);
+            return;
+        }
+        LinkStatus::Online { server, team } => format!("You're in team {team} on {server}."),
+    };
+    ui.strong(text);
+    let others: Vec<&str> = latest.teammates().map(|c| c.name.as_str()).collect();
+    ui.label(match others[..] {
+        [] => "Nobody else is here yet. What you start here, the team plays.".into(),
+        _ => format!("{} too. What one of you starts, all of you play.", others.join(", ")),
+    });
+    if let Some((what, _)) = &game.team_news {
+        ui.weak(what);
+    }
+    ui.add_space(8.0);
+}
+
+fn join(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings: &mut Settings) {
+    if game.online.on {
+        title.page = Page::Main;
+        return;
+    }
+    ui.heading("Join a server");
+    ui.label("Play on another computer that runs hacars_server, alone or as a team.");
+    ui.add_space(8.0);
+    ui.add_enabled_ui(!game.online.joining, |ui| {
+        Grid::new("join").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+            for (label, hint, text) in [
+                ("Server", "raspberrypi.local", &mut settings.server),
+                ("Your name", "Player", &mut settings.player),
+                ("Team", "Team", &mut settings.team),
+            ] {
+                ui.label(label);
+                let limit = if label == "Server" { 200 } else { MAX_NAME };
+                ui.add(TextEdit::singleline(text).hint_text(hint).char_limit(limit));
+                ui.end_row();
+            }
+        });
+        ui.weak("Whoever names the same team plays together. Nothing is encrypted, so use a network you trust.");
+        ui.add_space(8.0);
+        let ready = !settings.server.trim().is_empty();
+        let button = Button::new(RichText::new("Join").size(17.0));
+        if ui.add_enabled_ui(ready, |ui| ui.add_sized([ui.available_width(), 34.0], button)).inner.clicked() {
+            let or = |typed: &str, usual: &str| if typed.trim().is_empty() { usual.into() } else { typed.to_string() };
+            game.online.join = Some(Login {
+                server: settings.server.clone(),
+                name: or(&settings.player, "Player"),
+                team: or(&settings.team, "Team"),
+            });
+            if let Err(e) = settings.save() {
+                game.notice = Some(format!("Couldn't save your settings: {e}"));
+            }
+        }
+    });
+    if game.online.joining {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Connecting…");
+        });
+    } else if let Some(why) = &game.online.error {
+        ui.colored_label(bad(), why);
+    }
 }
 
 fn new_game(ui: &mut Ui, game: &mut Game, title: &mut TitleState) {
@@ -312,12 +401,13 @@ fn sandbox(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings: &mut 
 }
 
 /// What the game uses itself, and the licence of each. (A test compares this with `Cargo.toml`.)
-const LIBRARIES: [(&str, &str, &str); 7] = [
+const LIBRARIES: [(&str, &str, &str); 8] = [
     ("bevy", "the game engine", "MIT or Apache 2.0"),
     ("bevy_egui", "egui inside Bevy", "MIT"),
     ("egui", "the console and menus", "MIT or Apache 2.0"),
     ("serde", "reading and writing data", "MIT or Apache 2.0"),
     ("ron", "missions and saves", "MIT or Apache 2.0"),
+    ("postcard", "messages to and from a server", "MIT or Apache 2.0"),
     ("socketcan", "the bridge to real CAN tools, on Linux", "MIT"),
     ("libc", "the same", "MIT or Apache 2.0"),
 ];
@@ -368,16 +458,40 @@ fn ago(seconds: u64) -> String {
     format!("{n} {unit} ago")
 }
 
+/// What the pause menu offers a team.
+fn team_entries(ui: &mut Ui, game: &mut Game, ending: &mut bool) {
+    if !game.sandbox() && entry(ui, "Missions").clicked() {
+        game.pending = Some(Start::Title(Page::Missions));
+    }
+    if game.slot.is_none() && entry(ui, "Save it here too").clicked() {
+        game.keep_copy();
+    }
+    let label = if *ending { "Really end it for everyone?" } else { "End it for everyone…" };
+    if entry(ui, label).on_hover_text("Back to the main menu, with the whole team").clicked() {
+        if *ending {
+            game.end_for_all();
+        }
+        *ending = !*ending;
+    }
+}
+
 /// The pause menu. Returns whether the player wants to quit. It waits behind the
 /// settings while they're open.
-pub(super) fn pause_menu(ctx: &egui::Context, game: &mut Game, settings_open: &mut bool) -> bool {
+pub(super) fn pause_menu(
+    ctx: &egui::Context,
+    game: &mut Game,
+    latest: &Latest,
+    ending: &mut bool,
+    settings_open: &mut bool,
+) -> bool {
     if !game.show_menu || *settings_open {
+        *ending = false;
         return false;
     }
     let mut quit = false;
     egui::Modal::new("menu".into()).show(ctx, |ui| {
         ui.set_width(260.0);
-        ui.vertical_centered(|ui| ui.heading("Paused"));
+        ui.vertical_centered(|ui| ui.heading(if latest.control.paused { "Paused" } else { "Menu" }));
         ui.add_space(8.0);
         if entry(ui, "Resume").on_hover_text("Esc").clicked() {
             game.show_menu = false;
@@ -385,21 +499,29 @@ pub(super) fn pause_menu(ctx: &egui::Context, game: &mut Game, settings_open: &m
         if entry(ui, "Settings").clicked() {
             *settings_open = true;
         }
-        if game.sandbox() {
+        if game.online.on {
+            team_entries(ui, game, ending);
+        } else if game.sandbox() {
             if entry(ui, "Change car or city").clicked() {
                 game.pending = Some(Start::Title(Page::Sandbox));
             }
         } else if entry(ui, "Missions").clicked() {
             game.pending = Some(Start::Title(Page::Missions));
         }
-        if entry(ui, "Main menu").clicked() {
+        if entry(ui, if game.online.on { "Leave the team" } else { "Main menu" }).clicked() {
             game.pending = Some(Start::Title(Page::Main));
         }
         quit = entry(ui, "Quit").clicked();
         ui.add_space(4.0);
         ui.colored_label(
             DIM,
-            if game.active.as_ref().is_some_and(|a| !a.state.finished) {
+            if game.online.on {
+                if game.slot.is_some() {
+                    "The team's progress is saved on this computer."
+                } else {
+                    "The team's progress is saved on a teammate's computer."
+                }
+            } else if game.active.as_ref().is_some_and(|a| !a.state.finished) {
                 "Your progress is saved, but a mission you leave starts over."
             } else {
                 "Your progress is saved."

@@ -8,6 +8,7 @@
 //! draws. Nothing else crosses, so the two needn't share a computer. An update
 //! must not give away an answer the player is still looking for.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::time::Duration;
@@ -24,7 +25,7 @@ use crate::sim::transmit::{TxJob, TxJobView};
 use crate::sim::world::{CarId, CarSnapshot, CarView};
 
 /// Tells the clients of a session apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ClientId(pub u32);
 
 /// A client's end of the connection to a session.
@@ -33,10 +34,27 @@ pub trait Link: Send + Sync {
 
     /// How things are now, and what has happened since the last call.
     fn update(&self) -> Update;
+
+    fn status(&self) -> LinkStatus {
+        LinkStatus::Local
+    }
+}
+
+/// Where the session is, and whether it can be reached.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkStatus {
+    /// In this process.
+    Local,
+    /// On a server.
+    Online { server: String, team: String },
+    /// The connection was lost, and is being tried again.
+    Lost { server: String, team: String },
+    /// It's over, and this is why.
+    Closed(String),
 }
 
 /// Everything a client can ask of its session.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Command {
     /// Leave what's being played for something else.
     Start(Start),
@@ -58,6 +76,12 @@ pub enum Command {
         bus: BusId,
         command: TxCommand,
     },
+    /// Frames from real tools on the client's computer.
+    Inject {
+        car: CarId,
+        bus: BusId,
+        frames: Vec<CanFrame>,
+    },
     Answer {
         objective: usize,
         answer: Answer,
@@ -77,7 +101,7 @@ pub enum Command {
 }
 
 /// What to play next, in which city.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Start {
     pub city: u64,
     /// For the traffic and the bus timing.
@@ -89,7 +113,7 @@ pub struct Start {
     pub play: Play,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Play {
     /// Nothing is tapped: the city behind the title screen.
     Nothing,
@@ -99,7 +123,7 @@ pub enum Play {
 }
 
 /// A change to the time controls.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TimeCommand {
     Pause(bool),
     TogglePause,
@@ -111,7 +135,7 @@ pub enum TimeCommand {
 }
 
 /// Something for the transmitter on one bus.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum TxCommand {
     SendOnce(Box<TxJob>),
     Start(Box<TxJob>),
@@ -123,7 +147,7 @@ pub enum TxCommand {
 }
 
 /// Something for the UDS tester on one bus.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DiagCommand {
     Request(Target, Vec<u8>),
     /// Read all 256 data IDs with this high byte.
@@ -143,7 +167,7 @@ impl DiagCommand {
 }
 
 /// The player's answer to an objective.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Answer {
     /// An ID, a number, a key..., as typed.
     Text(String),
@@ -155,7 +179,7 @@ pub enum Answer {
 }
 
 /// Something that happened, told once.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum News {
     Solved,
     Wrong,
@@ -169,16 +193,18 @@ pub enum News {
 }
 
 /// Somebody connected to the session.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClientInfo {
     pub id: ClientId,
     pub name: String,
+    /// Its connection was lost. It may come back.
+    pub away: bool,
     /// The tapped car they're looking at.
     pub viewing: Option<CarId>,
 }
 
 /// The seat of a car that a player can drive.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Seat {
     /// Whoever sits in it.
     pub driver: Option<ClientId>,
@@ -186,14 +212,14 @@ pub struct Seat {
 }
 
 /// The name of a tap, and what the player wrote about it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TapNote {
     pub name: String,
     pub note: String,
 }
 
 /// What a team writes together.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Notebook {
     /// The save.
     pub progress: Progress,
@@ -201,7 +227,7 @@ pub struct Notebook {
 }
 
 /// A tapped car, as the tap manager lists it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TapInfo {
     pub id: CarId,
     /// A mission's tap, which can't be removed.
@@ -217,10 +243,14 @@ pub enum BridgeStatus {
 }
 
 /// Everything a client gets to know.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Update {
     /// Counts the [`Start`]s, so that one game isn't mistaken for the next.
     pub run: u32,
+    /// What's being played, in which city, and who started it.
+    pub play: Play,
+    pub city: u64,
+    pub started_by: Option<ClientId>,
     /// Which of the clients this is for.
     pub you: ClientId,
     pub clients: Vec<ClientInfo>,
@@ -244,6 +274,8 @@ pub struct Update {
     /// `None` in the sandbox.
     pub mission: Option<MissionState>,
     pub control: SimControl,
+    /// Each client has its own, so they're not sent.
+    #[serde(skip)]
     pub bridges: Vec<BridgeStatus>,
     /// The periodic transmit jobs running on the viewed bus.
     pub tx_jobs: Vec<TxJobView>,
@@ -252,6 +284,9 @@ pub struct Update {
     pub keeping_alive: Option<Target>,
     /// The traffic on every tapped bus since the last update.
     pub events: Vec<(CarId, BusEvent)>,
+    /// How many frames have gone by up to here. Whoever returns after a lost connection
+    /// says how far they got.
+    pub seen: u64,
     /// Frames this client lost because it didn't take them in time, in total.
     pub events_dropped: u64,
     pub news: Vec<News>,

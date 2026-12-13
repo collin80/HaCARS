@@ -6,6 +6,7 @@
 //! **unlocked** ECU: ask for a seed, answer with the right key. Three wrong keys shut the door for
 //! ten seconds, and a session nobody keeps alive ends after five.
 
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use can_core::isotp::{IsoTpConfig, IsoTpLink, Pdu};
@@ -72,7 +73,7 @@ pub enum Routine {
 }
 
 /// For each way to the network key, whether the last to try it was refused.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyRefusals {
     pub by_data_id: bool,
     pub by_address: bool,

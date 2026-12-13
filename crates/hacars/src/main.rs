@@ -13,6 +13,7 @@ mod daylight;
 mod devtools;
 mod engine_sound;
 mod game;
+mod online;
 mod saves;
 mod scene;
 mod settings;
@@ -24,8 +25,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_egui::EguiPlugin;
-use hacars_world::runner::SimHandle;
-use hacars_world::session::Session;
+use hacars_world::net::client::Login;
 use hacars_world::{mission, sim};
 use mission::progress::Progress;
 use saves::Slot;
@@ -44,6 +44,10 @@ OPTIONS:
                         separated by commas, carry the car's first, second...
                         bus: --vcan vcan0,vcan1,vcan2
         --no-bridge     Don't bridge to SocketCAN
+        --connect <HOST[:PORT]>
+                        Join a team on this computer, where hacars_server runs
+        --name <NAME>   Your name there (default: the one used last)
+        --team <TEAM>   The team to join. Whoever names the same one plays together
     These go straight into the sandbox, with the save last played if there is one:
         --seed <N>      Random seed for traffic and bus timing (default 1)
         --city <N>      Which generated city to play in, whatever the save says
@@ -62,10 +66,22 @@ struct Args {
     city: Option<u64>,
     traffic: Option<usize>,
     car: Option<MissionCar>,
+    connect: Option<String>,
+    name: Option<String>,
+    team: Option<String>,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
-    let mut args = Args { vcan: vec!["vcan0".into()], seed: None, city: None, traffic: None, car: None };
+    let mut args = Args {
+        vcan: vec!["vcan0".into()],
+        seed: None,
+        city: None,
+        traffic: None,
+        car: None,
+        connect: None,
+        name: None,
+        team: None,
+    };
     fn number<T: std::str::FromStr>(flag: &str, v: Option<String>) -> Result<T, String> {
         let v = v.ok_or(format!("{flag} needs a value"))?;
         v.parse().map_err(|_| format!("invalid {flag} value {v:?}"))
@@ -89,6 +105,9 @@ fn parse_args() -> Result<Option<Args>, String> {
                 let car = MissionCar::parse(&v).ok_or(format!("unknown car {v:?} (sparrow, merlin or lanner)"))?;
                 args.car = Some(car);
             }
+            "--connect" => args.connect = Some(it.next().ok_or("--connect needs an address")?),
+            "--name" => args.name = Some(it.next().ok_or("--name needs a value")?),
+            "--team" => args.team = Some(it.next().ok_or("--team needs a value")?),
             "--traffic" => args.traffic = Some(number("--traffic", it.next())?),
             other => return Err(format!("unknown argument {other:?} (try --help)")),
         }
@@ -109,7 +128,7 @@ fn main() -> AppExit {
         }
     };
 
-    let (settings, settings_note) = settings::Settings::load();
+    let (mut settings, settings_note) = settings::Settings::load();
     let saves_dir = saves::dir();
     let migrated = store::dir().and_then(|data| saves::migrate(&data, settings.city));
     let (mut list, unreadable) = saves_dir.as_deref().map_or_else(|_| Default::default(), saves::list);
@@ -121,11 +140,20 @@ fn main() -> AppExit {
 
     // Scripts, and whoever says what they want to play, skip the title screen.
     let asked = args.seed.is_some() || args.city.is_some() || args.traffic.is_some() || args.car.is_some();
+    let join = args.connect.map(|server| {
+        let pick = |given: Option<String>, last: &str, usual: &str| {
+            given.unwrap_or_else(|| if last.is_empty() { usual.into() } else { last.into() })
+        };
+        settings.server = server;
+        settings.player = pick(args.name, &settings.player, "Player");
+        settings.team = pick(args.team, &settings.team, "Team");
+        Login { server: settings.server.clone(), name: settings.player.clone(), team: settings.team.clone() }
+    });
     let scripted = ["HACARS_MISSION", "HACARS_SHOTS", "HACARS_FPS"].iter().any(|v| std::env::var_os(v).is_some());
     let last = (!list.is_empty()).then(|| list.remove(0)).map(|(n, save)| (Slot::Save(n), save));
     let save_city = last.as_ref().and_then(|(_, save)| save.city);
     let city = args.city.or(save_city).unwrap_or(settings.city);
-    let save = (asked || scripted).then(|| {
+    let save = ((asked || scripted) && join.is_none()).then(|| {
         last.unwrap_or_else(|| {
             let kept = saves_dir.as_deref().ok().and_then(|dir| saves::sandbox(dir).ok());
             (Slot::Sandbox, kept.unwrap_or_else(|| Progress::fresh("Sandbox", None)))
@@ -133,7 +161,8 @@ fn main() -> AppExit {
     });
     let (seed, traffic) = (args.seed.unwrap_or(1), args.traffic.unwrap_or(TRAFFIC));
     let net = Arc::new(RoadNetwork::city(city));
-    let sim = SimHandle::spawn(Session::new(Arc::clone(&net), city, seed, traffic), args.vcan);
+    let connector = online::Connector::new(args.vcan);
+    let (link, sim) = connector.local(Arc::clone(&net), city, seed, traffic);
 
     let game = game::GamePlugin {
         seed,
@@ -143,11 +172,12 @@ fn main() -> AppExit {
         city,
         save,
         notice,
+        join,
     };
 
-    // The player first: the bridges follow the first client.
-    let (link, shortcut) = (sim.connect("You"), devtools::Shortcut(sim.backdoor()));
+    let shortcut = devtools::Shortcut(Some(sim.backdoor()));
     let teammate = devtools::Teammate::asked_for(&sim);
+    drop(sim); // it ends with its links
     let mut app = App::new();
     if let Some(teammate) = teammate {
         app.insert_resource(teammate);
@@ -167,10 +197,11 @@ fn main() -> AppExit {
         )
         .add_plugins(EguiPlugin::default())
         .insert_resource(shortcut)
+        .insert_resource(connector)
         .insert_resource(sync::Sim(Box::new(link)))
         .insert_resource(sync::NetRes(net))
         .add_plugins((
-            sync::SyncPlugin,
+            (sync::SyncPlugin, online::OnlinePlugin),
             scene::ScenePlugin,
             daylight::DaylightPlugin,
             car_view::CarViewPlugin,

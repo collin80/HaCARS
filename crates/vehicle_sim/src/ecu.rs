@@ -10,6 +10,7 @@
 //! Receivers act on the latest *valid* frame they've seen, so spoofed frames
 //! have real, visible effects.
 
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use can_core::{CanFrame, SimTime};
@@ -20,7 +21,7 @@ use crate::state::{Gear, TurnStalk, VehicleState};
 
 /// Everything visible from outside: what the game world renders and what
 /// mission objectives check.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct VehicleOutputs {
     /// The left indicator lamp as it is right now (blinks on and off).
     pub left_indicator: bool,

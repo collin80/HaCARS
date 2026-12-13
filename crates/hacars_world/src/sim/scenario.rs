@@ -12,6 +12,8 @@ use super::world::{Body, CarLook, KESTREL_NEXT, NewCar, Personality, TapDriver, 
 
 /// Kinematic cars around the mission car.
 pub const TRAFFIC: usize = 40;
+/// The most that can be asked for.
+pub const MAX_TRAFFIC: usize = 100;
 const DEFAULT_ODOMETER_KM: f64 = 48_213.7;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

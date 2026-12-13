@@ -23,11 +23,11 @@ impl Plugin for ControlsPlugin {
     }
 }
 
-/// Nothing moves behind the pause menu. Afterwards it's as it was.
+/// Nothing moves behind the pause menu, unless teammates are playing. Afterwards it's as it was.
 fn pause_for_menu(game: Res<Game>, latest: Res<Latest>, sim: Res<Sim>, mut before: Local<Option<bool>>) {
     if game.at_title {
         *before = None;
-    } else if game.show_menu && before.is_none() {
+    } else if game.show_menu && before.is_none() && latest.teammates().next().is_none() {
         *before = Some(latest.control.paused);
         sim.0.send(Command::Time(TimeCommand::Pause(true)));
     } else if !game.show_menu

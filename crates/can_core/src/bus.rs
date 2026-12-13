@@ -12,13 +12,14 @@
 //! Not modelled yet: error frames, and two nodes sending the same ID at the
 //! same instant (on a real bus that causes a bit error).
 
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use crate::frame::{CanFrame, FrameKind};
 use crate::time::SimTime;
 
 /// Identifies who put a frame on the bus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct NodeId(pub u16);
 
 impl NodeId {
@@ -30,7 +31,7 @@ impl NodeId {
 
 /// Which of a car's buses a frame was seen on, counted from 0. The same idea
 /// as the interface name in a candump log, or SavvyCAN's "Bus" column.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BusId(pub u8);
 
 impl BusId {
@@ -54,7 +55,7 @@ impl Default for BusConfig {
 }
 
 /// A frame that finished transmitting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BusEvent {
     /// When the last bit was sent, which is when receivers see the frame.
     pub timestamp: SimTime,

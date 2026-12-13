@@ -40,7 +40,7 @@ use bevy_egui::egui::output::OutputEvent;
 use bevy_egui::egui::{self, LayerId, RichText, Ui, UiBuilder};
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPrimaryContextPass, PrimaryEguiContext};
 use can_core::{BusEvent, CanId};
-use hacars_world::link::{BridgeStatus, Command, TimeCommand, TxCommand};
+use hacars_world::link::{BridgeStatus, ClientInfo, Command, LinkStatus, TimeCommand, TxCommand};
 use hacars_world::runner::bridged_bus;
 use hacars_world::session::SPEEDS;
 use vehicle_sim::ids::{Alert, AlertKind};
@@ -233,7 +233,7 @@ fn draw_ui(
     if game.at_title {
         let (game, state) = (&mut *game, &mut *state);
         let mut edited = settings.clone();
-        if title::title_screen(&ctx, game, &mut state.title, &mut edited, &mut state.settings.open, &badge) {
+        if title::title_screen(&ctx, game, &latest, &mut state.title, &mut edited, &mut state.settings.open, &badge) {
             exit.write(AppExit::Success);
         }
         let edited = settings::settings_window(&ctx, game, state, &edited);
@@ -330,7 +330,7 @@ fn draw_ui(
     story::windows(&ctx, game);
     let edited = settings::settings_window(&ctx, game, state, &settings);
     settings.set_if_neq(edited);
-    if title::pause_menu(&ctx, game, &mut state.settings.open) {
+    if title::pause_menu(&ctx, game, &latest, &mut state.title.ending, &mut state.settings.open) {
         exit.write(AppExit::Success);
     }
     note_and_click(&ctx, game);
@@ -482,11 +482,7 @@ fn status_bar(ui: &mut Ui, latest: &Latest, game: &Game) {
         ui.label(format!("{} cars · {} tapped", latest.cars.len(), latest.taps.len()));
         ui.separator();
         ui.label(format!("{:.0} fps", latest.fps));
-        let team: Vec<&str> = latest.teammates().map(|c| c.name.as_str()).collect();
-        if !team.is_empty() {
-            ui.separator();
-            ui.label(format!("With {}", team.join(", ")));
-        }
+        team_labels(ui, latest);
         if let Some((what, _)) = &game.team_news {
             ui.colored_label(MINE, what);
         }
@@ -494,6 +490,27 @@ fn status_bar(ui: &mut Ui, latest: &Latest, game: &Game) {
             ui.colored_label(warn(), format!("{} frames dropped by UI", latest.events_dropped));
         }
     });
+}
+
+/// Where the session is, and who else is in it.
+fn team_labels(ui: &mut Ui, latest: &Latest) {
+    match &latest.link {
+        LinkStatus::Local | LinkStatus::Closed(_) => {}
+        LinkStatus::Online { server, team } => {
+            ui.separator();
+            ui.label(format!("Team {team}")).on_hover_text(format!("On {server}"));
+        }
+        LinkStatus::Lost { server, .. } => {
+            ui.separator();
+            ui.colored_label(bad(), format!("No connection to {server}, trying again…"));
+        }
+    }
+    let name = |c: &ClientInfo| if c.away { format!("{} (away)", c.name) } else { c.name.clone() };
+    let team: Vec<String> = latest.teammates().map(name).collect();
+    if !team.is_empty() {
+        ui.separator();
+        ui.label(format!("With {}", team.join(", ")));
+    }
 }
 
 fn bridge_labels(ui: &mut Ui, latest: &Latest) {

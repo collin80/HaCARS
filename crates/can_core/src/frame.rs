@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 /// Maximum payload of a classic CAN frame.
 pub const CLASSIC_MAX_LEN: usize = 8;
 /// Maximum payload of a CAN FD frame.
@@ -57,10 +59,29 @@ impl fmt::Display for FrameError {
 impl std::error::Error for FrameError {}
 
 /// An 11-bit standard or 29-bit extended CAN identifier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "SentId")]
 pub enum CanId {
     Standard(u16),
     Extended(u32),
+}
+
+/// An ID as it arrives in a message, which may be out of range.
+#[derive(Deserialize)]
+enum SentId {
+    Standard(u16),
+    Extended(u32),
+}
+
+impl TryFrom<SentId> for CanId {
+    type Error = FrameError;
+
+    fn try_from(id: SentId) -> Result<Self, FrameError> {
+        match id {
+            SentId::Standard(id) => Self::standard(id),
+            SentId::Extended(id) => Self::extended(id),
+        }
+    }
 }
 
 impl CanId {
@@ -110,7 +131,7 @@ impl fmt::Display for CanId {
 }
 
 /// Classic CAN, or CAN FD with its flags.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FrameKind {
     Classic,
     /// `brs`: bit-rate switch (data phase at the faster data bitrate).
@@ -218,6 +239,22 @@ impl CanFrame {
     pub fn data_mut(&mut self) -> &mut [u8] {
         let len = self.len();
         &mut self.data[..len]
+    }
+}
+
+/// Only the bytes in use are stored.
+impl Serialize for CanFrame {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        (self.id, self.kind, self.data()).serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for CanFrame {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let (id, kind, data) = <(CanId, FrameKind, Vec<u8>)>::deserialize(d)?;
+        let mut frame = Self::zeroed(id, kind, data.len()).map_err(serde::de::Error::custom)?;
+        frame.data_mut().copy_from_slice(&data);
+        Ok(frame)
     }
 }
 

@@ -6,6 +6,7 @@
 //! and nothing else. It copies frames without checking them, so a spoofed frame
 //! is forwarded just like a real one, and arrives looking like the gateway sent it.
 
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use can_core::auth::complete_freshness;
@@ -38,6 +39,9 @@ pub struct VehicleConfig {
     pub start: SimTime,
 }
 
+/// The most frames that wait for a bus. More than this from the player are lost.
+const MAX_QUEUED: usize = 2000;
+
 impl Default for VehicleConfig {
     fn default() -> Self {
         Self { seed: 0, odometer_km: 48_213.7, params: VehicleParams::default(), start: SimTime::ZERO }
@@ -45,7 +49,7 @@ impl Default for VehicleConfig {
 }
 
 /// Why a receiver dropped a frame. Shown to the player as feedback.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RejectReason {
     BadChecksum,
     StaleCounter,
@@ -54,7 +58,7 @@ pub enum RejectReason {
     WrongLength,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rejection {
     pub timestamp: SimTime,
     pub bus: BusId,
@@ -63,7 +67,7 @@ pub struct Rejection {
     pub reason: RejectReason,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VehicleStats {
     pub frames_sent_by_ecus: u64,
     /// Frames from the player, whether from the game's tools or real ones.
@@ -314,9 +318,14 @@ impl Vehicle {
             self.stats.frames_refused += 1;
             return;
         }
+        let player = matches!(origin, NodeId::ATTACKER | NodeId::EXTERNAL);
         if let Some(bus) = self.buses.get_mut(bus.index()) {
+            // Like a real controller's queue, it's full at some point.
+            if player && bus.pending_len() >= MAX_QUEUED {
+                return;
+            }
             bus.submit(frame, self.now, origin);
-            if matches!(origin, NodeId::ATTACKER | NodeId::EXTERNAL) {
+            if player {
                 self.stats.frames_injected += 1;
             }
         }

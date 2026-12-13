@@ -10,19 +10,19 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
-use hacars_world::link::{self, Answer, Command, News, Play};
+use hacars_world::link::{self, Answer, Command, LinkStatus, News, Play};
+use hacars_world::net::client::Login;
 use hacars_world::session::MissionState;
 use vehicle_sim::{DriverInput, GearSelector, TurnStalk};
 
 use crate::audio::Cue;
-use crate::camera::Focus;
 use crate::mission::data::{Campaign, Check, Mission, Tool};
 use crate::mission::progress::{PlayerSignal, Progress};
+use crate::online::Online;
 use crate::saves::{self, Slot};
 use crate::sim::roads::RoadNetwork;
 use crate::sim::scenario::{MissionCar, TRAFFIC};
-use crate::sim::world::CarSnapshot;
-use crate::sync::{Capture, FrameSet, Latest, NetRes, OtherTaps, Sim};
+use crate::sync::{FrameSet, Latest, NetRes, Sim};
 use crate::ui::title::{Page, TitleState};
 
 pub struct GamePlugin {
@@ -38,13 +38,15 @@ pub struct GamePlugin {
     pub save: Option<(Slot, Progress)>,
     /// Something the player should know right away.
     pub notice: Option<String>,
+    /// The team to join right away.
+    pub join: Option<Login>,
 }
 
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         let campaign = Campaign::load().unwrap_or_else(|e| panic!("built-in missions are broken: {e}"));
         let (slot, progress) = self.save.clone().unzip();
-        let progress = progress.unwrap_or_default();
+        let progress = progress.map(Progress::with_makes).unwrap_or_default();
         let start = match std::env::var("HACARS_MISSION") {
             _ if slot.is_none() => Start::Title(Page::Main),
             Ok(id) if campaign.mission(&id).is_some() => Start::Mission(id),
@@ -52,8 +54,10 @@ impl Plugin for GamePlugin {
         };
         app.insert_resource(Game {
             campaign,
+            opened: slot.map(|slot| (progress.makes_seed, slot)),
             progress,
             slot,
+            online: Online { join: self.join.clone(), ..Default::default() },
             at_title: matches!(start, Start::Title(_)),
             show_menu: false,
             active: None,
@@ -64,6 +68,7 @@ impl Plugin for GamePlugin {
             city: self.city,
             built_city: self.city,
             pending: Some(start),
+            asked: None,
             reset: false,
             show_missions: false,
             show_codex: false,
@@ -79,7 +84,7 @@ impl Plugin for GamePlugin {
         .add_systems(
             Update,
             (
-                (hear_news, start_pending).chain().in_set(FrameSet::Start),
+                (follow, hear_news, ask_to_start).chain().in_set(FrameSet::Start),
                 (driver_keys, push_driver_input).chain().in_set(FrameSet::Apply),
             ),
         );
@@ -120,6 +125,10 @@ pub struct Game {
     pub progress: Progress,
     /// Where `progress` is saved. `None` on the title screen.
     pub slot: Option<Slot>,
+    /// The save opened last, by its makes. Whenever the session plays with it, it's
+    /// written there, whoever in the team started that.
+    opened: Option<(u64, Slot)>,
+    pub online: Online,
     pub at_title: bool,
     /// The pause menu.
     pub show_menu: bool,
@@ -136,6 +145,8 @@ pub struct Game {
     /// The one that's there now.
     built_city: u64,
     pub pending: Option<Start>,
+    /// What the session has been asked to start, until it has.
+    asked: Option<Start>,
     /// The save was reset, so what the session still says about it is out of date.
     reset: bool,
     pub show_missions: bool,
@@ -196,10 +207,49 @@ impl Game {
         self.campaign.codex.iter().filter(|e| self.sandbox() || open.contains(e.id.as_str())).collect()
     }
 
+    /// Whether something is about to be started.
+    pub fn busy(&self) -> bool {
+        self.pending.is_some() || self.asked.is_some()
+    }
+
+    /// The city that has been built.
+    pub fn city_shown(&self) -> u64 {
+        self.built_city
+    }
+
+    /// Another session takes the place of the one so far. Its save isn't ours.
+    pub fn change_session(&mut self, online: bool) {
+        self.close();
+        self.opened = None;
+        (self.pending, self.asked, self.team_news) = (None, None, None);
+        self.requests.clear();
+        self.online = Online { on: online, ..Default::default() };
+    }
+
+    /// Ends what the team is playing.
+    pub fn end_for_all(&mut self) {
+        let (city, seed, progress) = (self.city, self.seed, Progress::default());
+        self.requests.push(Command::Start(link::Start { city, seed, traffic: TRAFFIC, progress, play: Play::Nothing }));
+    }
+
+    /// Writes the team's progress to a save of one's own from now on.
+    pub fn keep_copy(&mut self) {
+        match saves::dir() {
+            Ok(dir) => {
+                let slot = Slot::Save(saves::unused(&dir));
+                (self.slot, self.opened) = (Some(slot), Some((self.progress.makes_seed, slot)));
+                self.save();
+                self.notice.get_or_insert("The team's progress is now saved on this computer too.".into());
+            }
+            Err(e) => self.notice = Some(format!("Saving isn't possible: {e}")),
+        }
+    }
+
     /// Switches to a save and starts something in it.
     pub fn open(&mut self, slot: Slot, progress: Progress, start: Start) {
         self.progress = Progress { played: saves::now(), ..progress }.with_makes();
         self.slot = Some(slot);
+        self.opened = Some((self.progress.makes_seed, slot));
         self.city = self.progress.city.unwrap_or(1);
         self.pending = Some(start);
         self.save();
@@ -286,6 +336,14 @@ impl Game {
         }
     }
 
+    /// The save that the session plays with, which may be a teammate's.
+    fn adopt(&mut self, theirs: &Progress) {
+        self.slot = self.opened.filter(|(makes, _)| *makes == theirs.makes_seed).map(|(_, slot)| slot);
+        if self.progress.makes_seed != theirs.makes_seed {
+            self.progress = theirs.clone();
+        }
+    }
+
     /// Takes over what the session has written in the save. One with other makes is
     /// somebody else's, and must not replace it.
     fn note_progress(&mut self, progress: Progress) {
@@ -350,6 +408,12 @@ pub struct DriverSeat {
 }
 
 impl DriverSeat {
+    /// With the controls the way they are in the car.
+    fn with(seat: Option<&link::Seat>) -> Self {
+        let input = seat.map(|s| s.input.clone()).unwrap_or_default();
+        Self { sent: input.clone(), input, ..Default::default() }
+    }
+
     /// Lets somebody else drive. The feet leave the pedals.
     pub fn leave(&mut self) {
         (self.input.brake, self.input.throttle) = (0.0, 0.0);
@@ -427,78 +491,101 @@ fn push_driver_input(sim: Res<Sim>, latest: Res<Latest>, mut seat: ResMut<Driver
     seat.sent = seat.input.clone();
 }
 
-/// Loads a mission (or the sandbox): a fresh car, an empty tap.
-#[allow(clippy::too_many_arguments)]
-pub fn start_pending(
-    mut game: ResMut<Game>,
-    sim: Res<Sim>,
-    mut net: ResMut<NetRes>,
-    mut capture: ResMut<Capture>,
-    mut others: ResMut<OtherTaps>,
-    mut latest: ResMut<Latest>,
-    mut seat: ResMut<DriverSeat>,
-    mut ui: ResMut<crate::ui::UiState>,
-    mut focus: ResMut<Focus>,
-    mut notes: ResMut<crate::ui::fleet::TapNotes>,
-) {
+/// Asks the session for what's next. [`follow`] does the rest, once it's there.
+fn ask_to_start(mut game: ResMut<Game>, sim: Res<Sim>, latest: Res<Latest>, mut ui: ResMut<crate::ui::UiState>) {
     let Some(start) = game.pending.take() else { return };
-    if game.built_city != game.city {
-        // `scene.rs` sees the change and builds the rest of the city.
-        net.0 = Arc::new(RoadNetwork::city(game.city));
-        game.built_city = game.city;
-    }
-    let play = match &start {
-        Start::Title(_) => Play::Nothing,
-        Start::Sandbox => Play::Sandbox(game.car),
-        Start::Mission(id) => Play::Mission(id.clone()),
-    };
-    let traffic = match &start {
-        Start::Title(_) => TRAFFIC,
-        Start::Sandbox => game.free_traffic,
-        Start::Mission(_) => game.traffic,
-    };
-    let active = match &start {
-        Start::Mission(id) => {
-            let Some((_, m)) = game.campaign.mission(id) else { return };
-            Some(ActiveMission::new(m))
+    if game.online.on {
+        match &start {
+            // The team's session goes on without us, or hasn't begun.
+            Start::Title(page) if game.at_title => {
+                ui.title = TitleState::on(*page, game.slot);
+                return;
+            }
+            Start::Title(Page::Missions) => {
+                (game.show_missions, game.show_menu) = (true, false);
+                return;
+            }
+            Start::Title(page) => {
+                game.online.leave = Some(*page);
+                return;
+            }
+            _ if !matches!(latest.link, LinkStatus::Online { .. }) => {
+                game.notice = Some("There's no connection to the server just now.".into());
+                return;
+            }
+            _ => {}
         }
-        _ => None,
-    };
-    if let Start::Mission(id) = &start {
-        game.progress.mission = Some(id.clone());
-        game.progress.welcomed = true;
-        game.save();
     }
-    game.reset = false;
+    let (play, traffic) = match &start {
+        Start::Title(_) => (Play::Nothing, TRAFFIC),
+        Start::Sandbox => (Play::Sandbox(game.car), game.free_traffic),
+        Start::Mission(id) => {
+            if game.campaign.mission(id).is_none() {
+                return;
+            }
+            game.progress.mission = Some(id.clone());
+            game.progress.welcomed = true;
+            game.save();
+            (Play::Mission(id.clone()), game.traffic)
+        }
+    };
     game.requests.clear(); // they were for what's being left
     let (city, seed, progress) = (game.city, game.seed, game.progress.clone());
     sim.0.send(Command::Start(link::Start { city, seed, traffic, progress, play }));
+    if !matches!(start, Start::Title(_)) {
+        game.seed = game.seed.wrapping_add(1);
+    }
+    game.asked = Some(start);
+}
+
+/// Goes where the session is: to what we asked for, what a teammate started, or what the
+/// team was already playing. `sync.rs` has emptied the captures.
+#[allow(clippy::too_many_arguments)]
+pub fn follow(
+    mut game: ResMut<Game>,
+    mut latest: ResMut<Latest>,
+    mut net: ResMut<NetRes>,
+    mut seat: ResMut<DriverSeat>,
+    mut ui: ResMut<crate::ui::UiState>,
+    mut notes: ResMut<crate::ui::fleet::TapNotes>,
+) {
+    if std::mem::take(&mut game.online.back) {
+        // What was asked or pressed meanwhile never arrived.
+        game.asked = None;
+        *seat = DriverSeat::with(latest.seat.as_ref());
+    }
+    if !std::mem::take(&mut latest.entered) {
+        return;
+    }
+    let asked = game.asked.take();
+    if latest.play == Play::Nothing && game.pending.is_some() {
+        return; // we're on our way out of here
+    }
+    game.city = latest.city;
+    if game.built_city != latest.city {
+        // `scene.rs` sees the change and builds the rest of the city.
+        net.0 = Arc::new(RoadNetwork::city(latest.city));
+        game.built_city = latest.city;
+    }
     if game.at_title {
         ui.settings.open = false;
     }
-    game.at_title = matches!(start, Start::Title(_));
-    if !game.at_title {
-        game.seed = game.seed.wrapping_add(1);
-    }
-    // What the old car did mustn't count for the new mission.
-    latest.car = CarSnapshot::default();
-    latest.mission = None;
-    latest.news.clear();
-    latest.notebook = None;
-    latest.seat = None;
-    latest.roster.clear();
-    latest.flees_at = None;
-    latest.taps.clear(); // or the old ones would use up the first tap names
-    *capture = Capture::default();
-    others.0.clear();
-    *focus = Focus::default();
+    game.reset = false;
     notes.reset();
-    *seat = DriverSeat::default();
+    *seat = DriverSeat::with(latest.seat.as_ref());
     ui.on_new_mission();
-    game.active = active;
-    game.show_menu = false;
-    game.show_missions = false;
-    if let Start::Title(page) = start {
+    (game.show_menu, game.show_missions) = (false, false);
+    game.at_title = latest.play == Play::Nothing;
+    game.active = match &latest.play {
+        Play::Mission(id) => game.campaign.mission(id).map(|(_, m)| ActiveMission::new(m)),
+        Play::Sandbox(car) => {
+            game.car = *car;
+            None
+        }
+        Play::Nothing => None,
+    };
+    if game.at_title {
+        let page = if let Some(Start::Title(page)) = asked { page } else { Page::Main };
         ui.title = TitleState::on(page, game.slot);
         if page != Page::Missions {
             game.close();
@@ -507,6 +594,9 @@ pub fn start_pending(
         (game.show_codex, game.show_story, game.show_ending) = (false, false, false);
         ui.leave_save();
         return;
+    }
+    if let Some(notebook) = &latest.notebook {
+        game.adopt(&notebook.progress);
     }
     // Land on a tool the mission has.
     let tools = game.tools();
@@ -537,6 +627,9 @@ mod tests {
             city: 1,
             built_city: 1,
             pending: None,
+            asked: None,
+            opened: None,
+            online: Online::default(),
             reset: false,
             show_missions: false,
             show_codex: false,
@@ -597,6 +690,23 @@ mod tests {
         further.completed.insert("a1-speed".into());
         game.note_progress(further.clone());
         assert_eq!(game.progress, further);
+    }
+
+    /// A teammate's save is shown, but never written over one's own.
+    #[test]
+    fn only_the_save_that_was_opened_is_written() {
+        let mut game = playing("a1-speed");
+        let mine = Progress { makes_seed: 5, ..Default::default() };
+        game.progress = mine.clone();
+        (game.slot, game.opened) = (Some(Slot::Save(1)), Some((5, Slot::Save(1))));
+        game.adopt(&Progress { makes_seed: 6, ..Default::default() });
+        assert_eq!((game.slot, game.progress.makes_seed), (None, 6));
+        game.adopt(&mine);
+        assert_eq!((game.slot, game.progress.makes_seed), (Some(Slot::Save(1)), 5));
+        // In another session it may be an older copy of it.
+        game.change_session(true);
+        game.adopt(&mine);
+        assert_eq!(game.slot, None);
     }
 
     #[test]

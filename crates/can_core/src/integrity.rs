@@ -4,8 +4,10 @@
 //! (catches dropped or replayed frames) and a checksum (catches corruption,
 //! and naive injection). Players have to reproduce both to spoof such messages.
 
+use serde::{Deserialize, Serialize};
+
 /// Checksum algorithms seen in the game's (fictional) vehicles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ChecksumAlgorithm {
     /// XOR of all covered bytes.
     Xor8,
@@ -72,7 +74,7 @@ fn crc16_shift(mut crc: u16, poly: u16) -> u16 {
 ///
 /// With a CRC-16, a counter and a data ID, this is the idea behind the
 /// end-to-end (E2E) protection real cars use on CAN FD.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ChecksumSpec {
     pub algorithm: ChecksumAlgorithm,
     /// The checksum's first byte.

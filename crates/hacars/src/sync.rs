@@ -11,7 +11,7 @@ use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use can_core::{BusEvent, BusId, SimTime};
 use hacars_world::link::{
-    BridgeStatus, ClientId, ClientInfo, Link, News, Notebook, Seat, TapInfo, Update as SimUpdate,
+    BridgeStatus, ClientId, ClientInfo, Link, LinkStatus, News, Notebook, Play, Seat, TapInfo, Update as SimUpdate,
 };
 use hacars_world::session::{MissionState, SimControl};
 
@@ -59,8 +59,15 @@ pub struct Latest {
     pub clients: Vec<ClientInfo>,
     pub you: ClientId,
     pub seat: Option<Seat>,
-    /// Which game this is (see [`SimUpdate::run`]).
-    run: u32,
+    /// What's being played and in which city.
+    pub play: Play,
+    pub city: u64,
+    /// Where the session is.
+    pub link: LinkStatus,
+    /// Which game this is (see [`SimUpdate::run`]), and as which client.
+    run: Option<(u32, ClientId)>,
+    /// It has just become another one. `game.rs` takes this.
+    pub entered: bool,
     pub control: SimControl,
     pub bridges: Vec<BridgeStatus>,
     pub events_dropped: u64,
@@ -118,6 +125,11 @@ impl Capture {
 pub struct OtherTaps(pub HashMap<(CarId, BusId), Capture>);
 
 impl Latest {
+    /// The next update is from another session.
+    pub fn forget(&mut self) {
+        self.run = None;
+    }
+
     /// The car and the bus being viewed.
     pub fn viewed(&self) -> Option<(CarId, BusId)> {
         self.active.map(|id| (id, self.car.bus))
@@ -167,7 +179,11 @@ impl Plugin for SyncPlugin {
             clients: Vec::new(),
             you: ClientId(0),
             seat: None,
-            run: 0,
+            play: Play::Nothing,
+            city: 0,
+            link: LinkStatus::Local,
+            run: None,
+            entered: false,
             control: SimControl::default(),
             bridges: Vec::new(),
             events_dropped: 0,
@@ -187,7 +203,7 @@ impl Plugin for SyncPlugin {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pull(
+pub fn pull(
     sim: Res<Sim>,
     time: Res<Time<Real>>,
     diagnostics: Res<DiagnosticsStore>,
@@ -200,8 +216,17 @@ fn pull(
 ) {
     let update = sim.0.update();
     let SimUpdate { car, taps, active, events, .. } = update;
-    if update.run != latest.run {
-        latest.run = update.run;
+    let run = Some((update.run, update.you));
+    if run != latest.run {
+        (latest.run, latest.entered) = (run, true);
+        // What the old cars did mustn't count for the new game.
+        (latest.car, latest.active) = (CarSnapshot::default(), None);
+        latest.trace.clear();
+        latest.news.clear();
+        latest.notebook = None;
+        *capture = Capture::default();
+        others.0.clear();
+        *focus = Focus::default();
         if active.is_none() {
             // Nothing to follow yet: look at the first car on the list.
             focus.selected = update.roster.first().copied();
@@ -277,6 +302,7 @@ fn pull(
         latest.notebook = update.notebook;
     }
     (latest.clients, latest.you, latest.seat) = (update.clients, update.you, update.seat);
+    (latest.play, latest.city, latest.link) = (update.play, update.city, sim.0.status());
     latest.control = update.control;
     latest.bridges = update.bridges;
     latest.events_dropped = update.events_dropped;
