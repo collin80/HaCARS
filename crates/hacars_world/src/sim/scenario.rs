@@ -8,7 +8,7 @@ use can_core::BusId;
 use serde::{Deserialize, Serialize};
 
 use super::roads::RoadNetwork;
-use super::world::{Body, CarLook, KESTREL_NEXT, NewCar, Personality, TapDriver, World};
+use super::world::{Body, CarLook, KESTREL_NEXT, KESTREL_VAN, NewCar, Personality, TapDriver, World};
 
 /// Kinematic cars around the mission car.
 pub const TRAFFIC: usize = 40;
@@ -35,6 +35,8 @@ pub enum MissionCar {
     Merlin,
     /// The silver sedan: CAN FD.
     Lanner,
+    /// The old white van, with the Sparrow's one bus.
+    SparrowVan,
 }
 
 impl MissionCar {
@@ -43,6 +45,16 @@ impl MissionCar {
             Self::Sparrow => CarLook::red_hatchback(),
             Self::Merlin => CarLook::blue_sedan(),
             Self::Lanner => CarLook::silver_sedan(),
+            Self::SparrowVan => CarLook::white_van(),
+        }
+    }
+
+    /// Its place in the world's makes, if it isn't a usual Kestrel.
+    fn make(self) -> Option<usize> {
+        match self {
+            Self::Sparrow | Self::Merlin => None,
+            Self::Lanner => Some(KESTREL_NEXT),
+            Self::SparrowVan => Some(KESTREL_VAN),
         }
     }
 
@@ -121,7 +133,7 @@ impl Setup {
             odometer_km: self.odometer_km.unwrap_or(DEFAULT_ODOMETER_KM),
             tapped: Some(driver),
             parked: self.scenario == Scenario::Parked,
-            make: (self.car == MissionCar::Lanner).then_some(KESTREL_NEXT),
+            make: self.car.make(),
         });
         if let Some(bus) = self.only_bus {
             world.restrict_tap(BusId(bus));

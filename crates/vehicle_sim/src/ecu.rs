@@ -32,6 +32,10 @@ pub struct VehicleOutputs {
     pub left_blinking: bool,
     pub right_blinking: bool,
     pub headlights: bool,
+    /// The horn is sounding.
+    pub horn: bool,
+    /// How often it has begun to. A short honk can come and go unseen between two looks.
+    pub honks: u32,
     pub doors_locked: bool,
     /// The speed above which the body module locks the doors.
     pub auto_lock_kph: u8,
@@ -91,8 +95,8 @@ impl Ecu for SensorEcu {
 pub const RX_TIMEOUT: Duration = Duration::from_millis(500);
 /// Indicator on (and off) time, about 1.5 Hz.
 pub const BLINK_HALF_PERIOD: Duration = Duration::from_millis(333);
-/// How long the turn and hazard requests must stay off before the body module
-/// cancels the indicators. Shorter than the column module's 20 ms period, so a
+/// How long the turn, hazard and horn requests must stay off before the body module
+/// cancels the indicators or the horn. Shorter than the column module's 20 ms period, so a
 /// lone "off" between two "on" frames doesn't cut the lamps for an instant
 /// (which made the lamp status in 3D1 contradict the lamps), while an injector
 /// slower than the real module still loses.
@@ -114,6 +118,12 @@ pub struct BodyControlModule {
     held_hazard: bool,
     off_since: Option<SimTime>,
     headlight_switch: bool,
+    /// The horn switch as last received, and since when it has been off.
+    horn_switch: bool,
+    horn_off_since: Option<SimTime>,
+    /// The horn itself. It holds on like the indicators.
+    horn: bool,
+    honks: u32,
     last_switches: Option<SimTime>,
     /// True while a blink cycle is running.
     blink_active: bool,
@@ -138,6 +148,10 @@ impl BodyControlModule {
             held_hazard: false,
             off_since: None,
             headlight_switch: false,
+            horn_switch: false,
+            horn_off_since: None,
+            horn: false,
+            honks: 0,
             last_switches: None,
             blink_active: false,
             blink_on: false,
@@ -196,6 +210,9 @@ impl Ecu for BodyControlModule {
         if let Some(h) = spec.read(frame, Semantic::HeadlightSwitch) {
             self.headlight_switch = h != 0.0;
         }
+        if let Some(h) = spec.read(frame, Semantic::HornSwitch) {
+            self.horn_switch = h != 0.0;
+        }
         if let Some(speed) = spec.read(frame, Semantic::VehicleSpeed) {
             if speed > f64::from(self.auto_lock_kph) {
                 self.doors_locked = true;
@@ -213,6 +230,15 @@ impl Ecu for BodyControlModule {
         if stale {
             self.stalk = TurnStalk::Off;
             self.hazard = false;
+            self.horn_switch = false;
+        }
+        if self.horn_switch {
+            self.honks += u32::from(!self.horn);
+            self.horn = true;
+            self.horn_off_since = None;
+        } else if self.horn && now - *self.horn_off_since.get_or_insert(now) >= BLINK_CANCEL_DELAY {
+            self.horn = false;
+            self.horn_off_since = None;
         }
         if self.hazard || self.stalk != TurnStalk::Off {
             self.held_stalk = self.stalk;
@@ -264,6 +290,8 @@ impl Ecu for BodyControlModule {
         out.left_blinking = self.left_requested();
         out.right_blinking = self.right_requested();
         out.headlights = self.headlight_switch;
+        out.horn = self.horn;
+        out.honks = self.honks;
         out.doors_locked = self.doors_locked;
         out.auto_lock_kph = self.auto_lock_kph;
     }

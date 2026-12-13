@@ -324,6 +324,7 @@ fn goal_label(goal: Goal) -> &'static str {
         Goal::RightIndicator => "right indicator blinking",
         Goal::Hazards => "hazards flashing",
         Goal::Headlights => "headlights on",
+        Goal::Horn => "horn sounding",
         Goal::DoorsLocked => "doors locked",
         Goal::DoorsUnlocked => "doors unlocked",
         Goal::ClusterSpeedAtLeast(_) => "fake speed on the cluster",

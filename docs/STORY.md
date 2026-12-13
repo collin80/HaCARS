@@ -104,6 +104,7 @@ It's fun until the last mission.
 |---|---|
 | Blink | You're allowed to send. House rule: our cars, our permission, nobody in the road. |
 | All at once | More fun. |
+| Honk | An old van from an auction, and nobody wrote down where its horn is. A light moment before the dials start to lie. The text doesn't say what the horn plays: that's for the player to hear. |
 | Gauge lies | John: who else believes that number? (The door locks do.) |
 | Signed & sealed | Same lesson, other lock. "A checksum stops noise. It doesn't stop people." |
 | Hazards at speed | **The incident.** Yesterday a Tramline Sparrow flashed its hazards and showed 200 km/h on a quiet street, moments after a passenger got in. Anton says it's a faulty cluster. Show him it can be done on purpose. |

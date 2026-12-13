@@ -86,6 +86,8 @@ pub struct DriverInput {
     pub turn_stalk: TurnStalk,
     pub hazard_switch: bool,
     pub headlight_switch: bool,
+    /// Pressed right now.
+    pub horn: bool,
     /// Front left, front right, rear left, rear right.
     pub doors_open: [bool; 4],
 }
@@ -111,6 +113,8 @@ pub struct VehicleState {
     pub turn_stalk: TurnStalk,
     pub hazard_switch: bool,
     pub headlight_switch: bool,
+    /// Somebody is pressing the horn.
+    pub horn_switch: bool,
     pub doors_open: [bool; 4],
 }
 
@@ -132,6 +136,7 @@ impl VehicleState {
             turn_stalk: TurnStalk::Off,
             hazard_switch: false,
             headlight_switch: false,
+            horn_switch: false,
             doors_open: [false; 4],
         }
     }

@@ -162,7 +162,8 @@ fn messages() -> Vec<MessageSpec> {
             )
             .signal(SignalDef::little_endian("TurnStalk", 64, 2).range(0.0, 2.0), Value(TurnStalk))
             .signal(flag("HazardSwitch", 67).range(0.0, 1.0), Value(HazardSwitch))
-            .signal(flag("HeadlightSwitch", 70).range(0.0, 1.0), Value(HeadlightSwitch)),
+            .signal(flag("HeadlightSwitch", 70).range(0.0, 1.0), Value(HeadlightSwitch))
+            .signal(flag("HornSwitch", 72).range(0.0, 1.0), Value(HornSwitch)),
         // Classic frames, for the radio's sake.
         MessageSpec::new(CanId::Standard(0x2D4), "BCM_Lighting", 8, EcuKind::Body, Duration::from_millis(100))
             .jitter(Duration::from_micros(1000))

@@ -23,7 +23,7 @@ fn car(layout: VehicleLayout) -> Vehicle {
     Vehicle::new(layout, VehicleConfig { seed: 5, ..Default::default() }).unwrap()
 }
 
-const EVERYTHING: [Semantic; 22] = [
+const EVERYTHING: [Semantic; 23] = [
     Semantic::EngineRpm,
     Semantic::ThrottlePosition,
     Semantic::EngineLoad,
@@ -36,6 +36,7 @@ const EVERYTHING: [Semantic; 22] = [
     Semantic::TurnStalk,
     Semantic::HazardSwitch,
     Semantic::HeadlightSwitch,
+    Semantic::HornSwitch,
     Semantic::LeftIndicatorLamp,
     Semantic::RightIndicatorLamp,
     Semantic::HeadlightsOn,
@@ -181,6 +182,58 @@ fn out_pacing_the_stalk_works_on_every_make() {
         }
         assert!(blinking > 160, "{name}: blinking only {blinking} of 200 times");
     }
+}
+
+/// Like the indicators: a forged frame honks any car, and the horn stops afterwards.
+#[test]
+fn every_make_can_be_made_to_honk() {
+    for (name, l) in layouts(0..40) {
+        let mut v = car(l.clone());
+        let (m, horn) = l.find(Semantic::HornSwitch).unwrap();
+        assert!(m.carries(Semantic::TurnStalk), "{name}");
+        let bus = l.bus_of(EcuKind::SteeringColumn).unwrap();
+        let none = DriverInput::default();
+        v.advance(Duration::from_secs(1), &none, &mut Vec::new());
+        assert!(!v.outputs().horn && v.outputs().honks == 0, "{name}");
+        let mut sounding = 0;
+        for n in 0..300 {
+            let mut frame = CanFrame::classic(m.def.id, &vec![0; m.def.len]).unwrap();
+            horn.encode(frame.data_mut(), 1.0).unwrap();
+            if let Some(c) = m.counter_signal() {
+                c.insert_raw(frame.data_mut(), n).unwrap();
+            }
+            if let Some(c) = &m.checksum {
+                c.apply(frame.data_mut());
+            }
+            v.inject(bus, frame);
+            v.advance(Duration::from_millis(5), &none, &mut Vec::new());
+            // It takes a while for our counter to overtake the real one.
+            sounding += u32::from(n >= 100 && v.outputs().horn);
+        }
+        assert!(sounding > 160, "{name}: the horn sounds only {sounding} of 200 times");
+        v.advance(Duration::from_secs(1), &none, &mut Vec::new());
+        assert!(!v.outputs().horn, "{name}: it doesn't stop");
+
+        let mut v = car(l.clone());
+        v.advance(Duration::from_millis(300), &DriverInput { horn: true, ..none }, &mut Vec::new());
+        assert!(v.outputs().horn && v.outputs().honks == 1, "{name}: the driver can honk too");
+    }
+}
+
+/// Players have notes about the makes from before there were horns. They must stay true.
+#[test]
+fn the_horn_changed_nothing_else() {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64; // FNV-1a
+    for (_, l) in layouts(0..200) {
+        let mut db = l.signal_db();
+        for m in &mut db.messages {
+            m.signals.retain(|s| s.name != "HornSwitch");
+        }
+        for byte in to_dbc(&db).bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    assert_eq!(hash, 0xF2C9_E50D_7072_3579, "{hash:#X}");
 }
 
 #[test]

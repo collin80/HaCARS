@@ -296,3 +296,26 @@ fn flooded_stalk_blinks_steadily_and_3d1_tells_the_truth() {
         assert!(longest < 60, "seed {seed}: a 30 ms injector drops out, longest hold {longest} ms");
     }
 }
+
+/// The horn follows the bus, not the button, and nobody has to hold it: one frame is a
+/// short honk, and without the column module it falls silent.
+#[test]
+fn the_horn_listens_to_the_bus() {
+    let mut v = sparrow(4);
+    let mut events = Vec::new();
+    let none = DriverInput::default();
+    v.advance(Duration::from_millis(200), &none, &mut events);
+    v.inject(BusId(0), CanFrame::classic(id(0x25F), &[0, 0, 0x10, 0, 0, 0, 0, 0]).unwrap());
+    let mut sounding = 0;
+    for _ in 0..100 {
+        v.advance(Duration::from_millis(1), &none, &mut events);
+        sounding += u32::from(v.outputs().horn);
+    }
+    assert!((15..=40).contains(&sounding), "a lone frame sounds it for {sounding} ms");
+    assert!(v.outputs().honks == 1 && !v.outputs().horn && !v.state().horn_switch);
+
+    v.advance(Duration::from_millis(500), &DriverInput { horn: true, ..none.clone() }, &mut events);
+    assert!(v.outputs().horn && v.outputs().honks == 2 && v.state().horn_switch);
+    v.advance(Duration::from_millis(100), &none, &mut events);
+    assert!(!v.outputs().horn);
+}

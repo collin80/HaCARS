@@ -5,8 +5,43 @@ use vehicle_sim::{GearSelector, TurnStalk};
 
 use hacars_world::link::Command;
 
+use crate::camera::Focus;
 use crate::game::DriverSeat;
 use crate::sync::Latest;
+
+/// A button to hold down. One that only senses clicks lets go after 0.8 s, or when the mouse
+/// moves a little, because it can't be a click any more.
+fn pedal(text: &str) -> egui::Button<'_> {
+    egui::Button::new(text).sense(egui::Sense::click_and_drag())
+}
+
+/// In the sandbox, in the same corner: a button to drive the car in the console.
+pub(super) fn take_the_wheel(
+    ctx: &egui::Context,
+    view: egui::Rect,
+    latest: &Latest,
+    focus: &mut Focus,
+    commands: &mut Vec<Command>,
+) {
+    let Some(car) = latest.active else { return };
+    egui::Area::new("wheel".into())
+        .pivot(egui::Align2::LEFT_BOTTOM)
+        .fixed_pos(view.left_bottom() + egui::vec2(10.0, -10.0))
+        .constrain_to(view)
+        .show(ctx, |ui| {
+            let mate = latest.other_driver().map(|m| format!("{} is driving already", m.name));
+            let button = egui::Button::new("Take the wheel").min_size(Vec2::new(120.0, 30.0));
+            let response = ui
+                .add_enabled(mate.is_none(), button)
+                .on_hover_text("Drive this car yourself instead of the autopilot")
+                .on_disabled_hover_text(mate.unwrap_or_default());
+            if response.clicked() {
+                commands.push(Command::TakeWheel(car));
+                // The camera may be on another car, which wouldn't react to the pedals.
+                focus.selected = Some(car);
+            }
+        });
+}
 
 /// Draws the controls in the bottom-left corner of `view` (the 3-D view).
 pub(super) fn driver_seat(
@@ -14,6 +49,7 @@ pub(super) fn driver_seat(
     view: egui::Rect,
     latest: &Latest,
     seat: &mut DriverSeat,
+    sandbox: bool,
     commands: &mut Vec<Command>,
 ) {
     egui::Area::new("seat".into())
@@ -26,10 +62,15 @@ pub(super) fn driver_seat(
                 ui.spacing_mut().slider_width = (view.width() - 280.0).clamp(60.0, 200.0);
                 ui.horizontal(|ui| {
                     ui.strong("Driver's seat");
-                    let driving = latest.seat.as_ref().and_then(|s| s.driver) == Some(latest.you);
                     if let Some(mate) = latest.other_driver() {
                         ui.label(format!("{} is driving", mate.name));
-                    } else if driving
+                    } else if sandbox {
+                        let button = ui.small_button("Leave it").on_hover_text("Let the autopilot drive on");
+                        if button.clicked() {
+                            seat.leave();
+                            commands.push(Command::LeaveSeat);
+                        }
+                    } else if latest.driving()
                         && latest.teammates().next().is_some()
                         && ui.small_button("Leave it").on_hover_text("Let a teammate drive").clicked()
                     {
@@ -43,11 +84,11 @@ pub(super) fn driver_seat(
                 let input = &mut seat.input;
                 ui.horizontal(|ui| {
                     let brake = ui
-                        .add(egui::Button::new("Brake").min_size(Vec2::new(70.0, 30.0)))
+                        .add(pedal("Brake (Down)").min_size(Vec2::new(70.0, 30.0)))
                         .on_hover_text("Hold (or hold the Down arrow)");
                     seat.ui_brake = brake.is_pointer_button_down_on();
                     let throttle = ui
-                        .add(egui::Button::new("Throttle").min_size(Vec2::new(70.0, 30.0)))
+                        .add(pedal("Throttle (Up)").min_size(Vec2::new(70.0, 30.0)))
                         .on_hover_text("Hold (or hold the Up arrow)");
                     seat.ui_throttle = throttle.is_pointer_button_down_on();
                     ui.label(format!("brake {:3.0}%  throttle {:3.0}%", input.brake * 100.0, input.throttle * 100.0));
@@ -71,6 +112,8 @@ pub(super) fn driver_seat(
                     }
                     ui.separator();
                     ui.toggle_value(&mut input.headlight_switch, "Headlights (H)");
+                    let horn = ui.add(pedal("Horn (B)")).on_hover_text("Hold (or hold B)");
+                    seat.ui_horn = horn.is_pointer_button_down_on();
                 });
                 ui.horizontal(|ui| {
                     ui.label("Indicator");
@@ -79,8 +122,13 @@ pub(super) fn driver_seat(
                     ui.selectable_value(&mut input.turn_stalk, TurnStalk::Right, "Right (E)");
                     ui.toggle_value(&mut input.hazard_switch, "Hazards (Z)");
                 });
-                if latest.car.speed_kph > 0.5 {
-                    ui.small("You're rolling! Brake, then select P.");
+                // (Always there in the sandbox, so that the buttons stay under the mouse.)
+                if sandbox || latest.car.speed_kph > 0.5 {
+                    ui.small(if sandbox {
+                        "The car keeps to its lane. Mind the others: they brake for you, but you can drive through them."
+                    } else {
+                        "You're rolling! Brake, then select P."
+                    });
                 }
             });
         });

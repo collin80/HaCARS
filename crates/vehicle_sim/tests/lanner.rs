@@ -61,7 +61,7 @@ fn flood(v: &mut Vehicle, values: &[(Semantic, f64)], mut n: u64, key: Option<&M
         }
         v.advance(MS, &DriverInput::default(), &mut Vec::new());
         let o = v.outputs();
-        fooled += u32::from(o.cluster_speed_kph > 170.0 || o.left_blinking || o.cluster_rpm > 5000.0);
+        fooled += u32::from(o.cluster_speed_kph > 170.0 || o.left_blinking || o.horn || o.cluster_rpm > 5000.0);
     }
     (fooled, n)
 }
@@ -168,13 +168,14 @@ fn a_forged_frame_needs_crc_counter_and_length() {
 
 const SPEED: [(Semantic, f64); 1] = [(Semantic::VehicleSpeed, 180.0)];
 const LEFT: [(Semantic, f64); 1] = [(Semantic::TurnStalk, 1.0)];
+const HORN: [(Semantic, f64); 1] = [(Semantic::HornSwitch, 1.0)];
 const REVS: [(Semantic, f64); 1] = [(Semantic::EngineRpm, 6000.0)];
 
 /// The CRC, counter and data ID are enough for the engine's message only.
 #[test]
 fn without_the_key_only_the_engine_can_be_forged() {
     assert_eq!(TurnStalk::Left.code(), 1);
-    for (values, works) in [(REVS, true), (SPEED, false), (LEFT, false)] {
+    for (values, works) in [(REVS, true), (SPEED, false), (LEFT, false), (HORN, false)] {
         let mut v = lanner(5);
         let mut out = Vec::new();
         v.advance(Duration::from_secs(1), &DriverInput::default(), &mut out);
@@ -193,7 +194,7 @@ fn without_the_key_only_the_engine_can_be_forged() {
 
 #[test]
 fn the_key_opens_every_message() {
-    for (seed, values) in [(5, SPEED), (6, LEFT)] {
+    for (seed, values) in [(5, SPEED), (6, LEFT), (7, HORN)] {
         let mut v = lanner(seed);
         let mut out = Vec::new();
         v.advance(Duration::from_secs(1), &DriverInput::default(), &mut out);
@@ -219,7 +220,7 @@ fn the_key_opens_every_message() {
         let before = v.stats().frames_rejected;
         v.advance(Duration::from_secs(1), &DriverInput::default(), &mut out);
         assert_eq!(v.stats().frames_rejected, before);
-        assert!(v.outputs().cluster_speed_kph < 1.0 && !v.outputs().left_blinking);
+        assert!(v.outputs().cluster_speed_kph < 1.0 && !v.outputs().left_blinking && !v.outputs().horn);
         assert!(n > 600);
     }
 }

@@ -381,6 +381,7 @@ impl Session {
                 }
             }
             Command::LeaveSeat => self.leave_seat(from),
+            Command::TakeWheel(id) => self.take_wheel(from, id),
             Command::Tap(id) => {
                 let tapped = if self.can_tap() {
                     self.world.tap(id)
@@ -400,6 +401,9 @@ impl Session {
                 let viewers: Vec<ClientId> = viewers.map(|c| c.id).filter(|&c| c != from).collect();
                 match self.world.untap(id) {
                     Ok(()) => {
+                        if self.world.player_car().is_none() {
+                            self.driver = None;
+                        }
                         self.frames.retain(|(car, ..), _| *car != id);
                         self.name_taps();
                         let name = self.client(from).map_or_else(String::new, |c| c.name.clone());
@@ -492,14 +496,41 @@ impl Session {
         self.taps_named = count;
     }
 
-    /// Frees the driver's seat if `who` sits in it. Nobody's foot is on a pedal then.
+    fn in_sandbox(&self) -> bool {
+        matches!(self.play, Play::Sandbox(_))
+    }
+
+    /// Has a client drive a tapped car instead of the autopilot.
+    fn take_wheel(&mut self, who: ClientId, id: CarId) {
+        if !self.in_sandbox() {
+            return self.refuse(who, "You can only take the wheel in the sandbox.".into());
+        }
+        if let Some(mate) = self.driver.filter(|&d| d != who).and_then(|d| self.client(d)) {
+            let why = format!("{} is driving already.", mate.name);
+            return self.refuse(who, why);
+        }
+        match self.world.take_wheel(id) {
+            Ok(()) => {
+                self.look(who, id);
+                if self.driver.replace(who).is_none() {
+                    self.tell_others(who, "took the wheel");
+                }
+            }
+            Err(why) => self.refuse(who, why),
+        }
+    }
+
+    /// Frees the driver's seat if `who` sits in it. Nobody's foot is on a pedal then, and in
+    /// the sandbox, where the car is out in the traffic, the autopilot takes over.
     fn leave_seat(&mut self, who: ClientId) {
         if self.driver != Some(who) {
             return;
         }
         self.driver = None;
-        if let Some(input) = self.world.player_input().cloned() {
-            self.world.set_player_input(DriverInput { throttle: 0.0, brake: 0.0, ..input });
+        if self.in_sandbox() {
+            self.world.release_wheel();
+        } else if let Some(input) = self.world.player_input().cloned() {
+            self.world.set_player_input(DriverInput { throttle: 0.0, brake: 0.0, horn: false, ..input });
         }
         self.tell_others(who, "left the driver's seat");
     }
@@ -534,7 +565,11 @@ impl Session {
             started_by: self.started_by,
             you: id,
             clients: self.clients.iter().map(|c| self.describe(c)).collect(),
-            seat: world.player_input().map(|input| Seat { driver: self.driver, input: input.clone() }),
+            seat: world.player_car().zip(world.player_input()).map(|(car, input)| Seat {
+                car,
+                driver: self.driver,
+                input: input.clone(),
+            }),
             notebook: changed.then(|| Box::new(self.notebook.clone())),
             car: world.snapshot(view),
             cars: world.views(),
@@ -1317,19 +1352,48 @@ mod tests {
     #[test]
     fn one_person_drives_at_a_time() {
         let (mut session, me, ann) = team(Play::Mission("a1-lights".into()));
-        let lights = |on| Command::Drive(DriverInput { headlight_switch: on, throttle: 1.0, ..Default::default() });
+        let lights =
+            |on| Command::Drive(DriverInput { headlight_switch: on, throttle: 1.0, horn: true, ..Default::default() });
         session.handle(ann, lights(true));
         session.handle(me, lights(false));
         let seat = session.update(me).unwrap().seat.unwrap();
         assert!(seat.driver == Some(ann) && seat.input.headlight_switch, "she was first");
-        // When she's gone the lights stay on, but nobody is on the throttle.
+        // When she's gone the lights stay on, but nobody is on the throttle or the horn.
         session.leave(ann);
         let seat = session.update(me).unwrap().seat.unwrap();
-        assert!(seat.driver.is_none() && seat.input.headlight_switch && seat.input.throttle == 0.0);
+        assert!(seat.driver.is_none() && seat.input.headlight_switch && seat.input.throttle == 0.0 && !seat.input.horn);
         session.handle(me, lights(false));
         assert_eq!(session.driver, Some(me));
         session.handle(me, Command::LeaveSeat);
         assert_eq!(session.driver, None);
+    }
+
+    #[test]
+    fn the_wheel_in_the_sandbox() {
+        let (mut session, me, ann) = team(Play::Sandbox(MissionCar::Sparrow));
+        let car = session.world.active().unwrap();
+        let seat = |s: &mut Session| s.update(ME).unwrap().seat;
+        assert!(seat(&mut session).is_none(), "the autopilot drives");
+        session.handle(me, Command::Drive(DriverInput::default()));
+        assert!(session.driver.is_none(), "there's no seat to take");
+        session.handle(me, Command::TakeWheel(car));
+        let mine = seat(&mut session).unwrap();
+        assert_eq!((mine.car, mine.driver), (car, Some(me)));
+        assert_eq!(mine.input.selector, vehicle_sim::GearSelector::Drive, "the autopilot was still in Park");
+        session.handle(ann, Command::TakeWheel(car));
+        assert!(session.update(ann).unwrap().news.iter().any(|n| matches!(n, News::Refused(_))));
+        // When the driver is gone, however that happens, the car doesn't stand in the road.
+        session.set_away(me, true);
+        assert!(session.driver.is_none() && session.world.player_car().is_none());
+        session.handle(ann, Command::TakeWheel(car));
+        assert_eq!(session.driver, Some(ann));
+        session.handle(ann, Command::Untap(car));
+        assert!(session.driver.is_none() && session.world.player_car().is_none());
+
+        let (mut session, me, _) = team(Play::Mission("a1-speed".into()));
+        let car = session.world.active().unwrap();
+        session.handle(me, Command::TakeWheel(car));
+        assert!(session.world.player_car().is_none(), "missions decide who drives");
     }
 
     #[test]

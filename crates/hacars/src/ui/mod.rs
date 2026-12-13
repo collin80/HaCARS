@@ -242,6 +242,9 @@ fn draw_ui(
         camera.viewport = None;
         return Ok(());
     }
+    // egui moves the keyboard to a widget on Tab, which in the game means the next car.
+    let tab_is_ours =
+        !game.show_menu && ctx.memory(|m| m.focused().is_none()) && ctx.input(|i| i.key_pressed(egui::Key::Tab));
     let mut root = Ui::new(
         ctx.clone(),
         "root".into(),
@@ -324,7 +327,10 @@ fn draw_ui(
 
     // The primer's lessons don't need the pedals.
     if latest.car.player_driving && game.mission().is_none_or(|m| m.lesson.is_none()) {
-        seat::driver_seat(&ctx, view, &latest, &mut seat, &mut game.requests);
+        let sandbox = game.sandbox();
+        seat::driver_seat(&ctx, view, &latest, &mut seat, sandbox, &mut game.requests);
+    } else if game.sandbox() {
+        seat::take_the_wheel(&ctx, view, &latest, &mut focus, &mut game.requests);
     }
     mission::windows(&ctx, game, state);
     story::windows(&ctx, game);
@@ -334,6 +340,10 @@ fn draw_ui(
         exit.write(AppExit::Success);
     }
     note_and_click(&ctx, game);
+    if tab_is_ours && let Some(id) = ctx.memory(|m| m.focused()) {
+        // Left there, it would keep every key from the car until the next click.
+        ctx.memory_mut(|m| m.surrender_focus(id));
+    }
 
     // Give the 3-D camera whatever the panels left.
     let scale = ctx.pixels_per_point();

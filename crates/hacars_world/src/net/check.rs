@@ -50,6 +50,7 @@ pub fn check(command: &mut Command) -> Verdict {
         }
         Command::Time(_)
         | Command::LeaveSeat
+        | Command::TakeWheel(_)
         | Command::Tap(_)
         | Command::Untap(_)
         | Command::View(_)

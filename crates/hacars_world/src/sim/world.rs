@@ -24,7 +24,8 @@ use vehicle_sim::ids::Alert;
 use vehicle_sim::procgen::Make;
 use vehicle_sim::rng::SimRng;
 use vehicle_sim::{
-    DriverInput, TurnStalk, Vehicle, VehicleConfig, VehicleLayout, VehicleOutputs, VehicleState, VehicleStats,
+    DriverInput, GearSelector, TurnStalk, Vehicle, VehicleConfig, VehicleLayout, VehicleOutputs, VehicleState,
+    VehicleStats,
 };
 
 use super::autopilot::{Autopilot, Foot, STEERING_RATIO, WHEELBASE_M};
@@ -118,6 +119,11 @@ impl CarLook {
         Self { body: Body::Hatchback, color: [0.75, 0.16, 0.12], color_name: "red" }
     }
 
+    /// The old van.
+    pub fn white_van() -> Self {
+        Self { body: Body::Van, color: [0.88, 0.88, 0.86], color_name: "white" }
+    }
+
     /// The Lanner.
     pub fn silver_sedan() -> Self {
         Self { body: Body::Sedan, color: [0.62, 0.64, 0.66], color_name: "silver" }
@@ -133,12 +139,14 @@ impl CarLook {
 pub const OTHER_MAKES: usize = 3;
 /// The Lanner's place in the list of makes. None are in traffic yet.
 pub const KESTREL_NEXT: usize = 1 + OTHER_MAKES;
+/// An old van with the Sparrow's one bus. It's only in a mission.
+pub const KESTREL_VAN: usize = KESTREL_NEXT + 1;
 /// How much of the traffic is a Kestrel, which the player knows from the missions.
 const KESTRELS: f64 = 0.4;
 
 fn all_makes(seed: u64) -> Vec<Make> {
     let on_the_road = std::iter::once(Make::kestrel()).chain(Make::several(seed, OTHER_MAKES));
-    on_the_road.chain([Make::kestrel_next()]).collect()
+    on_the_road.chain([Make::kestrel_next(), Make::kestrel_van()]).collect()
 }
 
 const PAINTS: [(&str, [f32; 3]); 11] = [
@@ -175,6 +183,15 @@ pub enum EngineView {
     Pulling(f64),
 }
 
+/// The horn of a car.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HornView {
+    pub sounding: bool,
+    /// How often it has begun to, since the car was tapped. A short honk can come and go
+    /// between two updates.
+    pub honks: u32,
+}
+
 /// Everything the renderer and the world UI need about one car.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CarView {
@@ -189,6 +206,7 @@ pub struct CarView {
     /// (Only for drawing: it would tell which cars have a hidden tap.)
     pub real_lamps: bool,
     pub engine: EngineView,
+    pub horn: HornView,
     pub look: CarLook,
     pub plate: String,
     pub tapped: bool,
@@ -929,6 +947,48 @@ impl World {
         })
     }
 
+    /// The car the player is sitting in, if any.
+    pub fn player_car(&self) -> Option<CarId> {
+        self.cars.iter().find(|c| c.player()).map(|c| c.id)
+    }
+
+    /// Puts the player at the wheel of a tapped car, with the controls as its driver had
+    /// them. The autopilot gets back whichever one they were in.
+    pub fn take_wheel(&mut self, id: CarId) -> Result<(), String> {
+        if !self.car(id).is_some_and(Car::tapped) {
+            return Err("Tap that car first.".into());
+        }
+        if self.player_car() == Some(id) {
+            return Ok(());
+        }
+        self.release_wheel();
+        if let Some(full) = self.car_mut(id).and_then(|c| c.full.as_deref_mut()) {
+            let s = full.vehicle.state();
+            full.driver = Driver::Player(DriverInput {
+                throttle: s.throttle,
+                brake: s.brake,
+                steering_deg: s.steering_deg,
+                // Even if the autopilot hasn't set off yet: in Park the pedals seem dead.
+                selector: GearSelector::Drive,
+                turn_stalk: s.turn_stalk,
+                hazard_switch: s.hazard_switch,
+                headlight_switch: s.headlight_switch,
+                horn: false,
+                doors_open: s.doors_open,
+            });
+        }
+        Ok(())
+    }
+
+    /// Has the autopilot drive on.
+    pub fn release_wheel(&mut self) {
+        for full in self.cars.iter_mut().filter_map(|c| c.full.as_deref_mut()) {
+            if matches!(full.driver, Driver::Player(_)) {
+                full.driver = Driver::Ai(Autopilot::driving());
+            }
+        }
+    }
+
     /// Sets the controls of the car the player is sitting in, if any.
     pub fn set_player_input(&mut self, input: DriverInput) {
         for car in &mut self.cars {
@@ -1279,6 +1339,11 @@ impl World {
                         }
                         None => EngineView::Pulling(car.accel),
                     },
+                    // Nobody in the traffic honks, so there's nothing to guess for the others.
+                    horn: car.full.as_ref().map_or(HornView::default(), |full| {
+                        let o = full.vehicle.outputs();
+                        HornView { sounding: o.horn, honks: o.honks }
+                    }),
                     look: car.look.clone(),
                     plate: car.plate.clone(),
                     tapped: car.tapped() && !self.anonymous_taps,
@@ -1411,6 +1476,44 @@ mod tests {
 
     fn city() -> Arc<RoadNetwork> {
         Arc::new(RoadNetwork::city(1))
+    }
+
+    /// The player can take over on the move, drive badly, and hand the car back.
+    #[test]
+    fn the_wheel_changes_hands() {
+        for seed in 0..6 {
+            let mut world = World::new(city(), seed, 30);
+            let mut out = Vec::new();
+            let mut run = |world: &mut World, secs: u32| {
+                for _ in 0..secs * 1000 {
+                    world.step(Duration::from_millis(1), &mut out);
+                }
+                out.clear();
+            };
+            let id = world.cars()[0].id;
+            assert!(world.take_wheel(id).is_err(), "it isn't tapped");
+            world.tap(id).unwrap();
+            run(&mut world, 5);
+            let before = world.snapshot(Some((id, BusId(0)))).state.unwrap();
+            world.take_wheel(id).unwrap();
+            let held = world.player_input().unwrap().clone();
+            assert_eq!((held.throttle, held.brake, held.headlight_switch), (before.throttle, before.brake, true));
+            world.set_player_input(DriverInput { throttle: 0.5, brake: 0.0, ..held.clone() });
+            run(&mut world, 8);
+            assert!(world.car(id).unwrap().v > 8.0, "seed {seed}: the pedals work");
+            world.set_player_input(DriverInput { throttle: 0.0, brake: 1.0, ..held.clone() });
+            run(&mut world, 8);
+            assert_eq!(world.car(id).unwrap().v, 0.0);
+            let gear = [GearSelector::Park, GearSelector::Reverse][seed as usize % 2];
+            world.set_player_input(DriverInput { throttle: 0.2, brake: 0.0, selector: gear, ..held });
+            run(&mut world, 2);
+            world.release_wheel();
+            assert!(world.player_car().is_none() && world.player_input().is_none());
+            let from = world.car(id).unwrap().odometer_km();
+            run(&mut world, 90);
+            let drove = world.car(id).unwrap().odometer_km() - from;
+            assert!(drove > 0.1, "seed {seed}: the autopilot drove only {drove} km");
+        }
     }
 
     /// Three minutes of a busy city at 10 ms steps: nobody crashes, nobody

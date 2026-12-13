@@ -400,23 +400,26 @@ fn hear_news(
 #[derive(Resource, Default)]
 pub struct DriverSeat {
     pub input: DriverInput,
-    /// Set by the UI each frame while its Brake / Throttle buttons are held.
+    /// Set by the UI each frame while its Brake / Throttle / Horn buttons are held.
     pub ui_brake: bool,
     pub ui_throttle: bool,
+    pub ui_horn: bool,
     /// What the session was told last. A car begins with the controls at rest.
     sent: DriverInput,
+    /// The car it's in. Taking the wheel of another starts with that one's controls.
+    car: Option<crate::sim::world::CarId>,
 }
 
 impl DriverSeat {
     /// With the controls the way they are in the car.
     fn with(seat: Option<&link::Seat>) -> Self {
         let input = seat.map(|s| s.input.clone()).unwrap_or_default();
-        Self { sent: input.clone(), input, ..Default::default() }
+        Self { sent: input.clone(), input, car: seat.map(|s| s.car), ..Default::default() }
     }
 
-    /// Lets somebody else drive. The feet leave the pedals.
+    /// Lets somebody else drive. The feet leave the pedals, and the hands the horn.
     pub fn leave(&mut self) {
-        (self.input.brake, self.input.throttle) = (0.0, 0.0);
+        (self.input.brake, self.input.throttle, self.input.horn) = (0.0, 0.0, false);
         self.sent = self.input.clone();
     }
 }
@@ -432,9 +435,18 @@ fn driver_keys(
     egui: Res<EguiWantsInput>,
     time: Res<Time>,
     latest: Res<Latest>,
+    windows: Query<&Window>,
     mut seat: ResMut<DriverSeat>,
 ) {
-    if !latest.car.player_driving || latest.other_driver().is_some() {
+    if seat.car != latest.seat.as_ref().map(|s| s.car) {
+        *seat = DriverSeat::with(latest.seat.as_ref());
+    }
+    if latest.other_driver().is_some() {
+        return;
+    }
+    if !latest.car.player_driving {
+        // Looking at another car: no hands on this one, or it would keep its foot down.
+        (seat.input.throttle, seat.input.brake, seat.input.horn) = (0.0, 0.0, false);
         return;
     }
     let typing = egui.wants_keyboard_input();
@@ -454,6 +466,10 @@ fn driver_keys(
         input.steering_deg -= STEER_RATE_DEG * dt;
     }
     input.steering_deg = input.steering_deg.clamp(-MAX_STEER_DEG, MAX_STEER_DEG);
+
+    // Whoever switches to another window mustn't leave it honking.
+    // (The button says so again in every frame it's drawn.)
+    input.horn = (held(KeyCode::KeyB) || std::mem::take(&mut seat.ui_horn)) && windows.iter().any(|w| w.focused);
 
     if tapped(KeyCode::KeyH) {
         input.headlight_switch = !input.headlight_switch;
@@ -484,7 +500,7 @@ fn push_driver_input(sim: Res<Sim>, latest: Res<Latest>, mut seat: ResMut<Driver
         (seat.input, seat.sent) = (theirs.input.clone(), theirs.input.clone());
         return;
     }
-    if !latest.car.player_driving || seat.sent == seat.input {
+    if !(latest.car.player_driving || latest.driving()) || seat.sent == seat.input {
         return;
     }
     sim.0.send(Command::Drive(seat.input.clone()));

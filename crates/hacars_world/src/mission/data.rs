@@ -96,6 +96,8 @@ pub enum Goal {
     /// Both indicators blink (hazards).
     Hazards,
     Headlights,
+    /// The horn sounds.
+    Horn,
     /// The body module has locked the doors.
     DoorsLocked,
     /// The doors are unlocked (after having been locked).
@@ -117,6 +119,7 @@ impl Goal {
             Self::RightIndicator => out.right_blinking,
             Self::Hazards => out.left_blinking && out.right_blinking,
             Self::Headlights => out.headlights,
+            Self::Horn => out.horn,
             Self::DoorsLocked => out.doors_locked,
             Self::DoorsUnlocked => !out.doors_locked,
             Self::ClusterSpeedAtLeast(v) => out.cluster_speed_kph >= v,
@@ -135,6 +138,7 @@ impl Goal {
             Self::RightIndicator => s.hazard_switch || s.turn_stalk == TurnStalk::Right,
             Self::Hazards => s.hazard_switch,
             Self::Headlights => s.headlight_switch,
+            Self::Horn => s.horn_switch,
             Self::ClusterSpeedAtLeast(v) => s.speed_kph() >= v,
             Self::ClusterRpmAtLeast(v) => s.engine_rpm >= v,
             Self::DoorsLocked | Self::DoorsUnlocked | Self::AutoLockAtLeast(_) => false,
@@ -469,6 +473,7 @@ pub fn semantic(name: &str) -> Option<Semantic> {
         "TurnStalk" => TurnStalk,
         "HazardSwitch" => HazardSwitch,
         "HeadlightSwitch" => HeadlightSwitch,
+        "HornSwitch" => HornSwitch,
         "LeftIndicatorLamp" => LeftIndicatorLamp,
         "RightIndicatorLamp" => RightIndicatorLamp,
         "HeadlightsOn" => HeadlightsOn,

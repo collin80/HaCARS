@@ -123,8 +123,12 @@ impl Progress {
     pub fn next_up(&self, campaign: &Campaign) -> Option<String> {
         let last = self.mission.as_ref()?;
         let from = campaign.missions().position(|(_, m)| m.id == *last)?;
-        let open = |id: &str| !self.completed.contains(id) && self.is_unlocked(campaign, id);
-        campaign.missions().skip(from).map(|(_, m)| &m.id).find(|id| open(id)).cloned()
+        let to_do = |id: &&String| !self.completed.contains(*id);
+        let next = campaign.missions().skip(from).map(|(_, m)| &m.id).find(to_do)?;
+        // It can be behind a mission that came into the game after this player had passed there.
+        let act = campaign.acts.iter().find(|a| a.missions.iter().any(|m| m.id == *next))?;
+        let first = act.missions.iter().map(|m| &m.id).find(to_do).filter(|_| !self.is_unlocked(campaign, next));
+        Some(first.unwrap_or(next).clone())
     }
 
     /// Forgets the campaign, and the saved signals too if asked. The makes stay, so
@@ -157,8 +161,11 @@ impl Progress {
     }
 
     /// A mission is open if it's in Act 0 (the primer can be done in any
-    /// order or skipped), or if everything before it in its act is done.
+    /// order or skipped), if everything before it in its act is done, or if it was done itself.
     pub fn is_unlocked(&self, campaign: &Campaign, mission_id: &str) -> bool {
+        if self.completed.contains(mission_id) {
+            return true;
+        }
         for act in &campaign.acts {
             for m in &act.missions {
                 if m.id == mission_id {
@@ -229,6 +236,28 @@ mod tests {
         p.completed.insert(act1[0].to_string());
         assert!(p.is_unlocked(&c, act1[1]));
         assert!(!p.is_unlocked(&c, act1[2]));
+    }
+
+    /// *Honk* came into Act 2 later. Whoever was past it finds it open, and loses nothing.
+    #[test]
+    fn a_new_mission_among_finished_ones() {
+        let c = Campaign::load().unwrap();
+        let with = |done: &[&str], last: &str| Progress {
+            completed: done.iter().map(|d| d.to_string()).collect(),
+            mission: Some(last.into()),
+            ..Default::default()
+        };
+        let halfway = with(&["a2-blink", "a2-hazards", "a2-counted"], "a2-counted");
+        assert!(halfway.is_unlocked(&c, "a2-horn") && halfway.is_unlocked(&c, "a2-counted"));
+        assert!(!halfway.is_unlocked(&c, "a2-sealed"));
+        assert_eq!(halfway.next_up(&c).as_deref(), Some("a2-horn"));
+        // In the middle of one that's locked now: the same.
+        let sealed = with(&["a2-blink", "a2-hazards", "a2-counted"], "a2-sealed");
+        assert_eq!(sealed.next_up(&c).as_deref(), Some("a2-horn"));
+        // Acts are open anyway, so nobody is sent back from a later one.
+        let act2 = ["a2-blink", "a2-hazards", "a2-counted", "a2-sealed", "a2-hazards-at-speed"];
+        assert_eq!(with(&act2, "a2-hazards-at-speed").next_up(&c).as_deref(), Some("a3-segmented"));
+        assert_eq!(with(&act2, "a3-segmented").next_up(&c).as_deref(), Some("a3-segmented"));
     }
 
     #[test]

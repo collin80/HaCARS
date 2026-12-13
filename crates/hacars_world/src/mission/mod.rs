@@ -9,6 +9,8 @@ pub mod grade;
 pub mod progress;
 
 #[cfg(test)]
+mod act2_tests;
+#[cfg(test)]
 mod act3_tests;
 #[cfg(test)]
 mod act4_tests;

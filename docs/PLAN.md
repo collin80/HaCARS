@@ -74,7 +74,7 @@ The difficulty comes from **encoding complexity**, **bus noise**, **defenses**, 
 
 ### Act 2: "Speak"
 8. **Blink**: turn on the left turn signal by sending a body-control frame. The blinkers light up in the 3D world.
-9. **Honk** *(planned, §16)*: a van's horn is one bit in a message you already know, but nobody tells you which. Press the horn, find the bit, then honk without touching the wheel.
+9. **Honk** (§16): a van's horn is one bit in a message you already know, but nobody tells you which. Press the horn, find the bit, then honk without touching the wheel.
 10. **Gauge lies**: make the instrument cluster show the wrong speed. You have to send faster than the real ECU, which teaches message collision and priority.
 11. **Counted**: the target message has a 4-bit rolling counter. Frames with stale counters are ignored.
 12. **Signed & sealed**: the message has a checksum (XOR, then sum, then a CRC8 variant with an unknown polynomial). Work it out from observed frames.
@@ -203,7 +203,7 @@ hacars/
 | **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Built 2026-12-12* | Everything in the game can be reached without command-line options or a restart |
 | **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Built; the campaign is still to be played on a Pi* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
 | **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Not scheduled* | A room of people can compete for an afternoon with nobody looking after the server |
-| **M12** | Horn | Every car has a horn, switched by one bit on its bus (§16). *Not scheduled; needs nothing from M8 to M11* | A frame sent by the player honks a car, a van plays *La Cucaracha*, and the Act 2 mission *Honk* can be finished |
+| **M12** | Horn | Every car has a horn, switched by one bit on its bus (§16). *Built 2026-12-13* | A frame sent by the player honks a car, a van plays *La Cucaracha*, and the Act 2 mission *Honk* can be finished |
 
 **M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
 
@@ -461,6 +461,18 @@ hacars/
     - With far too much to do, a world holds its session's lock for long stretches while it catches up, and joining takes longer than the 5 s a client waits. That ended the first report before the heavy load. Now it counts as too much, and the report goes on.
     - **Still to do by a person:** install the service on the Pi, and play the campaign against it.
   - Still given away, for M11 to deal with: the true state of the tapped car (the radar, plots and sounds use it), and `real_lamps` and `engine`, which tell a tapped car from the others. The mission files with their fixed answers are in the game as well.
+- **2026-12-13: M12, the horn** (§16). Every car has one, on one bit of the switches' message.
+  - The generated makes are as they were apart from the new bit: compared for 900 makes, and a test keeps watch with a hash of 200.
+  - `BodyControlModule` holds the horn for `BLINK_CANCEL_DELAY`, like the indicators. `CarView::horn` has "sounding" and a count of honks, so the shortest one isn't missed. `net::VERSION` is 2.
+  - In the game: hold B or the button. `audio.rs` plays a loop for the ordinary horns and the tune for vans. Leaving the seat, losing the connection or the window's focus lets go of the horn.
+  - The mission *Honk* (`a2-horn`) has a car of its own, `MissionCar::SparrowVan`: a van with the Sparrow's one bus. `act2_tests.rs` plays it the way its hints say.
+  - **Saves from before it:** a mission that's done now stays open, whatever comes into the game before it. Continue goes to *Honk* for whoever is past it but not done with Act 2, and doesn't send anybody back from a later act.
+  - **Still to do by a person:** hear the four horns, and hold the button.
+- **2026-12-13: taking the wheel in the sandbox.** A button drives the car in the console in place of the autopilot, with the controls as the autopilot had them, and "Leave it" hands it back. Also when the driver's connection is lost, so that no car stands in the road.
+  - The car keeps to its lane and its route, as in the parked missions. Others follow and brake for it; nothing stops the player from driving through them or a red light.
+  - `Seat` says which car it's in, and `net::VERSION` is 3.
+  - **Fixed after the first try by a person ("usually the controls do nothing").** The on-screen pedals and the horn let go after 0.8 s or a small move of the mouse, in the missions too: a button that only senses clicks isn't held any longer than a click. Tab left the keyboard with the Menu button. Taking over in the first seconds left the car in Park. And the camera could be on another car than the one taken.
+  - `HACARS_INPUT` (`devtools.rs`) plays key presses and clicks, which is how these were found.
 
 ---
 
@@ -730,7 +742,7 @@ So that it stays possible, M10 keeps three things apart: a **client** (one compu
 
 ---
 
-## 16. M12: The horn (planned 2026-12-12, not scheduled)
+## 16. M12: The horn (planned 2026-12-12, built 2026-12-13)
 
 Every car gets a horn. One bit in a CAN message sounds it, so the player can honk by driving, or by sending the frame. It's a small feature that can be built at any time.
 

@@ -77,6 +77,42 @@ def tune(name, notes, seconds, peak, overtones=(1.0, 0.25, 0.08)):
     save(name, out, peak)
 
 
+def reed(hz, t, overtones):
+    """The steady sound of a horn: `overtones` says how strong each multiple of `hz` is."""
+    return sum(a * math.sin(2 * math.pi * hz * k * t + k) for k, a in enumerate(overtones, 1))
+
+
+# A diaphragm rattles, so the overtones are strong.
+HORN = [1.0, 0.9, 0.8, 0.6, 0.5, 0.35, 0.25, 0.18, 0.12, 0.08]
+TRUMPET = [1.0, 0.95, 0.85, 0.65, 0.5, 0.32, 0.2, 0.12]
+
+
+def horn(name, pitches, overtones=HORN):
+    """One second that can be repeated without a seam, as whole numbers of Hz all fit into it."""
+    assert all(isinstance(hz, int) for hz in pitches)
+    out = [sum(reed(hz, i / RATE, overtones) for hz in pitches) for i in range(RATE)]
+    save(name, out, 0.6)
+
+
+def air_horn_tune(name, beat, notes):
+    """A musical air horn: one trumpet for each pitch, and a compressor behind them.
+
+    `notes` are (Hz, beats). The melody is traditional.
+    """
+    out = []
+    for hz, beats in notes:
+        seconds = beat * beats
+        sounding = seconds - 0.025
+        for i in range(round(seconds * RATE)):
+            t = i / RATE
+            blow = min(1.0, t / 0.012) * max(0.0, min(1.0, (sounding - t) / 0.02))
+            # The pitch rises while the pressure builds, and two trumpets are never quite in tune.
+            bent = t - 0.0006 * math.exp(-t / 0.03)
+            out.append(blow * (reed(hz, bent, TRUMPET) + 0.5 * reed(hz * 1.006, bent, TRUMPET)))
+    out += [0.0] * round(0.25 * RATE)
+    save(name, out, 0.6)
+
+
 OUT.mkdir(parents=True, exist_ok=True)
 road()
 knock("indicator_on", 0.06, [(1900, 1.0, 0.005), (3100, 0.5, 0.003), (420, 0.5, 0.012)], 0.5, 0.6)
@@ -86,3 +122,12 @@ tune("solved", [(0.0, 659.3), (0.09, 987.8)], 0.7, 0.5)
 tune("finished", [(0.0, 523.3), (0.12, 659.3), (0.24, 784.0), (0.36, 1046.5)], 1.3, 0.55)
 tune("wrong", [(0.0, 220.0), (0.13, 185.0)], 0.5, 0.5, (1.0, 0.4, 0.2))
 tune("failed", [(0.0, 293.7), (0.18, 233.1), (0.36, 174.6)], 1.1, 0.55, (1.0, 0.4, 0.2))
+horn("horn_hatchback", [520])
+horn("horn_sedan", [415, 520])
+horn("horn_wagon", [330, 415])
+C, D, E, F, A = 523.3, 587.3, 659.3, 698.5, 880.0
+air_horn_tune("horn_van", 0.13, [
+    (C, 1), (C, 1), (C, 1), (F, 3), (A, 2),
+    (C, 1), (C, 1), (C, 1), (F, 3), (A, 2),
+    (F, 3), (F, 1), (E, 1), (E, 1), (D, 1), (D, 1), (C, 4),
+])

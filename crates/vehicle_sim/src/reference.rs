@@ -196,7 +196,8 @@ fn kestrel_messages() -> Vec<MessageSpec> {
             )
             .signal(le("TurnStalk", 16, 2).range(0.0, 2.0), Value(TurnStalk))
             .signal(le("HazardSwitch", 18, 1).range(0.0, 1.0), Value(HazardSwitch))
-            .signal(le("HeadlightSwitch", 19, 1).range(0.0, 1.0), Value(HeadlightSwitch)),
+            .signal(le("HeadlightSwitch", 19, 1).range(0.0, 1.0), Value(HeadlightSwitch))
+            .signal(le("HornSwitch", 20, 1).range(0.0, 1.0), Value(HornSwitch)),
         // Body controller: lamp and door status.
         MessageSpec::new(id(0x3D1), "BCM_Lighting", 4, EcuKind::Body, ms(100))
             .jitter(us(1000))

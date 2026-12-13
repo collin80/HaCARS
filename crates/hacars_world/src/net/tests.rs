@@ -330,7 +330,7 @@ fn nonsense(rng: &mut SimRng) -> Command {
             _ => DiagCommand::ClearLog,
         }
     };
-    match rng.below(19) {
+    match rng.below(21) {
         0 => {
             let progress = Progress {
                 signals: vec![signal(rng)],
@@ -373,6 +373,8 @@ fn nonsense(rng: &mut SimRng) -> Command {
         15 => Command::Answer { objective: big(rng) as usize, answer: Answer::Text("9".repeat(400)) },
         16 => Command::Hint(big(rng) as usize),
         17 => Command::KeepSignal(signal(rng)),
+        18 => Command::TakeWheel(rng.below(4) as u32),
+        19 => Command::LeaveSeat,
         _ => Command::NoteTap(car, TapNote { name: "x".repeat(big(rng).min(300) as usize), note: String::new() }),
     }
 }

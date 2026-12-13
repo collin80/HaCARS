@@ -61,8 +61,10 @@ pub enum Command {
     Time(TimeCommand),
     /// The controls of the car the player sits in. Whoever comes first gets the seat.
     Drive(DriverInput),
-    /// Let somebody else drive.
+    /// Let somebody else drive. In the sandbox that's the autopilot.
     LeaveSeat,
+    /// Drive a tapped car in place of the autopilot. Only in the sandbox.
+    TakeWheel(CarId),
     /// Tap a car, and show its bus.
     Tap(CarId),
     Untap(CarId),
@@ -206,6 +208,7 @@ pub struct ClientInfo {
 /// The seat of a car that a player can drive.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Seat {
+    pub car: CarId,
     /// Whoever sits in it.
     pub driver: Option<ClientId>,
     pub input: DriverInput,

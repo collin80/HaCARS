@@ -140,6 +140,11 @@ impl Latest {
         self.clients.iter().filter(|c| c.id != self.you)
     }
 
+    /// Whether we're the one in the driver's seat.
+    pub fn driving(&self) -> bool {
+        self.seat.as_ref().is_some_and(|s| s.driver == Some(self.you))
+    }
+
     /// The teammate in the driver's seat, if there's one.
     pub fn other_driver(&self) -> Option<&ClientInfo> {
         let driver = self.seat.as_ref()?.driver?;

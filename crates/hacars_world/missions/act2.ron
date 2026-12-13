@@ -72,6 +72,49 @@ You can type 25F#0000040000000000 by hand, or let the frame builder do the bit-t
             ],
         ),
         (
+            id: "a2-horn",
+            title: "Honk",
+            car: SparrowVan,
+            scenario: Parked,
+            codex: [],
+            intro: [
+                (speaker: John, text: "The lab bought this van at an auction. A florist had it, and somebody before them with a sense of humour. Same wiring as your Sparrow, they say. Nobody has written down where the horn is. Your turn."),
+            ],
+            briefing: "So far you were told which bit to send. This time you find it yourself: first listen, then speak.
+
+You're in the driver's seat of an old van with the Sparrow's single bus. The horn button is on the steering wheel, so its switch goes out with the others the steering column reports, in message 25F. Hold B, or the Horn button, to honk. Find the bit that follows, and save it as a signal.
+
+Then honk again without touching the wheel: send the frame yourself. Honking with B doesn't count for that.",
+            objectives: [
+                (
+                    prompt: "Define the 1-bit horn signal and submit it.",
+                    check: FindSignal(["HornSwitch"]),
+                    hints: [
+                        "It works like the headlights in Act 1: do one thing, and see which bit moves with it. Record a baseline in the Diff tab, press Watch, then honk.",
+                        "Open 25F in the Bits tab and hold B. One bit glows when you press and again when you let go. It's in the same byte as the indicator stalk and the hazard switch.",
+                        "It's bit 20: byte 2, bit 4. In the Signals tab: ID 25F, start bit 20, length 1.",
+                    ],
+                ),
+                (
+                    prompt: "Sound the horn for three seconds by sending frames.",
+                    check: Cause(goal: Horn, hold: 3.0),
+                    hints: [
+                        "You know the message and the bit, and it's sent like the hazards were. Keep your hands off the horn.",
+                        "In Transmit, under \"Build it from a signal\", pick the horn signal you saved and give it the value 1. The builder writes the frame for you.",
+                        "Set the period to 10 ms and press Send repeating. The real module says \"not pressed\" every 20 ms, so you have to be faster. Stop the job when you've heard enough.",
+                    ],
+                ),
+            ],
+            debrief: "Find it, write it down, use it: that's the whole job in one mission. Nobody told you the bit, and you didn't need anybody to. The definition you saved was enough to build the frame.
+
+The message only says that the horn button is pressed. What you hear is up to whoever fitted the horn. The bus has no idea, and no capture would have told you. Some things you only learn by trying them on the real car.
+
+Like the stalk and the hazard switch, the horn has no counter and no checksum. The next message does.",
+            outro: [
+                (speaker: John, text: "I signed for that van. Nobody mentioned the horn. It stays in the garage, and it stays quiet."),
+            ],
+        ),
+        (
             id: "a2-counted",
             title: "Gauge lies",
             scenario: Parked,

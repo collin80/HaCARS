@@ -1,4 +1,4 @@
-//! What the player hears: the car on camera (engine, tyres, indicators) and the
+//! What the player hears: the car on camera (engine, tyres, indicators, horn) and the
 //! console (clicks, right and wrong answers).
 //!
 //! It must be the car **on camera**, never the viewed tap: in the fleet missions
@@ -19,7 +19,7 @@ use crate::engine_sound::{Controls, EngineSound};
 use crate::game::Game;
 use crate::scene::world;
 use crate::settings::Settings;
-use crate::sim::world::{CarId, EngineView};
+use crate::sim::world::{Body, CarId, EngineView, HornView};
 use crate::sync::{FrameSet, Latest};
 
 /// Something the player should hear about. They're collected in `Game::cues`.
@@ -124,6 +124,121 @@ enum Hum {
 
 const ROAD: &str = "sounds/road.wav";
 
+/// Even the shortest honk is heard for this long.
+const SHORTEST_HONK_SECS: f32 = 0.15;
+/// An ordinary horn fades this fast, or it would end with a click.
+const HORN_FADE_SECS: f32 = 0.03;
+const HORN_LOUDNESS: f32 = 0.8;
+
+const BODIES: [Body; 4] = [Body::Hatchback, Body::Sedan, Body::Wagon, Body::Van];
+
+fn horn_file(body: Body) -> &'static str {
+    match body {
+        Body::Hatchback => "sounds/horn_hatchback.wav",
+        Body::Sedan => "sounds/horn_sedan.wav",
+        Body::Wagon => "sounds/horn_wagon.wav",
+        Body::Van => "sounds/horn_van.wav",
+    }
+}
+
+/// A van has a musical horn, which plays its tune to the end. The others sound for as long
+/// as they're told to.
+fn plays_a_tune(body: Body) -> bool {
+    body == Body::Van
+}
+
+#[derive(Resource)]
+struct Horns([Handle<AudioSource>; 4]);
+
+/// A horn while it sounds, and how far it has faded out.
+#[derive(Component)]
+struct Honking {
+    car: CarId,
+    tune: bool,
+    left: f32,
+}
+
+/// Decides when the horn of the car on camera begins, and until when it's held.
+#[derive(Default)]
+struct HornEar {
+    car: Option<CarId>,
+    honks: u32,
+    /// How long the last honk still has to be heard, at least.
+    held: f32,
+}
+
+impl HornEar {
+    /// Whether the horn is to be heard now. A honk that has come and gone since the last
+    /// look counts, but not one from before the camera was on this car.
+    fn listen(&mut self, car: Option<(CarId, HornView)>, dt: f32) -> bool {
+        self.held = (self.held - dt).max(0.0);
+        let Some((id, horn)) = car else {
+            *self = Self::default();
+            return false;
+        };
+        if self.car != Some(id) {
+            *self = Self { car: Some(id), honks: horn.honks, held: 0.0 };
+        }
+        // Fewer than before: the car was untapped or the game began again.
+        if horn.honks > self.honks {
+            self.held = SHORTEST_HONK_SECS;
+        }
+        self.honks = horn.honks;
+        horn.sounding || self.held > 0.0
+    }
+}
+
+/// Sounds the horn of the car on camera. Which horn it is depends on the body: the bus only
+/// says that it's pressed.
+#[allow(clippy::too_many_arguments)]
+fn hear_horn(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    latest: Res<Latest>,
+    focus: Res<Focus>,
+    settings: Res<Settings>,
+    horns: Res<Horns>,
+    camera: Single<&Transform, With<MainCamera>>,
+    mut ear: Local<HornEar>,
+    mut sounding: Query<(Entity, &mut Honking, Option<&mut AudioSink>)>,
+) {
+    let car = focus.target(&latest).and_then(|id| latest.view(id));
+    let paused = latest.control.paused;
+    let dt = if paused { 0.0 } else { time.delta_secs() };
+    let on = ear.listen(car.map(|c| (c.id, c.horn)), dt);
+    let near = car.map_or(0.0, |c| nearness(world(c.x, c.y, 0.0).distance(camera.translation)));
+
+    let mut busy = false;
+    for (entity, mut honk, sink) in &mut sounding {
+        if car.map(|c| c.id) != Some(honk.car) {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        if !honk.tune {
+            let step = dt / HORN_FADE_SECS;
+            honk.left = if on { 1.0 } else { honk.left - step };
+            if honk.left <= 0.0 {
+                commands.entity(entity).despawn();
+                continue;
+            }
+        }
+        busy = true;
+        if let Some(mut sink) = sink {
+            sink.set_volume(Volume::Linear(honk.left * near * HORN_LOUDNESS * master(&settings)));
+            if paused { sink.pause() } else { sink.play() }
+        }
+    }
+    if let Some(car) = car.filter(|_| on && !busy && !paused) {
+        let tune = plays_a_tune(car.look.body);
+        // The tune's entity goes when it's over, and then it can begin again.
+        let playback = if tune { PlaybackSettings::DESPAWN } else { PlaybackSettings::LOOP };
+        let volume = Volume::Linear(near * HORN_LOUDNESS * master(&settings));
+        let source = horns.0[car.look.body as usize].clone();
+        let honk = Honking { car: car.id, tune, left: 1.0 };
+        commands.spawn((honk, AudioPlayer::new(source), playback.with_volume(volume)));
+    }
+}
+
 /// What there is to hear of a car.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Heard {
@@ -217,8 +332,10 @@ impl Plugin for AudioPlugin {
             return;
         }
         app.add_audio_source::<EngineSound>();
-        app.add_systems(Startup, load)
-            .add_systems(Update, ((hear_car.in_set(FrameSet::Apply), play_cues).chain(), play_song));
+        app.add_systems(Startup, load).add_systems(
+            Update,
+            ((hear_car.in_set(FrameSet::Apply), play_cues).chain(), hear_horn.in_set(FrameSet::Apply), play_song),
+        );
     }
 }
 
@@ -233,6 +350,7 @@ pub fn assets_dir() -> String {
 
 fn load(mut commands: Commands, server: Res<AssetServer>, mut engines: ResMut<Assets<EngineSound>>) {
     commands.insert_resource(Sounds(Cue::ALL.into_iter().map(|c| (c, server.load(c.file()))).collect()));
+    commands.insert_resource(Horns(BODIES.map(|b| server.load(horn_file(b)))));
     commands.insert_resource(Song(server.load(SONG)));
     let road = PlaybackSettings::LOOP.with_volume(Volume::SILENT);
     commands.spawn((Hum::Road, AudioPlayer::new(server.load(ROAD)), road));
@@ -327,10 +445,31 @@ mod tests {
 
     #[test]
     fn every_sound_has_a_file() {
-        for file in Cue::ALL.map(Cue::file).into_iter().chain([ROAD]) {
+        for file in Cue::ALL.map(Cue::file).into_iter().chain(BODIES.map(horn_file)).chain([ROAD]) {
             let data = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(file)).expect(file);
             assert_eq!((&data[..4], &data[8..12]), (&b"RIFF"[..], &b"WAVE"[..]), "{file}");
         }
+    }
+
+    #[test]
+    fn every_body_has_its_own_horn() {
+        for (i, body) in BODIES.into_iter().enumerate() {
+            assert_eq!(body as usize, i);
+        }
+    }
+
+    #[test]
+    fn horns_are_heard_once_each() {
+        let horn = |sounding, honks| Some((7, HornView { sounding, honks }));
+        let mut ear = HornEar::default();
+        assert!(!ear.listen(horn(false, 3), 0.02), "those were before the camera came");
+        assert!(ear.listen(horn(false, 4), 0.02), "it came and went between two looks");
+        assert!(ear.listen(horn(false, 4), 0.1) && !ear.listen(horn(false, 4), 0.1));
+        assert!(ear.listen(horn(true, 5), 0.02) && ear.listen(horn(true, 5), 10.0), "as long as it's held");
+        assert!(!ear.listen(horn(false, 5), 0.02));
+        assert!(!ear.listen(horn(false, 0), 0.02), "tapped again");
+        assert!(ear.listen(Some((8, HornView { sounding: true, honks: 1 })), 0.02), "it was honking already");
+        assert!(!ear.listen(None, 0.02));
     }
 
     #[test]

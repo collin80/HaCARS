@@ -34,6 +34,10 @@
 //!   and Transmit the car's key;
 //! - `HACARS_FLOOD="25F#0000010000000000"` then sends that frame every 5 ms;
 //! - `HACARS_SOUND=1` plays sound, which scripted runs otherwise don't;
+//! - `HACARS_WHEEL=1` (sandbox, with `HACARS_TAP`) then takes the wheel of the car in the console;
+//! - `HACARS_INPUT="4,click,0.05,0.9;5,press,ArrowUp;9,release,ArrowUp"` does what a person
+//!   would, through the same messages as the real keyboard and mouse (`click` takes shares of
+//!   the window's width and height, and `hold` is one without letting go);
 //! - `HACARS_TEAMMATE=1` connects a second client, Ann. After 3 s she takes the driver's
 //!   seat (or looks at the first tap) and doubles the speed.
 //! - `HACARS_ORBIT="2.4,0.25,7"` aims the orbit camera (yaw, pitch, distance).
@@ -41,9 +45,12 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use bevy::input::ButtonState;
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::mouse::MouseButtonInput;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use bevy::window::{PresentMode, PrimaryWindow};
+use bevy::window::{CursorMoved, PresentMode, PrimaryWindow, WindowEvent};
 
 use can_core::log::parse_frame;
 use hacars_world::link::{Command, DiagCommand, Link, TimeCommand, TxCommand};
@@ -89,6 +96,100 @@ fn teammate(time: Res<Time>, mut mate: ResMut<Teammate>) {
     mate.0.send(Command::Time(TimeCommand::SetSpeed(2.0)));
 }
 
+/// What a person does, and when.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Deed {
+    Key(KeyCode, ButtonState),
+    Point(Vec2),
+    Button(ButtonState),
+}
+
+/// The deeds still to do.
+#[derive(Resource)]
+struct Script(VecDeque<(f32, Deed)>);
+
+fn parse_input(spec: &str) -> Option<VecDeque<(f32, Deed)>> {
+    let key = |name: &str| {
+        Some(match name {
+            "ArrowUp" => KeyCode::ArrowUp,
+            "ArrowDown" => KeyCode::ArrowDown,
+            "ArrowLeft" => KeyCode::ArrowLeft,
+            "ArrowRight" => KeyCode::ArrowRight,
+            "Tab" => KeyCode::Tab,
+            "B" => KeyCode::KeyB,
+            "D" => KeyCode::KeyD,
+            "H" => KeyCode::KeyH,
+            "P" => KeyCode::KeyP,
+            _ => return None,
+        })
+    };
+    let mut deeds = VecDeque::new();
+    for part in spec.split(';') {
+        let words: Vec<&str> = part.split(',').collect();
+        let at = words.first()?.parse().ok()?;
+        match words[1..] {
+            ["press", name] => deeds.push_back((at, Deed::Key(key(name)?, ButtonState::Pressed))),
+            ["release", name] => deeds.push_back((at, Deed::Key(key(name)?, ButtonState::Released))),
+            [deed @ ("click" | "hold"), x, y] => {
+                // egui has to see the pointer there before it's pressed.
+                deeds.push_back((at, Deed::Point(Vec2::new(x.parse().ok()?, y.parse().ok()?))));
+                deeds.push_back((at + 0.1, Deed::Button(ButtonState::Pressed)));
+                if deed == "click" {
+                    deeds.push_back((at + 0.2, Deed::Button(ButtonState::Released)));
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(deeds)
+}
+
+fn act(
+    time: Res<Time<Real>>,
+    mut script: ResMut<Script>,
+    window: Single<(Entity, &Window), With<PrimaryWindow>>,
+    mut keys: MessageWriter<KeyboardInput>,
+    mut moves: MessageWriter<CursorMoved>,
+    mut buttons: MessageWriter<MouseButtonInput>,
+    // egui reads the mouse from these.
+    mut events: MessageWriter<WindowEvent>,
+) {
+    let (entity, window) = window.into_inner();
+    while let Some(&(at, deed)) = script.0.front() {
+        if time.elapsed_secs() < at {
+            return;
+        }
+        script.0.pop_front();
+        match deed {
+            Deed::Key(key_code, state) => {
+                let logical_key = match key_code {
+                    KeyCode::ArrowUp => Key::ArrowUp,
+                    KeyCode::ArrowDown => Key::ArrowDown,
+                    KeyCode::ArrowLeft => Key::ArrowLeft,
+                    KeyCode::ArrowRight => Key::ArrowRight,
+                    KeyCode::Tab => Key::Tab,
+                    KeyCode::KeyB => Key::Character("b".into()),
+                    KeyCode::KeyD => Key::Character("d".into()),
+                    KeyCode::KeyH => Key::Character("h".into()),
+                    _ => Key::Character("p".into()),
+                };
+                keys.write(KeyboardInput { key_code, logical_key, state, text: None, repeat: false, window: entity });
+            }
+            Deed::Point(share) => {
+                let position = share * window.size();
+                let moved = CursorMoved { window: entity, position, delta: None };
+                events.write(moved.clone().into());
+                moves.write(moved);
+            }
+            Deed::Button(state) => {
+                let button = MouseButtonInput { button: MouseButton::Left, state, window: entity };
+                events.write(button.into());
+                buttons.write(button);
+            }
+        }
+    }
+}
+
 pub struct DevToolsPlugin;
 
 impl Plugin for DevToolsPlugin {
@@ -111,6 +212,9 @@ impl Plugin for DevToolsPlugin {
             }
         }
         app.add_systems(Update, teammate.run_if(resource_exists::<Teammate>));
+        if let Some(script) = std::env::var("HACARS_INPUT").ok().and_then(|s| parse_input(&s)) {
+            app.insert_resource(Script(script)).add_systems(First, act);
+        }
         let Ok(spec) = std::env::var("HACARS_SHOTS") else {
             return;
         };
@@ -253,6 +357,9 @@ fn auto_tap(
         let (period, next_due) = (Duration::from_millis(5), latest.car.now);
         let job = TxJob { frame, period, next_due, counter: None, checksum: None, auth: None, sent: 0, serial: 0 };
         sim.0.send(Command::Transmit { car, bus, command: TxCommand::Start(Box::new(job)) });
+    }
+    if let Some((car, _)) = viewed.filter(|_| std::env::var_os("HACARS_WHEEL").is_some()) {
+        sim.0.send(Command::TakeWheel(car));
     }
     commands.remove_resource::<AutoTap>();
 }

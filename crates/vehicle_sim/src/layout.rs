@@ -91,6 +91,8 @@ pub enum Semantic {
     TurnStalk,
     HazardSwitch,
     HeadlightSwitch,
+    /// 1 while the horn is pressed.
+    HornSwitch,
     LeftIndicatorLamp,
     RightIndicatorLamp,
     HeadlightsOn,
@@ -126,6 +128,7 @@ impl Semantic {
             Self::TurnStalk => f64::from(s.turn_stalk.code()),
             Self::HazardSwitch => flag(s.hazard_switch),
             Self::HeadlightSwitch => flag(s.headlight_switch),
+            Self::HornSwitch => flag(s.horn_switch),
             Self::DoorOpen(i) => flag(s.doors_open.get(i as usize).copied().unwrap_or(false)),
             Self::Odometer => s.odometer_km,
             Self::FuelLevel => s.fuel_pct,

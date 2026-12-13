@@ -65,6 +65,7 @@ pub fn step(state: &mut VehicleState, input: &DriverInput, params: &VehicleParam
     state.turn_stalk = input.turn_stalk;
     state.hazard_switch = input.hazard_switch;
     state.headlight_switch = input.headlight_switch;
+    state.horn_switch = input.horn;
     state.doors_open = input.doors_open;
 
     state.gear = match input.selector {

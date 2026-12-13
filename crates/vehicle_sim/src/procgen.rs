@@ -68,6 +68,13 @@ impl Make {
         Self { name: car.make.clone(), small: car.clone(), large: car }
     }
 
+    /// The vans that the hand-made maker built on its small car's wiring. Its newer ones
+    /// are like the sedan.
+    pub fn kestrel_van() -> Self {
+        let car = VehicleLayout { model: "Sparrow Van".into(), ..kestrel_sparrow() };
+        Self { name: car.make.clone(), small: car.clone(), large: car }
+    }
+
     pub fn generate(seed: u64) -> Self {
         let mut rng = SimRng::new(seed ^ 0x004D_414B_4553);
         let name = pick(&mut rng, &NAMES);
@@ -106,6 +113,11 @@ impl Make {
         };
         large.routes = g.routes(&large);
         open_to_diagnostics(&mut large);
+        // Last, so that the dice fall as they did before there were horns. Notes that players
+        // have taken about a make must stay true.
+        let mut small = small;
+        g.add_horn(&mut small.messages);
+        large.messages.clone_from(&small.messages);
         Self { name: name.into(), small, large }
     }
 }
@@ -145,8 +157,8 @@ fn encodings(semantic: Semantic) -> &'static [Encoding] {
         Odometer => &[(24, 0.1, 0.0, false), (20, 1.0, 0.0, false), (32, 0.1, 0.0, false), (32, 0.01, 0.0, false)],
         GearPosition => &[(3, 1.0, 0.0, false), (4, 1.0, 0.0, false)],
         TurnStalk => &[(2, 1.0, 0.0, false)],
-        HazardSwitch | HeadlightSwitch | LeftIndicatorLamp | RightIndicatorLamp | HeadlightsOn | DoorsLocked
-        | DoorOpen(_) => &[(1, 1.0, 0.0, false)],
+        HazardSwitch | HeadlightSwitch | HornSwitch | LeftIndicatorLamp | RightIndicatorLamp | HeadlightsOn
+        | DoorsLocked | DoorOpen(_) => &[(1, 1.0, 0.0, false)],
     }
 }
 
@@ -362,6 +374,18 @@ impl Generator {
         let (start, used) = pick(&mut self.rng, &spots);
         *free &= !used;
         Some(start)
+    }
+
+    /// Puts the horn's bit beside the other switches.
+    fn add_horn(&mut self, messages: &mut [MessageSpec]) {
+        let m = messages.iter_mut().find(|m| m.carries(Semantic::TurnStalk)).expect("every make has a stalk");
+        let len = m.def.len;
+        let all: u64 = if len == 8 { u64::MAX } else { (1 << (len * 8)) - 1 };
+        let mut free = m.def.signals.iter().fold(all, |free, s| free & !bits(s));
+        let start = self.place(&mut free, len, 1, false, 1).expect("the switches never fill their message");
+        let (label, _) = label(Semantic::HornSwitch);
+        let signal = SignalDef::little_endian(label, start, 1).range(0.0, 1.0);
+        *m = m.clone().signal(signal, SignalRole::Value(Semantic::HornSwitch));
     }
 
     fn buses(&mut self) -> Vec<BusSpec> {
