@@ -14,6 +14,7 @@ mod devtools;
 mod engine_sound;
 mod game;
 mod mission;
+mod saves;
 mod scene;
 mod settings;
 mod sim;
@@ -25,9 +26,12 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_egui::EguiPlugin;
+use mission::progress::Progress;
+use saves::Slot;
 use sim::roads::RoadNetwork;
 use sim::runner::SimHandle;
-use sim::scenario::{MissionCar, Scenario, Setup, TRAFFIC};
+use sim::scenario::{MissionCar, TRAFFIC};
+use sim::world::World;
 
 const HELP: &str = "\
 hacars: an educational game about reverse engineering CAN bus traffic
@@ -41,8 +45,9 @@ OPTIONS:
                         separated by commas, carry the car's first, second...
                         bus: --vcan vcan0,vcan1,vcan2
         --no-bridge     Don't bridge to SocketCAN
+    These go straight into free play, with the save last played:
         --seed <N>      Random seed for traffic and bus timing (default 1)
-        --city <N>      Which generated city to play in, whatever the settings say
+        --city <N>      Which generated city to play in, whatever the save says
         --traffic <N>   Cars driving around besides yours (default 40)
         --car <CAR>     Your car in free play, whatever the settings say:
                         sparrow, merlin, or lanner (CAN FD)
@@ -54,14 +59,14 @@ SavvyCAN and friends can see and talk to the car while you play.
 
 struct Args {
     vcan: Vec<String>,
-    seed: u64,
+    seed: Option<u64>,
     city: Option<u64>,
-    traffic: usize,
+    traffic: Option<usize>,
     car: Option<MissionCar>,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
-    let mut args = Args { vcan: vec!["vcan0".into()], seed: 1, city: None, traffic: TRAFFIC, car: None };
+    let mut args = Args { vcan: vec!["vcan0".into()], seed: None, city: None, traffic: None, car: None };
     fn number<T: std::str::FromStr>(flag: &str, v: Option<String>) -> Result<T, String> {
         let v = v.ok_or(format!("{flag} needs a value"))?;
         v.parse().map_err(|_| format!("invalid {flag} value {v:?}"))
@@ -78,14 +83,14 @@ fn parse_args() -> Result<Option<Args>, String> {
                 }
             }
             "--no-bridge" => args.vcan = Vec::new(),
-            "--seed" => args.seed = number("--seed", it.next())?,
+            "--seed" => args.seed = Some(number("--seed", it.next())?),
             "--city" => args.city = Some(number("--city", it.next())?),
             "--car" => {
                 let v = it.next().ok_or("--car needs a value")?;
                 let car = MissionCar::parse(&v).ok_or(format!("unknown car {v:?} (sparrow, merlin or lanner)"))?;
                 args.car = Some(car);
             }
-            "--traffic" => args.traffic = number("--traffic", it.next())?,
+            "--traffic" => args.traffic = Some(number("--traffic", it.next())?),
             other => return Err(format!("unknown argument {other:?} (try --help)")),
         }
     }
@@ -106,21 +111,41 @@ fn main() -> AppExit {
     };
 
     let (settings, settings_note) = settings::Settings::load();
-    let (progress, progress_note) = mission::progress::Progress::load();
-    let notes: Vec<String> = [progress_note, settings_note].into_iter().flatten().collect();
+    let saves_dir = saves::dir();
+    let migrated = store::dir().and_then(|data| saves::migrate(&data, settings.city));
+    let (mut list, unreadable) = saves_dir.as_deref().map_or_else(|_| Default::default(), saves::list);
+    let notes: Vec<String> = [migrated, settings_note].into_iter().flatten().chain(unreadable).collect();
     for note in &notes {
         eprintln!("{note}");
     }
     let notice = (!notes.is_empty()).then(|| notes.join("\n\n"));
-    let (city, car) = (args.city.unwrap_or(settings.city), args.car.unwrap_or(settings.car));
+
+    // Scripts, and whoever says what they want to play, skip the title screen.
+    let asked = args.seed.is_some() || args.city.is_some() || args.traffic.is_some() || args.car.is_some();
+    let scripted = ["HACARS_MISSION", "HACARS_SHOTS", "HACARS_FPS"].iter().any(|v| std::env::var_os(v).is_some());
+    let last = (!list.is_empty()).then(|| list.remove(0)).map(|(n, save)| (Slot::Save(n), save));
+    let save_city = last.as_ref().and_then(|(_, save)| save.city);
+    let city = args.city.or(save_city).unwrap_or(settings.city);
+    let save = (asked || scripted).then(|| {
+        let n = saves_dir.as_deref().map_or(1, saves::unused);
+        last.unwrap_or_else(|| (Slot::Save(n), Progress::fresh(&format!("Game {n}"), Some(city))))
+    });
+    let (seed, traffic) = (args.seed.unwrap_or(1), args.traffic.unwrap_or(TRAFFIC));
     let net = Arc::new(RoadNetwork::city(city));
-    let setup = Setup { scenario: Scenario::Driving, car, traffic: args.traffic, ..Default::default() };
-    let mut world = setup.build(&net, args.seed);
-    world.unlock_all();
-    world.use_makes(progress.makes_seed);
-    let sim = SimHandle::spawn(world, args.vcan);
+    let sim = SimHandle::spawn(World::new(Arc::clone(&net), seed, traffic), args.vcan);
+
+    let game = game::GamePlugin {
+        seed,
+        traffic,
+        free_traffic: args.traffic.unwrap_or(settings.traffic),
+        car: args.car.unwrap_or(settings.car),
+        city,
+        save,
+        notice,
+    };
 
     App::new()
+        .insert_resource(settings)
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -136,7 +161,6 @@ fn main() -> AppExit {
         .add_plugins(EguiPlugin::default())
         .insert_resource(sync::Sim(sim))
         .insert_resource(sync::NetRes(net))
-        .insert_resource(settings)
         .add_plugins((
             sync::SyncPlugin,
             scene::ScenePlugin,
@@ -147,7 +171,7 @@ fn main() -> AppExit {
             controls::ControlsPlugin,
             ui::UiPlugin,
             devtools::DevToolsPlugin,
-            game::GamePlugin { seed: args.seed, traffic: args.traffic, car, city, progress, notice },
+            game,
             settings::SettingsPlugin,
         ))
         .run()

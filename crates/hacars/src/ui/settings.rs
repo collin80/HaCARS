@@ -1,13 +1,12 @@
 //! The settings window.
 
-use bevy_egui::egui::{self, DragValue, Grid, RichText, Slider};
+use bevy_egui::egui::{self, Grid, RichText, Slider};
 
 use super::UiState;
 use super::palette::{DIM, bad};
-use crate::game::{Game, Start};
+use crate::game::Game;
 use crate::mission::data::TimeOfDay;
 use crate::settings::{Quality, Settings, TEXT_SCALES};
-use crate::sim::scenario::MissionCar;
 
 /// What the window remembers while it's open.
 #[derive(Default)]
@@ -55,42 +54,23 @@ pub(super) fn settings_window(
                     });
                     ui.end_row();
 
-                    ui.label("Volume");
-                    ui.horizontal(|ui| {
-                        let mut percent = s.volume * 100.0;
-                        if ui.add(Slider::new(&mut percent, 0.0..=100.0).integer().suffix("%")).changed() {
-                            s.volume = percent / 100.0;
-                        }
-                        if s.volume == 0.0 {
-                            ui.weak("off");
-                        }
-                    });
-                    ui.end_row();
+                    for (label, level) in [("Volume", &mut s.volume), ("Title music", &mut s.music)] {
+                        ui.label(label);
+                        ui.horizontal(|ui| {
+                            let mut percent = *level * 100.0;
+                            if ui.add(Slider::new(&mut percent, 0.0..=100.0).integer().suffix("%")).changed() {
+                                *level = percent / 100.0;
+                            }
+                            if *level == 0.0 {
+                                ui.weak("off");
+                            }
+                        });
+                        ui.end_row();
+                    }
 
                     ui.label("Colours");
                     ui.checkbox(&mut s.colour_blind, "Colour-blind friendly")
                         .on_hover_text("Blue, yellow and orange instead of green, amber and red");
-                    ui.end_row();
-
-                    ui.label("Free-play car");
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            for (car, label) in [
-                                (MissionCar::Sparrow, "Sparrow (one bus)"),
-                                (MissionCar::Merlin, "Merlin (three buses)"),
-                                (MissionCar::Lanner, "Lanner (CAN FD)"),
-                            ] {
-                                if ui.selectable_value(&mut game.next_car, car, label).clicked() {
-                                    s.car = car;
-                                }
-                            }
-                        });
-                        if !game.free_play() {
-                            ui.weak("For the next time you start free play.");
-                        } else if game.next_car != game.car && ui.button("Restart free play in it").clicked() {
-                            game.pending = Some(Start::FreePlay);
-                        }
-                    });
                     ui.end_row();
 
                     ui.label("Free-play time");
@@ -101,17 +81,10 @@ pub(super) fn settings_window(
                         ui.weak("missions have their own");
                     });
                     ui.end_row();
-
-                    ui.label("City");
-                    ui.vertical(|ui| {
-                        ui.add(DragValue::new(&mut s.city).speed(0.1))
-                            .on_hover_text("Every number is another city. Missions happen there too.");
-                        if s.city != game.city {
-                            ui.weak(format!("You're in city {}. Restart the game to move.", game.city));
-                        }
-                    });
-                    ui.end_row();
                 });
+                if game.at_title || game.sandbox() {
+                    return; // there's no campaign to reset
+                }
                 ui.separator();
                 if !draft.resetting {
                     if ui.button("Reset progress…").clicked() {

@@ -8,6 +8,7 @@
 //! |---|---|
 //! | click a car | select it (and follow it) |
 //! | click empty ground, Esc | clear the selection (back to the viewed tap) |
+//! | Esc with nothing selected | the pause menu |
 //! | Tab | select the next tapped car |
 //! | C | cycle camera |
 
@@ -17,9 +18,11 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::input::EguiWantsInput;
 
+use crate::game::Game;
 use crate::scene::{heading_rotation, world};
 use crate::sim::world::CarId;
 use crate::sync::{FrameSet, Latest, NetRes};
+use crate::ui::UiState;
 
 pub struct CameraPlugin;
 
@@ -121,12 +124,27 @@ fn pick(
     egui: Res<EguiWantsInput>,
     latest: Res<Latest>,
     mut focus: ResMut<Focus>,
+    mut game: ResMut<Game>,
+    mut ui: ResMut<UiState>,
     window: Single<&Window, With<PrimaryWindow>>,
     camera: Single<(&Camera, &GlobalTransform), With<MainCamera>>,
 ) {
+    if game.at_title {
+        return;
+    }
     if !egui.wants_keyboard_input() {
         if keys.just_pressed(KeyCode::Escape) {
-            focus.selected = None;
+            // One thing at a time, the topmost first.
+            if game.show_menu && !ui.settings.open {
+                game.show_menu = false;
+            } else if ui.settings.open {
+                ui.settings.open = false;
+            } else if focus.selected.take().is_none() {
+                game.show_menu = true;
+            }
+        }
+        if game.show_menu {
+            return;
         }
         if keys.just_pressed(KeyCode::Tab) && latest.taps.iter().any(|t| !t.anonymous) {
             let current = focus.target(&latest);
@@ -165,6 +183,7 @@ fn update_camera(
     latest: Res<Latest>,
     net: Res<NetRes>,
     focus: Res<Focus>,
+    game: Res<Game>,
     mut rig: ResMut<CameraRig>,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
@@ -173,6 +192,21 @@ fn update_camera(
     egui: Res<EguiWantsInput>,
     mut camera: Single<(&mut Transform, &mut DistanceFog, &Camera), With<MainCamera>>,
 ) {
+    if game.at_title {
+        // A slow flight around the city.
+        let (x0, y0, x1, y1) = net.0.grid;
+        let centre = world((x0 + x1) / 2.0, (y0 + y1) / 2.0, 0.0);
+        let angle = 0.6 + time.elapsed_secs() * 0.025;
+        let radius = ((x1 - x0).max(y1 - y0) as f32 * 0.45).max(120.0);
+        let (camera, fog, _) = &mut *camera;
+        **camera = Transform::from_translation(centre + Vec3::new(angle.sin() * radius, 75.0, angle.cos() * radius))
+            .looking_at(centre, Vec3::Y);
+        fog.falloff = FogFalloff::Linear { start: 250.0, end: 1200.0 };
+        return;
+    }
+    if game.show_menu {
+        return;
+    }
     if keys.just_pressed(KeyCode::KeyC) && !egui.wants_keyboard_input() {
         rig.mode = rig.mode.next();
     }

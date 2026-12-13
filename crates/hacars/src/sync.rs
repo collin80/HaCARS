@@ -124,6 +124,8 @@ impl Latest {
 pub enum FrameSet {
     /// Copy state out of the sim thread.
     Pull,
+    /// Load what the player has chosen to play, and build its city if it's another one.
+    Start,
     /// Everything that reads it: rendering, camera, input.
     Apply,
 }
@@ -152,7 +154,7 @@ impl Plugin for SyncPlugin {
         })
         .insert_resource(Capture::default())
         .insert_resource(OtherTaps::default())
-        .configure_sets(Update, (FrameSet::Pull, FrameSet::Apply).chain())
+        .configure_sets(Update, (FrameSet::Pull, FrameSet::Start, FrameSet::Apply).chain())
         .add_systems(Update, pull.in_set(FrameSet::Pull));
     }
 }

@@ -1,6 +1,6 @@
-//! What the player has set up: how the game looks, and what free play starts with.
+//! What the player has set up: how the game looks, and what the sandbox starts with.
 //!
-//! Kept apart from progress, so resetting one leaves the other.
+//! Kept apart from the saves, and shared by all of them.
 
 use bevy::light::{CascadeShadowConfig, DirectionalLightShadowMap};
 use bevy::prelude::*;
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mission::data::TimeOfDay;
 use crate::scene::shadow_cascades;
-use crate::sim::scenario::MissionCar;
+use crate::sim::scenario::{MissionCar, TRAFFIC};
 use crate::store::{self, Loaded};
 
 const FILE: &str = "settings";
@@ -64,15 +64,22 @@ pub struct Settings {
     pub quality: Quality,
     /// 0 (silent) to 1.
     pub volume: f32,
+    /// The title screen's song, 0 to 1, on top of the volume.
+    pub music: f32,
     /// Status colours that don't need red and green told apart.
     pub colour_blind: bool,
     /// The player's car in free play.
     pub car: MissionCar,
     /// The time of day in free play.
     pub time: TimeOfDay,
-    /// Which generated city to play in.
+    /// The sandbox's city. Each save has its own.
     pub city: u64,
+    /// Cars driving around in the sandbox, besides the player's.
+    pub traffic: usize,
 }
+
+/// The most traffic the sandbox offers.
+pub const MAX_TRAFFIC: usize = 100;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -80,10 +87,12 @@ impl Default for Settings {
             text_scale: 1.0,
             quality: Quality::default(),
             volume: 0.7,
+            music: 0.8,
             colour_blind: false,
             car: MissionCar::default(),
             time: TimeOfDay::default(),
             city: 1,
+            traffic: TRAFFIC,
         }
     }
 }
@@ -112,6 +121,8 @@ impl Settings {
         let (min, max) = (TEXT_SCALES[0], TEXT_SCALES[TEXT_SCALES.len() - 1]);
         self.text_scale = if self.text_scale.is_finite() { self.text_scale.clamp(min, max) } else { 1.0 };
         self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, 1.0) } else { Self::default().volume };
+        self.music = if self.music.is_finite() { self.music.clamp(0.0, 1.0) } else { Self::default().music };
+        self.traffic = self.traffic.min(MAX_TRAFFIC);
         self
     }
 }

@@ -5,6 +5,7 @@
 //! the tap, so every mission begins from the same place.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bevy::prelude::*;
@@ -19,18 +20,23 @@ use crate::camera::Focus;
 use crate::mission::data::{Campaign, Check, Goal, Mission, Tool};
 use crate::mission::grade::{self, Verdict};
 use crate::mission::progress::{PlayerSignal, Progress};
-use crate::sim::scenario::{MissionCar, Scenario, Setup};
-use crate::sim::world::{CarId, CarSnapshot};
+use crate::saves::{self, Slot};
+use crate::sim::roads::RoadNetwork;
+use crate::sim::scenario::{MissionCar, Scenario, Setup, TRAFFIC};
+use crate::sim::world::{CarId, CarSnapshot, World};
 use crate::sync::{Capture, FrameSet, Latest, NetRes, OtherTaps, Sim};
 
 pub struct GamePlugin {
     pub seed: u64,
-    /// Cars in the world besides the player's.
+    /// Cars in missions besides the player's, and in free play.
     pub traffic: usize,
+    pub free_traffic: usize,
     /// The player's car in free play.
     pub car: MissionCar,
+    /// The city that has been built already.
     pub city: u64,
-    pub progress: Progress,
+    /// The save to go straight into. Without one, the game starts at the title screen.
+    pub save: Option<(Slot, Progress)>,
     /// Something the player should know right away.
     pub notice: Option<String>,
 }
@@ -38,15 +44,20 @@ pub struct GamePlugin {
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         let campaign = Campaign::load().unwrap_or_else(|e| panic!("built-in missions are broken: {e}"));
-        let progress = self.progress.clone();
+        let (slot, progress) = self.save.clone().unzip();
+        let progress = progress.unwrap_or_default();
         let start = match std::env::var("HACARS_MISSION") {
-            Ok(id) if campaign.mission(&id).is_some() => Some(Start::Mission(id)),
-            _ => None,
+            _ if slot.is_none() => Start::Title,
+            Ok(id) if campaign.mission(&id).is_some() => Start::Mission(id),
+            _ if progress.welcomed => Start::FreePlay,
+            _ => Start::Afresh,
         };
-        let welcome = !progress.welcomed && start.is_none();
         app.insert_resource(Game {
             campaign,
             progress,
+            slot,
+            at_title: start == Start::Title,
+            show_menu: false,
             layout: kestrel_sparrow(),
             vin: String::new(),
             network_key: [0; 16],
@@ -56,11 +67,12 @@ impl Plugin for GamePlugin {
             active: None,
             seed: self.seed,
             traffic: self.traffic,
+            free_traffic: self.free_traffic,
             car: self.car,
-            next_car: self.car,
             city: self.city,
-            pending: start,
-            show_missions: welcome,
+            built_city: self.city,
+            pending: Some(start),
+            show_missions: false,
             show_codex: false,
             show_story: false,
             show_ending: false,
@@ -71,7 +83,10 @@ impl Plugin for GamePlugin {
         .insert_resource(DriverSeat::default())
         .add_systems(
             Update,
-            (start_pending, tick_goals, (driver_keys, push_driver_input).chain()).in_set(FrameSet::Apply),
+            (
+                start_pending.in_set(FrameSet::Start),
+                (tick_goals, (driver_keys, push_driver_input).chain()).in_set(FrameSet::Apply),
+            ),
         );
     }
 }
@@ -79,10 +94,12 @@ impl Plugin for GamePlugin {
 /// What to load next.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Start {
+    /// The title screen: the city, with nothing tapped.
+    Title,
     Mission(String),
     /// Driving around with every tool, no objectives.
     FreePlay,
-    /// Free play with the welcome on top, as the first time.
+    /// Free play with the mission list open, and the welcome the first time.
     Afresh,
 }
 
@@ -139,6 +156,11 @@ pub struct ActiveMission {
 pub struct Game {
     pub campaign: Campaign,
     pub progress: Progress,
+    /// Where `progress` is saved. `None` on the title screen.
+    pub slot: Option<Slot>,
+    pub at_title: bool,
+    /// The pause menu.
+    pub show_menu: bool,
     /// The true layout of the car, for grading. Never shown before a debrief.
     pub layout: VehicleLayout,
     /// Its VIN, likewise.
@@ -154,12 +176,15 @@ pub struct Game {
     /// `None` in free play.
     pub active: Option<ActiveMission>,
     pub seed: u64,
+    /// Cars in missions besides the player's, and in free play.
     pub traffic: usize,
-    /// The player's car in free play, and the one that the next free play starts with.
+    pub free_traffic: usize,
+    /// The player's car in free play.
     pub car: MissionCar,
-    pub next_car: MissionCar,
-    /// Which generated city this is.
+    /// Which generated city to play in, from the next start on.
     pub city: u64,
+    /// The one that's there now.
+    built_city: u64,
     pub pending: Option<Start>,
     pub show_missions: bool,
     pub show_codex: bool,
@@ -214,8 +239,29 @@ impl Game {
         self.campaign.codex.iter().filter(|e| self.free_play() || open.contains(e.id.as_str())).collect()
     }
 
+    /// Whether this is the sandbox with nothing but itself: no campaign belongs to it.
+    pub fn sandbox(&self) -> bool {
+        self.slot == Some(Slot::Sandbox)
+    }
+
+    /// Switches to a save and starts something in it.
+    pub fn open(&mut self, slot: Slot, progress: Progress, start: Start) {
+        self.progress = Progress { played: saves::now(), ..progress }.with_makes();
+        self.slot = Some(slot);
+        self.city = self.progress.city.unwrap_or(1);
+        self.pending = Some(start);
+        self.save();
+    }
+
+    /// Goes on with a save's campaign.
+    pub fn resume(&mut self, slot: Slot, progress: Progress) {
+        let start = progress.next_up(&self.campaign).map_or(Start::Afresh, Start::Mission);
+        self.open(slot, progress, start);
+    }
+
     pub fn save(&mut self) {
-        if let Err(e) = self.progress.save() {
+        let Some(slot) = self.slot else { return };
+        if let Err(e) = saves::dir().and_then(|dir| saves::write(&dir, slot, &self.progress)) {
             self.notice = Some(format!("Couldn't save progress: {e}"));
         }
     }
@@ -233,7 +279,8 @@ impl Game {
 
     /// Starts the campaign over, unless the old save can't be kept.
     pub fn reset_progress(&mut self, signals: bool) {
-        match Progress::back_up() {
+        let Some(slot) = self.slot else { return };
+        match saves::dir().and_then(|dir| saves::back_up(&dir, slot)) {
             Err(e) => self.notice = Some(format!("Nothing was reset, because backing up your save failed: {e}")),
             Ok(copy) => {
                 self.notice = copy.map(|c| format!("Progress reset. Your old save is now {}", c.display()));
@@ -543,10 +590,10 @@ fn push_driver_input(sim: Res<Sim>, latest: Res<Latest>, mut seat: ResMut<Driver
 
 /// Loads a mission (or free play): a fresh car, an empty tap.
 #[allow(clippy::too_many_arguments)]
-fn start_pending(
+pub fn start_pending(
     mut game: ResMut<Game>,
     sim: Res<Sim>,
-    net: Res<NetRes>,
+    mut net: ResMut<NetRes>,
     mut capture: ResMut<Capture>,
     mut others: ResMut<OtherTaps>,
     mut latest: ResMut<Latest>,
@@ -556,19 +603,22 @@ fn start_pending(
     mut notes: ResMut<crate::ui::fleet::TapNotes>,
 ) {
     let Some(start) = game.pending.take() else { return };
-    let makes_seed = game.progress.makes_seed;
-    if !matches!(start, Start::Mission(_)) {
-        game.car = game.next_car;
+    if game.built_city != game.city {
+        // `scene.rs` sees the change and builds the rest of the city.
+        net.0 = Arc::new(RoadNetwork::city(game.city));
+        game.built_city = game.city;
     }
+    let makes_seed = game.progress.makes_seed;
     let (setup, active) = match &start {
+        Start::Title => (None, None),
         Start::FreePlay | Start::Afresh => (
-            Setup {
+            Some(Setup {
                 scenario: Scenario::Driving,
                 car: game.car,
-                traffic: game.traffic,
+                traffic: game.free_traffic,
                 makes_seed,
                 ..Default::default()
-            },
+            }),
             None,
         ),
         Start::Mission(id) => {
@@ -586,11 +636,20 @@ fn start_pending(
                 failed: None,
                 seen_locked: false,
             };
-            (m.setup(game.traffic, makes_seed), Some(active))
+            (Some(m.setup(game.traffic, makes_seed)), Some(active))
         }
     };
-    game.seed = game.seed.wrapping_add(1);
-    let mut world = setup.build(&net.0, game.seed);
+    let mut world = match setup {
+        Some(setup) => setup.build(&net.0, game.seed),
+        None => World::new(Arc::clone(&net.0), game.seed, TRAFFIC),
+    };
+    if game.at_title {
+        ui.settings.open = false;
+    }
+    game.at_title = start == Start::Title;
+    if !game.at_title {
+        game.seed = game.seed.wrapping_add(1);
+    }
     if active.is_none() {
         world.unlock_all(); // free play: the red hatchback is just a car
     }
@@ -620,7 +679,21 @@ fn start_pending(
     *seat = DriverSeat::default();
     ui.on_new_mission();
     game.active = active;
+    game.show_menu = false;
     game.show_missions = start == Start::Afresh;
+    if game.at_title {
+        // Nothing of this save may show up in the next one.
+        (game.slot, game.progress) = (None, Progress::default());
+        (game.show_codex, game.show_story, game.show_ending) = (false, false, false);
+        ui.leave_save();
+        let mut g = sim.0.lock();
+        (g.control.paused, g.control.speed) = (false, 1.0);
+        return;
+    }
+    if let Start::Mission(id) = &start {
+        game.progress.mission = Some(id.clone());
+        game.save();
+    }
     if !game.progress.welcomed && start != Start::Afresh {
         game.progress.welcomed = true;
         game.save();
@@ -664,11 +737,14 @@ mod tests {
         assert!(open(&game, "disclosure"));
     }
 
-    /// A game in the middle of "Quiet please". (Nothing here finishes it, so nothing is saved.)
+    /// A game in the middle of "Quiet please". (It has no slot, so nothing is saved.)
     fn quiet_game() -> Game {
         Game {
             campaign: Campaign::load().unwrap(),
             progress: Progress::default(),
+            slot: None,
+            at_title: false,
+            show_menu: false,
             layout: kestrel_sparrow(),
             vin: String::new(),
             network_key: [0; 16],
@@ -689,9 +765,10 @@ mod tests {
             }),
             seed: 1,
             traffic: 0,
+            free_traffic: 0,
             car: MissionCar::default(),
-            next_car: MissionCar::default(),
             city: 1,
+            built_city: 1,
             pending: None,
             show_missions: false,
             show_codex: false,

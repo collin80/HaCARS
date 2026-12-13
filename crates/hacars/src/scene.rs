@@ -1,4 +1,4 @@
-//! The static world, built from the road network at start-up: ground and
+//! The static world, built from the road network whenever there's a new one: ground and
 //! harbour, streets and junctions, the expressway, markings, traffic lights,
 //! buildings, trees and street lights.
 //!
@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::asset::RenderAssetUsages;
+use bevy::ecs::schedule::ScheduleConfigs;
+use bevy::ecs::system::ScheduleSystem;
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder};
 use bevy::mesh::Indices;
 use bevy::prelude::*;
@@ -45,8 +47,26 @@ pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (spawn_environment, spawn_roads, spawn_traffic_lights, spawn_city))
+        app.add_systems(Startup, spawn_sun)
+            .add_systems(Update, build_city().in_set(FrameSet::Start).after(crate::game::start_pending))
             .add_systems(Update, update_traffic_lights.in_set(FrameSet::Apply));
+    }
+}
+
+/// What's built from the road network, and goes when there's another.
+#[derive(Component, Default)]
+pub struct Scenery;
+
+/// Clears the old city away and builds the new one, whenever there's a new road network.
+fn build_city() -> ScheduleConfigs<ScheduleSystem> {
+    (clear_city, (spawn_environment, spawn_roads, spawn_traffic_lights, spawn_city))
+        .chain()
+        .run_if(resource_changed::<NetRes>)
+}
+
+fn clear_city(mut commands: Commands, old: Query<Entity, With<Scenery>>) {
+    for entity in &old {
+        commands.entity(entity).despawn();
     }
 }
 
@@ -330,7 +350,7 @@ fn spawn_parts(
     if parts.is_empty() {
         return;
     }
-    let mut e = commands.spawn((Mesh3d(meshes.add(parts.build())), MeshMaterial3d(material)));
+    let mut e = commands.spawn((Scenery, Mesh3d(meshes.add(parts.build())), MeshMaterial3d(material)));
     if !shadows {
         e.insert(bevy::light::NotShadowCaster);
     }
@@ -347,12 +367,7 @@ pub fn shadow_cascades(distance: f32) -> CascadeShadowConfig {
     CascadeShadowConfigBuilder { maximum_distance: distance, first_cascade_far_bound: 25.0, ..default() }.build()
 }
 
-fn spawn_environment(
-    mut commands: Commands,
-    net: Res<NetRes>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
+fn spawn_sun(mut commands: Commands) {
     // `daylight.rs` sets the sky, the sun and the ambient light.
     commands.spawn((
         Sun,
@@ -360,9 +375,17 @@ fn spawn_environment(
         Transform::default(),
         shadow_cascades(220.0), // until the settings are applied
     ));
+}
 
+fn spawn_environment(
+    mut commands: Commands,
+    net: Res<NetRes>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
     let (cx, cy) = ((net.0.grid.0 + net.0.grid.2) / 2.0, (net.0.grid.1 + net.0.grid.3) / 2.0);
     commands.spawn((
+        Scenery,
         Mesh3d(meshes.add(Plane3d::default().mesh().size(3000.0, 3000.0))),
         MeshMaterial3d(flat(&mut materials, Color::srgb(0.42, 0.50, 0.36))),
         Transform::from_translation(world(cx, cy, 0.0)),
@@ -374,6 +397,7 @@ fn spawn_environment(
     spawn_parts(&mut commands, &mut meshes, flat(&mut materials, Color::srgb(0.58, 0.57, 0.54)), concrete, false);
     let water_depth = 1400.0;
     commands.spawn((
+        Scenery,
         Mesh3d(meshes.add(Plane3d::default().mesh().size(3000.0, water_depth))),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.16, 0.34, 0.50),
@@ -488,6 +512,7 @@ fn spawn_roads(
 
 /// One lamp in a traffic-light head.
 #[derive(Component)]
+#[require(Scenery)]
 struct TrafficLamp {
     junction: usize,
     approach: usize,
@@ -1043,5 +1068,36 @@ mod tests {
             let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(panel.positions[tri[k] as usize]));
             assert!((b - a).cross(c - a).dot(Vec3::NEG_X) > 0.0);
         }
+    }
+
+    /// Moving to another city leaves nothing of the old one behind.
+    #[test]
+    fn another_city_replaces_the_old_one() {
+        use std::sync::Arc;
+        let mut app = App::new();
+        app.init_resource::<Assets<Mesh>>().init_resource::<Assets<StandardMaterial>>();
+        app.insert_resource(NetRes(Arc::new(RoadNetwork::city(1)))).add_systems(Update, build_city());
+        let count = |app: &mut App| {
+            app.update();
+            let lamps = app.world_mut().query::<&TrafficLamp>().iter(app.world()).count();
+            let all = app.world_mut().query_filtered::<(), With<Mesh3d>>().iter(app.world()).count();
+            let marked = app.world_mut().query::<&Scenery>().iter(app.world()).count();
+            assert_eq!(marked, all, "everything drawn has to be marked, or it stays");
+            (all, lamps)
+        };
+        let first = count(&mut app);
+        assert!(first.1 > 0);
+        assert_eq!(count(&mut app), first, "built once");
+        for city in [2, 3, 1] {
+            app.insert_resource(NetRes(Arc::new(RoadNetwork::city(city))));
+            let lamps: usize = RoadNetwork::city(city)
+                .junctions
+                .iter()
+                .filter(|j| j.signal.is_some())
+                .map(|j| j.approaches.len() * 3)
+                .sum();
+            assert_eq!(count(&mut app).1, lamps);
+        }
+        assert_eq!(count(&mut app), first);
     }
 }

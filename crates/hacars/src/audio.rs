@@ -74,6 +74,47 @@ impl Cue {
     }
 }
 
+/// The title screen's song.
+const SONG: &str = "sounds/Two_Magic_Wires.mp3";
+/// The song is mastered far louder than the other sounds are made.
+const SONG_LOUDNESS: f32 = 0.6;
+/// How long it takes to fade in or out.
+const FADE_SECS: f32 = 1.2;
+
+#[derive(Resource)]
+struct Song(Handle<AudioSource>);
+
+/// The song while it plays, and how far it has faded in.
+#[derive(Component, Default)]
+struct Playing(f32);
+
+/// Plays the song on the title screen, again and again, and fades it out when it's left.
+///
+/// Not with `PlaybackSettings::LOOP`: that keeps all of it decoded in memory.
+fn play_song(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    game: Res<Game>,
+    settings: Res<Settings>,
+    song: Res<Song>,
+    mut playing: Query<(Entity, &mut Playing, Option<&mut AudioSink>)>,
+) {
+    if game.at_title && playing.is_empty() {
+        let quiet = PlaybackSettings::DESPAWN.with_volume(Volume::SILENT);
+        commands.spawn((Playing::default(), AudioPlayer::new(song.0.clone()), quiet));
+    }
+    for (entity, mut faded, sink) in &mut playing {
+        let step = time.delta_secs() / FADE_SECS;
+        faded.0 = (faded.0 + if game.at_title { step } else { -step }).clamp(0.0, 1.0);
+        if !game.at_title && faded.0 == 0.0 {
+            commands.entity(entity).despawn();
+        } else if let Some(mut sink) = sink {
+            let volume = SONG_LOUDNESS * settings.music * settings.music * master(&settings);
+            sink.set_volume(Volume::Linear(faded.0 * volume));
+        }
+    }
+}
+
 /// The sounds that never stop, only get louder and quieter.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum Hum {
@@ -176,7 +217,8 @@ impl Plugin for AudioPlugin {
             return;
         }
         app.add_audio_source::<EngineSound>();
-        app.add_systems(Startup, load).add_systems(Update, (hear_car.in_set(FrameSet::Apply), play_cues).chain());
+        app.add_systems(Startup, load)
+            .add_systems(Update, ((hear_car.in_set(FrameSet::Apply), play_cues).chain(), play_song));
     }
 }
 
@@ -191,6 +233,7 @@ pub fn assets_dir() -> String {
 
 fn load(mut commands: Commands, server: Res<AssetServer>, mut engines: ResMut<Assets<EngineSound>>) {
     commands.insert_resource(Sounds(Cue::ALL.into_iter().map(|c| (c, server.load(c.file()))).collect()));
+    commands.insert_resource(Song(server.load(SONG)));
     let road = PlaybackSettings::LOOP.with_volume(Volume::SILENT);
     commands.spawn((Hum::Road, AudioPlayer::new(server.load(ROAD)), road));
 
@@ -288,6 +331,14 @@ mod tests {
             let data = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(file)).expect(file);
             assert_eq!((&data[..4], &data[8..12]), (&b"RIFF"[..], &b"WAVE"[..]), "{file}");
         }
+    }
+
+    #[test]
+    fn the_song_can_be_decoded() {
+        use bevy::audio::Decodable;
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(SONG);
+        let song = AudioSource { bytes: std::fs::read(file).unwrap().into() };
+        assert!(song.decoder().skip(44_100 * 2 * 5).take(44_100).any(|s| s.abs() > 0.05));
     }
 
     /// A tapped car must sound like an untapped one that drives the same way.

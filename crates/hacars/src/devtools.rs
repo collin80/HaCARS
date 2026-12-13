@@ -7,7 +7,9 @@
 //!
 //! Each `;`-separated shot is `seconds,camera,tab,path`, where `camera` is
 //! chase, orbit or overview, and `tab` is ids, log, diff, bits, signals or
-//! plot, or `codex`, `settings`, `story` or `ending` (opens that window) or `debrief` (completes the mission).
+//! plot, or `codex`, `settings`, `story`, `ending` or `menu` (opens that window) or `debrief` (completes the mission).
+//! `title`, `new`, `load`, `sandbox` and `credits` go to the title screen and that page of it;
+//! `continue` then goes on with the last save, and `elsewhere` starts free play in the next city.
 //! The game exits one second after the last shot.
 //!
 //! `HACARS_FPS="20,chase"` measures the frame rate from that camera instead: at
@@ -44,13 +46,14 @@ use bevy::window::{PresentMode, PrimaryWindow};
 use can_core::log::parse_frame;
 
 use crate::camera::{CameraMode, CameraRig, Focus};
-use crate::game::Game;
+use crate::game::{Game, Start};
 use crate::mission::grade::Verdict;
 use crate::mission::progress::PlayerSignal;
 use crate::sim::tester::Target;
 use crate::sim::transmit::TxJob;
 use crate::sync::{Capture, Latest, Sim};
 use crate::ui::fleet::TapNotes;
+use crate::ui::title::{Page, TitleState};
 use crate::ui::{Tab, UiState, crack_selected};
 
 pub struct DevToolsPlugin;
@@ -100,7 +103,7 @@ impl Plugin for DevToolsPlugin {
         }
         match parse(&spec) {
             Ok(shots) => {
-                app.insert_resource(ShotPlan { shots, next: 0 }).add_systems(Update, take_shots);
+                app.insert_resource(ShotPlan { shots, next: 0, moved: false }).add_systems(Update, take_shots);
             }
             Err(e) => eprintln!("HACARS_SHOTS ignored: {e}"),
         }
@@ -172,6 +175,10 @@ enum View {
     Settings,
     Story,
     Ending,
+    Menu,
+    Title(Page),
+    Continue,
+    Elsewhere,
 }
 
 #[derive(Resource)]
@@ -262,6 +269,8 @@ fn auto_uds(time: Res<Time>, mut plan: ResMut<AutoUds>, sim: Res<Sim>) {
 struct ShotPlan {
     shots: Vec<Shot>,
     next: usize,
+    /// The `elsewhere` shot has moved to the next city.
+    moved: bool,
 }
 
 fn parse(spec: &str) -> Result<Vec<Shot>, String> {
@@ -291,6 +300,14 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "settings" => View::Settings,
                     "story" => View::Story,
                     "ending" => View::Ending,
+                    "menu" => View::Menu,
+                    "title" => View::Title(Page::Main),
+                    "new" => View::Title(Page::NewGame),
+                    "load" => View::Title(Page::Load),
+                    "sandbox" => View::Title(Page::Sandbox),
+                    "credits" => View::Title(Page::Credits),
+                    "continue" => View::Continue,
+                    "elsewhere" => View::Elsewhere,
                     _ => return Err(format!("bad tab {tab:?}")),
                 },
                 path: path.to_string(),
@@ -336,6 +353,7 @@ fn take_shots(
     mut exit: MessageWriter<AppExit>,
 ) {
     let t = time.elapsed_secs();
+    let plan = &mut *plan;
     let Some(shot) = plan.shots.get(plan.next) else {
         if plan.shots.last().is_none_or(|s| t > s.at_secs + 1.0) {
             exit.write(AppExit::Success);
@@ -355,6 +373,28 @@ fn take_shots(
             View::Settings => ui.settings.open = true,
             View::Story => game.show_story = true,
             View::Ending => game.show_ending = true,
+            View::Menu => game.show_menu = true,
+            View::Title(page) => {
+                if !game.at_title {
+                    game.pending = Some(Start::Title);
+                    ui.title = TitleState::default();
+                }
+                ui.title.page = page;
+            }
+            View::Continue if game.at_title && game.pending.is_none() => {
+                let saves = crate::saves::dir().map(|dir| crate::saves::list(&dir).0).unwrap_or_default();
+                if let Some((n, save)) = saves.into_iter().next() {
+                    game.resume(crate::saves::Slot::Save(n), save);
+                }
+            }
+            View::Continue => {}
+            View::Elsewhere => {
+                if !plan.moved {
+                    game.city += 1;
+                    game.pending = Some(Start::FreePlay);
+                }
+                plan.moved = true;
+            }
             View::Debrief => {
                 let n = game.active.as_ref().map_or(0, |a| a.done.len());
                 for i in 0..n {

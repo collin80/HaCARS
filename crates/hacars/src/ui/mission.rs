@@ -37,15 +37,19 @@ pub(super) fn mission_card(
     notes: &TapNotes,
 ) {
     let Some(mission) = game.mission().cloned() else {
+        let sandbox = game.sandbox();
         ui.horizontal(|ui| {
-            ui.heading("Free play");
-            if ui.button("Missions").clicked() {
+            ui.heading(if sandbox { "Sandbox" } else { "Free play" });
+            if !sandbox && ui.button("Missions").clicked() {
                 game.show_missions = true;
             }
         });
         ui.label(
-            "Every tool is unlocked and the city is yours. Click any car to select it, then tap its bus (up to six at once) and switch between taps above the tools. Not every car is a Kestrel: each make has its own messages, and which makes you meet is different for every player. Open Missions to learn step by step.",
+            "Every tool is unlocked and the city is yours. Click any car to select it, then tap its bus (up to six at once) and switch between taps above the tools. Not every car is a Kestrel: each make has its own messages, and which makes you meet is different for every player.",
         );
+        if !sandbox {
+            ui.label("Open Missions to learn step by step.");
+        }
         return;
     };
     let Some(active) = game.active.as_mut() else { return };

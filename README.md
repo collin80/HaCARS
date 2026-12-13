@@ -27,7 +27,7 @@ The campaign, Acts 0 to 5, can be played to its end. What's being worked on now 
 ```sh
 scripts/setup-vcan.sh        # once, optional: lets real tools join in on vcan0
 cargo run -p hacars          # or: cargo run -p hacars -- --no-bridge
-cargo run -p hacars -- --city 7 --traffic 60    # another city, busier streets
+cargo run -p hacars -- --city 7 --traffic 60    # straight into free play: another city, busier streets
 cargo run -p hacars -- --car lanner             # free play in the CAN FD car
 ```
 
@@ -45,6 +45,7 @@ On Linux, sound needs the ALSA development files to build: `libasound2-dev` on D
 | C | Camera: chase, orbit (drag and scroll), overview (drag to pan, scroll to zoom) |
 | Click a car | Select it: the camera follows it, and its card offers **Tap its bus** |
 | Tab / Esc | Select the next tapped car / go back to the one in the console |
+| Esc with nothing selected | The pause menu |
 
 In parked missions you're in the driver's seat:
 
@@ -82,9 +83,11 @@ The **tap panel**'s tools unlock as you go:
 
 **Story** keeps what people have told you in the missions, in case you want to read it again. Near the end it also asks you something, and people remember the answer.
 
-**Settings** has the text size, graphics quality, volume, colour-blind friendly colours, your free-play car and time of day, the city (after a restart), and a progress reset that keeps a backup. `--car` and `--city` override it for one session.
+**Settings** has the text size, graphics quality, volume, title music, colour-blind friendly colours, the time of day in free play, and a progress reset that keeps a backup.
 
-Progress, your signals and the settings are saved in `~/.local/share/hacars/` (`$HACARS_DATA_DIR` overrides it). A save the game can't read is set aside there, never overwritten.
+**Title screen.** **New game** starts the campaign with a save of its own: its name, its city, your progress, your signals and the other makes on the road. **Continue** goes on with the mission you were at. The **Sandbox** has every tool and no missions; choose the car, city, traffic and time of day, and whether to use the makes and signals of one of your saves. `--car`, `--city`, `--traffic` and `--seed` skip the title screen and start free play in the save last played.
+
+Saves are in `~/.local/share/hacars/saves/`, the settings next to it (`$HACARS_DATA_DIR` overrides the folder). Progress from before there were several saves becomes the first of them, and the old `progress.ron` stays where it is. A save the game can't read is set aside there, never overwritten.
 With vcan0 up, `candump vcan0` shows exactly what the game shows, and `cansend vcan0 25F#0000090000000000` (sent repeatedly) makes the car indicate left.
 
 Developer screenshots: `HACARS_SHOTS="8,chase,ids,/tmp/a.png;20,overview,log,/tmp/b.png" cargo run -p hacars` (see `crates/hacars/src/devtools.rs` for starting a mission, pre-filling a signal, and `HACARS_TAP=3` to tap nearby cars). `cargo test -p hacars traffic_report -- --ignored --nocapture` prints traffic statistics for tuning. Mission text lives in `crates/hacars/missions/*.ron`.

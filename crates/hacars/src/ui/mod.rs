@@ -11,7 +11,10 @@
 //!   the driver's seat in parked missions.
 //! - **Windows**: mission list, debrief, Codex (`mission.rs`), settings (`settings.rs`),
 //!   the story so far and the ending (`story.rs`).
+//!
+//! The title screen and the pause menu are in `title.rs`.
 
+mod badge;
 mod diag;
 pub mod fleet;
 mod lessons;
@@ -21,6 +24,7 @@ mod seat;
 mod settings;
 mod story;
 mod tap;
+pub mod title;
 mod tools;
 
 use palette::*;
@@ -55,7 +59,8 @@ impl Plugin for UiPlugin {
         app.add_plugins(FrameTimeDiagnosticsPlugin::default())
             .insert_resource(UiState::default())
             .insert_resource(fleet::TapNotes::default())
-            .add_systems(Startup, spawn_ui_camera)
+            .add_systems(Startup, (spawn_ui_camera, badge::load))
+            .add_systems(Update, badge::prepare)
             .add_systems(EguiPrimaryContextPass, draw_ui);
     }
 }
@@ -127,6 +132,7 @@ pub struct UiState {
     /// Scroll the mission card to the current task on the next draw.
     show_task: bool,
     pub settings: settings::SettingsDraft,
+    pub title: title::TitleState,
 }
 
 impl Default for UiState {
@@ -147,6 +153,7 @@ impl Default for UiState {
             card_fraction: 0.5,
             show_task: false,
             settings: settings::SettingsDraft::default(),
+            title: title::TitleState::default(),
         }
     }
 }
@@ -157,6 +164,12 @@ impl UiState {
         self.frozen = None;
         self.scroll_to_end = true;
         self.lesson = lessons::LessonState::default();
+    }
+
+    /// Forgets everything about the save that was played, for the title screen.
+    pub fn leave_save(&mut self) {
+        let (title, card_fraction) = (std::mem::take(&mut self.title), self.card_fraction);
+        *self = Self { title, card_fraction, ..Self::default() };
     }
 
     /// Makes `id` the one the Bits, Signals and Plot tabs work on.
@@ -210,10 +223,24 @@ fn draw_ui(
     mut focus: ResMut<Focus>,
     mut notes: ResMut<fleet::TapNotes>,
     mut settings: ResMut<Settings>,
+    badge: Res<badge::Badge>,
+    mut exit: MessageWriter<AppExit>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
     ctx.set_zoom_factor(settings.text_scale);
     use_colour_blind(settings.colour_blind);
+    if game.at_title {
+        let (game, state) = (&mut *game, &mut *state);
+        let mut edited = settings.clone();
+        if title::title_screen(&ctx, game, &mut state.title, &mut edited, &mut state.settings.open, &badge) {
+            exit.write(AppExit::Success);
+        }
+        let edited = settings::settings_window(&ctx, game, state, &edited);
+        settings.set_if_neq(edited);
+        note_and_click(&ctx, game);
+        camera.viewport = None;
+        return Ok(());
+    }
     let mut root = Ui::new(
         ctx.clone(),
         "root".into(),
@@ -320,6 +347,23 @@ fn draw_ui(
     story::windows(&ctx, game);
     let edited = settings::settings_window(&ctx, game, state, &settings);
     settings.set_if_neq(edited);
+    if title::pause_menu(&ctx, game, &mut state.title, &mut state.settings.open) {
+        exit.write(AppExit::Success);
+    }
+    note_and_click(&ctx, game);
+
+    // Give the 3-D camera whatever the panels left.
+    let scale = ctx.pixels_per_point();
+    let pos = UVec2::new(0, (top * scale) as u32);
+    let size = UVec2::new(window.physical_width(), window.physical_height())
+        .saturating_sub(pos + UVec2::new((right * scale) as u32, (bottom * scale) as u32))
+        .max(UVec2::ONE);
+    camera.viewport = Some(Viewport { physical_position: pos, physical_size: size, ..default() });
+    Ok(())
+}
+
+/// What every screen ends with: the note for the player, and the sound of a click.
+fn note_and_click(ctx: &egui::Context, game: &mut Game) {
     if let Some(note) = game.notice.clone() {
         let mut open = true;
         egui::Window::new("Note")
@@ -327,7 +371,7 @@ fn draw_ui(
             .resizable(false)
             .open(&mut open)
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -20.0])
-            .show(&ctx, |ui| ui.label(note));
+            .show(ctx, |ui| ui.label(note));
         if !open {
             game.notice = None;
         }
@@ -339,15 +383,6 @@ fn draw_ui(
     if clicked {
         game.cues.push(Cue::Click);
     }
-
-    // Give the 3-D camera whatever the panels left.
-    let scale = ctx.pixels_per_point();
-    let pos = UVec2::new(0, (top * scale) as u32);
-    let size = UVec2::new(window.physical_width(), window.physical_height())
-        .saturating_sub(pos + UVec2::new((right * scale) as u32, (bottom * scale) as u32))
-        .max(UVec2::ONE);
-    camera.viewport = Some(Viewport { physical_position: pos, physical_size: size, ..default() });
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -404,13 +439,17 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bo
     let c = &latest.control;
     ui.horizontal_wrapped(|ui| {
         ui.heading("HaCARs");
-        if ui.button("Missions").clicked() {
+        if ui.button("Menu").on_hover_text("Esc").clicked() {
+            game.show_menu = true;
+        }
+        let campaign = !game.sandbox();
+        if campaign && ui.button("Missions").clicked() {
             game.show_missions = !game.show_missions;
         }
         if ui.button("Codex").on_hover_text("Everything you've learned, with real-world commands").clicked() {
             game.show_codex = !game.show_codex;
         }
-        if ui.button("Story").on_hover_text("What people have told you so far").clicked() {
+        if campaign && ui.button("Story").on_hover_text("What people have told you so far").clicked() {
             game.show_story = !game.show_story;
         }
         if ui.button("Settings").clicked() {
@@ -418,7 +457,7 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bo
         }
         match game.mission() {
             Some(m) => ui.label(RichText::new(&m.title).strong()),
-            None => ui.weak("Free play"),
+            None => ui.weak(if campaign { "Free play" } else { "Sandbox" }),
         };
         ui.separator();
         ui.monospace(format!("{:>8.2} s", latest.car.now.as_secs_f64())).on_hover_text("Simulation time");
@@ -510,7 +549,7 @@ fn bridge_label(ui: &mut Ui, status: &BridgeStatus, bus: Option<&str>) {
 fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &Game, notes: &fleet::TapNotes) -> f32 {
     let car = &latest.car;
     let keys = "Keys: C camera · Space pause · . step · [ ] speed\n\
-        Click a car to select it · Tab next tap · Esc back to your tap";
+        Click a car to select it · Tab next tap · Esc back to your tap, then the menu";
     let anonymous = latest.taps.iter().any(|t| t.anonymous);
     let area = egui::Area::new("hud".into()).fixed_pos(egui::pos2(12.0, top + 10.0)).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {

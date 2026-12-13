@@ -1,16 +1,12 @@
 //! What the player has done and built, saved between sessions.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
 use can_core::frame::fd_len_round_up;
 use can_core::{ByteOrder, CanId, MessageDef, SignalDb, SignalDef, ValueType};
 use serde::{Deserialize, Serialize};
 
 use super::data::{Campaign, Choice, ChoiceOption, StoryLine, Tool, When};
-use crate::store::{self, Loaded};
-
-const FILE: &str = "progress";
 
 /// A signal as the player defines it in the signal editor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,49 +89,56 @@ pub struct Progress {
     pub choices: BTreeMap<String, String>,
     /// Has the welcome screen been seen?
     pub welcomed: bool,
+    /// What the player calls this save.
+    #[serde(default)]
+    pub name: String,
+    /// The generated city the campaign happens in.
+    #[serde(default)]
+    pub city: Option<u64>,
+    /// When it was last opened, in seconds since 1970.
+    #[serde(default)]
+    pub played: u64,
+    /// The mission started last, to continue with.
+    #[serde(default)]
+    pub mission: Option<String>,
 }
 
 impl Progress {
-    /// Loads saved progress, or starts fresh, and says so if something went wrong.
-    /// Chooses the player's makes the first time, and saves that choice.
-    pub fn load() -> (Self, Option<String>) {
-        let loaded = store::dir().map_or(Loaded::Missing, |dir| store::load::<Self>(&dir, FILE));
-        let (mut progress, mut note) = match loaded {
-            Loaded::Missing => Default::default(),
-            Loaded::Read(progress) => (progress, None),
-            Loaded::SetAside { why, kept } => {
-                let note = format!("Your saved progress couldn't be read, so this is a fresh start ({why}).");
-                (Self::default(), Some(format!("{note}\nNothing is lost: the old file is now {}", kept.display())))
-            }
-            Loaded::Stuck(why) => {
-                let note = format!("Can't read your saved progress, so nothing will be saved this time. {why}");
-                (Self::default(), Some(note))
-            }
-        };
-        if progress.makes_seed == 0 {
+    /// A new save, with makes nobody else has.
+    pub fn fresh(name: &str, city: Option<u64>) -> Self {
+        Self { name: name.into(), city, ..Default::default() }.with_makes()
+    }
+
+    /// Chooses the makes, unless that has been done.
+    pub fn with_makes(mut self) -> Self {
+        if self.makes_seed == 0 {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-            progress.makes_seed = now.map_or(1, |t| t.as_nanos() as u64).max(1);
-            if let Err(e) = progress.save() {
-                note.get_or_insert(format!("Couldn't save progress: {e}"));
-            }
+            self.makes_seed = now.map_or(1, |t| t.as_nanos() as u64).max(1);
         }
-        (progress, note)
+        self
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        store::save(&store::dir().ok_or("no home directory")?, FILE, self)
-    }
-
-    /// Copies the save as it is on disk. Returns the copy, if there was a save.
-    pub fn back_up() -> Result<Option<PathBuf>, String> {
-        store::back_up(&store::dir().ok_or("no home directory")?, FILE)
+    /// The mission to continue with: the one started last or, if that's done, the
+    /// next one that's open and isn't.
+    pub fn next_up(&self, campaign: &Campaign) -> Option<String> {
+        let last = self.mission.as_ref()?;
+        let from = campaign.missions().position(|(_, m)| m.id == *last)?;
+        let open = |id: &str| !self.completed.contains(id) && self.is_unlocked(campaign, id);
+        campaign.missions().skip(from).map(|(_, m)| &m.id).find(|id| open(id)).cloned()
     }
 
     /// Forgets the campaign, and the saved signals too if asked. The makes stay, so
     /// that signals for them, kept here or exported, go on being true.
     pub fn reset(&mut self, signals: bool) {
         let kept = if signals { Vec::new() } else { std::mem::take(&mut self.signals) };
-        *self = Self { signals: kept, makes_seed: self.makes_seed, ..Default::default() };
+        *self = Self {
+            signals: kept,
+            makes_seed: self.makes_seed,
+            name: std::mem::take(&mut self.name),
+            city: self.city,
+            played: self.played,
+            ..Default::default()
+        };
     }
 
     /// Whether a story line is meant for someone who decided what this player did.
@@ -262,12 +265,33 @@ mod tests {
             makes_seed: 77,
             choices: BTreeMap::from([("hilda".into(), "waited".into())]),
             welcomed: true,
+            name: "Mine".into(),
+            city: Some(7),
+            played: 5,
+            mission: Some("a1-first-tap".into()),
         };
         let mut p = full.clone();
+        let empty = Progress { makes_seed: 77, name: "Mine".into(), city: Some(7), played: 5, ..Default::default() };
         p.reset(false);
-        assert_eq!(p, Progress { signals: full.signals.clone(), makes_seed: 77, ..Default::default() });
+        assert_eq!(p, Progress { signals: full.signals.clone(), ..empty.clone() });
         p.reset(true);
-        assert_eq!(p, Progress { makes_seed: 77, ..Default::default() });
+        assert_eq!(p, empty);
+    }
+
+    #[test]
+    fn continues_where_the_player_was() {
+        let c = Campaign::load().unwrap();
+        let act1: Vec<&str> = c.acts[1].missions.iter().map(|m| m.id.as_str()).collect();
+        let mut p = Progress::default();
+        assert_eq!(p.next_up(&c), None);
+        p.mission = Some(act1[0].into());
+        assert_eq!(p.next_up(&c).as_deref(), Some(act1[0]));
+        p.completed.insert(act1[0].into());
+        assert_eq!(p.next_up(&c).as_deref(), Some(act1[1]));
+        // At the end there's nothing left, and a mission from another version isn't known.
+        p.completed.extend(c.missions().map(|(_, m)| m.id.clone()));
+        assert_eq!(p.next_up(&c), None);
+        assert_eq!(Progress { mission: Some("gone".into()), ..p }.next_up(&c), None);
     }
 
     #[test]

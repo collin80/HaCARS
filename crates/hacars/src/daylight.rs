@@ -11,8 +11,9 @@ use bevy::prelude::*;
 
 use crate::game::Game;
 use crate::mission::data::TimeOfDay;
+use crate::scene::Scenery;
 use crate::settings::Settings;
-use crate::sync::FrameSet;
+use crate::sync::{FrameSet, NetRes};
 
 /// The time the scene is lit for.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,6 +28,7 @@ impl Daylight {
 
 /// Scenery that's only there when lamps are on.
 #[derive(Component)]
+#[require(Scenery)]
 pub struct AfterDark;
 
 /// The sun, or the moon.
@@ -77,8 +79,16 @@ pub struct DaylightPlugin;
 impl Plugin for DaylightPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Daylight>()
-            .add_systems(Update, (choose_time, light_scene.run_if(resource_changed::<Daylight>)).chain())
-            .configure_sets(Update, FrameSet::Apply.after(choose_time));
+            .add_systems(
+                Update,
+                (
+                    choose_time,
+                    light_scene.run_if(|time: Res<Daylight>, net: Res<NetRes>| time.is_changed() || net.is_changed()),
+                )
+                    .chain()
+                    .after(FrameSet::Start),
+            )
+            .configure_sets(Update, FrameSet::Apply.after(light_scene));
     }
 }
 

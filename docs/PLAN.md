@@ -199,7 +199,7 @@ hacars/
 | **M6** | Modern Architecture | Act 5: CAN FD gameplay, E2E profiles, authenticated messages, deeper UDS; FD over the bridge | The professional-level content is playable |
 | **M7** | Story & Polish | Campaign story layered onto missions, audio, day/night, save/load, settings, DBC export | Ready to show other people |
 | **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14) | Release builds on all three platforms |
-| **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Not scheduled* | Everything in the game can be reached without command-line options or a restart |
+| **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Built 2026-12-12* | Everything in the game can be reached without command-line options or a restart |
 | **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Not scheduled* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
 | **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Not scheduled* | A room of people can compete for an afternoon with nobody looking after the server |
 
@@ -388,6 +388,14 @@ hacars/
   - Stretching a loop to follow the revs also moved the resonances of the exhaust, and the two loops sounded like two engines. `engine_sound.rs` now makes every sample from the revs and the throttle: pulses, one a firing, through resonances that stay where they are. No two cylinders are quite alike, idling is uneven, and load makes the sound sharper as well as louder.
   - It's a custom Bevy audio source that never ends, so it's played `ONCE`. `LOOP` would try to record it to the end first.
   - The ignored test `engine_wav` writes a pull to the redline and back to a file, for tuning it by ear.
+- **2026-12-12: M9: title screen** (§15.1), before M8.
+  - `ui/title.rs`: Continue, New game, Load game, Sandbox, Settings, Credits and Quit, over the city with its traffic and a slow camera. Esc opens a pause menu, once no car is selected.
+  - `saves.rs`: each save is a file in `saves/`. It keeps its name, its makes, its city and the mission started last, which Continue goes back to. The old `progress.ron` is copied into the first save and left alone.
+  - Moving to another city needs no restart: the four systems in `scene.rs` that build it run again when the road network changes, after clearing the old one. A test moves back and forth and counts what's there.
+  - The title screen isn't a Bevy `States`, as planned, but one more thing to start (`Start::Title`). Loading a mission already had to reset everything that leaving one does.
+  - The sandbox has its own hidden save, unless one of the player's is chosen (open decision 1 of §15.5, as proposed).
+  - A song plays there and fades out when a game starts. It has a volume of its own in the settings. A badge fills the space beside the menu, cut out of its square picture when drawn. These are the first asset files that no script of ours made: both were generated with Google Gemini, which `assets/CREDITS.md` and the credits page say.
+  - **Still to do by a person:** click through it. Scripted screenshots have shown every page, but nobody has used the buttons.
 
 ## 7. Risks & Mitigations
 
@@ -559,6 +567,8 @@ M9 needs nothing from the others and can come at any time, even before M8. M11 n
 
 ### 15.1 M9: Title screen
 
+*Built 2026-12-12. What follows is the plan; the log in §6 says what came out differently.*
+
 | Entry | What it does |
 |---|---|
 | **Continue** | The save last played. Hidden if there is none |
@@ -661,7 +671,7 @@ So that it stays possible, M10 keeps three things apart: a **client** (one compu
 
 | # | Question | Proposal |
 |---|---|---|
-| 1 | Does the sandbox share the makes and signals of a save? | Yes, if a save is chosen when starting it. Otherwise it has makes of its own, and its signals can be exported |
+| 1 | Does the sandbox share the makes and signals of a save? *Built this way* | Yes, if a save is chosen when starting it. Otherwise it has makes of its own, and its signals can be exported |
 | 2 | Can players pause and change speed in a competition? | Yes. The world is theirs alone, and the event's clock runs on regardless |
 | 3 | Can the campaign be played on a server, and who keeps the save? | Yes. The client that started the session keeps it, so one can go on without the server |
 
