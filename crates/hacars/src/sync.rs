@@ -151,6 +151,12 @@ impl Latest {
         self.teammates().find(|c| c.id == driver)
     }
 
+    /// Whether `id` is tapped, and the player knows which car the tap is on. (An anonymous
+    /// tap is on one of several cars, and which one is for them to find out.)
+    pub fn known_tap(&self, id: CarId) -> bool {
+        self.taps.iter().any(|t| t.id == id && !t.anonymous)
+    }
+
     pub fn view(&self, id: CarId) -> Option<&CarView> {
         self.cars.iter().find(|c| c.id == id)
     }

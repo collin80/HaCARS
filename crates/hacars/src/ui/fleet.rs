@@ -3,15 +3,17 @@
 //!
 //! Click any car in the 3-D view to select it. Its card says what it is and
 //! where, and offers to tap its bus. Each tap keeps recording while you look
-//! at another; the switcher above the tools changes which one they show. A car
-//! with several buses gets a second row, to pick the bus.
+//! at another. Selecting a tapped car shows its bus in the tools, and the
+//! switcher above them selects the car of the tap it shows, so the camera, the
+//! console and "Take the wheel" agree on the car. A car with several buses gets
+//! a second row, to pick the bus.
 
 use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use bevy_egui::egui::{self, RichText, Ui};
 use can_core::BusId;
-use hacars_world::link::{Command, TapNote};
+use hacars_world::link::{Command, TapInfo, TapNote};
 
 use super::{DIM, MINE, NORMAL, attacker, good, warn};
 use crate::camera::Focus;
@@ -135,14 +137,24 @@ pub fn selection_card(
                     if button.clicked() {
                         commands.push(Command::Tap(car.id));
                     }
+                    // Its traffic isn't in the console, and it can't be driven.
+                    if let Some(shown) = latest.active {
+                        ui.colored_label(DIM, format!("Not tapped. The console shows {}.", notes.name(shown)));
+                    }
                 }
             }
         });
     });
 }
 
-/// The row of taps above the tools: click one to show its bus.
-pub fn tap_switcher(ui: &mut Ui, latest: &Latest, notes: &mut TapNotes, commands: &mut Vec<Command>) {
+/// The row of taps above the tools: click one to show its bus, and select its car.
+pub fn tap_switcher(
+    ui: &mut Ui,
+    latest: &Latest,
+    focus: &mut Focus,
+    notes: &mut TapNotes,
+    commands: &mut Vec<Command>,
+) {
     ui.horizontal_wrapped(|ui| {
         ui.label("Taps:");
         for tap in &latest.taps {
@@ -156,9 +168,9 @@ pub fn tap_switcher(ui: &mut Ui, latest: &Latest, notes: &mut TapNotes, commands
             };
             let r = ui
                 .selectable_label(active, text)
-                .on_hover_text(format!("{whose}\nClick to show this bus in the tools"));
-            if r.clicked() && !active {
-                commands.push(Command::View(tap.id));
+                .on_hover_text(format!("{whose}\nClick to show this bus in the tools and select the car"));
+            if r.clicked() {
+                show(tap, active, focus, commands);
             }
         }
         if ui.small_button("Manage…").on_hover_text("Rename, annotate and remove taps").clicked() {
@@ -193,6 +205,17 @@ pub fn tap_switcher(ui: &mut Ui, latest: &Latest, notes: &mut TapNotes, commands
                 }
             }
         });
+    }
+}
+
+/// Shows a tap's bus in the tools and selects its car, unless the player isn't to know
+/// which car it's on.
+fn show(tap: &TapInfo, active: bool, focus: &mut Focus, commands: &mut Vec<Command>) {
+    if !active {
+        commands.push(Command::View(tap.id));
+    }
+    if !tap.anonymous {
+        focus.selected = Some(tap.id);
     }
 }
 
@@ -250,12 +273,13 @@ pub fn tap_manager(
                     if edits.iter().any(|e| e.has_focus()) {
                         editing = Some(tap.id);
                     }
-                    if ui.add_enabled(!active, egui::Button::new("View")).clicked() {
-                        commands.push(Command::View(tap.id));
-                    }
-                    let follow = ui.add_enabled(!tap.anonymous, egui::Button::new("Follow"));
-                    if follow.on_hover_text("Point the camera at this car").clicked() {
-                        focus.selected = Some(tap.id);
+                    let view = ui.button("View").on_hover_text(if tap.anonymous {
+                        "Show this bus in the tools"
+                    } else {
+                        "Show this bus in the tools and point the camera at its car"
+                    });
+                    if view.clicked() {
+                        show(tap, active, focus, commands);
                     }
                     commands.extend(notes.remove_button(ui, latest, tap.id, tap.locked));
                 });

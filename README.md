@@ -45,11 +45,11 @@ On Linux, sound needs the ALSA development files to build: `libasound2-dev` on D
 | `.` | Step 10 ms |
 | `[` / `]` | Slower / faster (0.1× to 4×) |
 | C | Camera: chase, orbit (drag and scroll), overview (drag to pan, scroll to zoom) |
-| Click a car | Select it: the camera follows it, and its card offers **Tap its bus** |
+| Click a car | Select it: the camera follows it, and its card offers **Tap its bus**. A tapped car's bus also goes to the console |
 | Tab / Esc | Select the next tapped car / go back to the one in the console |
 | Esc with nothing selected | The pause menu |
 
-In parked missions you're in the driver's seat. In the sandbox, **Take the wheel** (bottom left) puts you in the seat of the car in the console, and **Leave it** hands it back to the autopilot. You work the pedals and everything else; the car keeps to its lane by itself and goes straight on where it can.
+In parked missions you're in the driver's seat. In the sandbox, **Take the wheel** (bottom left) puts you in the seat of the selected car, which must be tapped, and **Leave it** hands it back to the autopilot. You work the pedals and everything else; the car keeps to its lane by itself and goes straight on where it can.
 
 | Key | Action |
 |---|---|
@@ -60,7 +60,7 @@ In parked missions you're in the driver's seat. In the sandbox, **Take the wheel
 | B (hold) | Horn |
 | Q / E, Z | Left / right indicator, hazards |
 
-**The world.** Each city is generated from a seed: a grid of streets (one lane each way, parking strips, pavements, zebra crossings) with fixed-time traffic lights at every junction, and the Harbor Expressway along the waterfront, two lanes each way, reached by ramps from the city's southern corners. Forty cars drive it with a car-following model: they keep their distance, slow for turns, stop at red, decide at amber whether they can stop in comfort, wait for the junction to clear and for room on the far side, and merge where the expressway's right lane ends. A few drivers run fresh reds. Untapped cars are cheap kinematic models; a **tapped** car gets the full simulation (ECUs and a CAN bus, driven through pedals), joining the world's clock in gear and at speed. Its lamps then come from its own body module, so a spoofed frame lights *that* car's indicators. Each tap keeps recording while you look at another; switch with the row of taps above the tools, and name and annotate them in **Manage…**. The SocketCAN bridge carries the bus you're viewing.
+**The world.** Each city is generated from a seed: a grid of streets (one lane each way, parking strips, pavements, zebra crossings) with fixed-time traffic lights at every junction, and the Harbor Expressway along the waterfront, two lanes each way, reached by ramps from the city's southern corners. Forty cars drive it with a car-following model: they keep their distance, slow for turns, stop at red, decide at amber whether they can stop in comfort, wait for the junction to clear and for room on the far side, and merge where the expressway's right lane ends. A few drivers run fresh reds. Untapped cars are cheap kinematic models; a **tapped** car gets the full simulation (ECUs and a CAN bus, driven through pedals), joining the world's clock in gear and at speed. Its lamps then come from its own body module, so a spoofed frame lights *that* car's indicators. Each tap keeps recording while you look at another; switch by selecting another tapped car or with the row of taps above the tools (which also selects that car), and name and annotate them in **Manage…**. The SocketCAN bridge carries the bus you're viewing.
 
 **Makes.** Missions use Kestrels. In the sandbox more than half of the traffic comes from three other makes, and each has its own IDs, signal positions, scales, byte order, checksums, buses and diagnostics. They're generated for you the first time you play and then stay the same, so nobody else's notes will help you. Your saved signals are kept per make, and each make exports to its own DBC file. For endless practice outside the game, `hacars-cli --car gen:N` runs a car of make number N, and `--car gen:N:large` its model with a gateway.
 

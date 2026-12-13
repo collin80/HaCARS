@@ -289,7 +289,7 @@ fn draw_ui(
             if drag.dragged() {
                 state.card_fraction = (state.card_fraction + drag.drag_delta().y / height).clamp(0.08, 0.85);
             }
-            fleet::tap_switcher(ui, &latest, &mut notes, &mut world_commands);
+            fleet::tap_switcher(ui, &latest, &mut focus, &mut notes, &mut world_commands);
             tap_panel(ui, &latest, &mut capture, state, game, &mut clear, &mut tx_commands);
         })
         .response
@@ -310,6 +310,16 @@ fn draw_ui(
     let card_at = egui::pos2(view.left() + 12.0, hud_bottom + 6.0);
     fleet::selection_card(&ctx, view, card_at, &latest, &mut focus, &mut notes, game.can_tap(), &mut world_commands);
     fleet::tap_manager(&ctx, &latest, &mut focus, &mut notes, game.can_tap(), &mut world_commands);
+    // Selecting a tapped car shows its bus, so that the console, the camera and the
+    // driver's seat are about the same car. (Only when the selection changes: the player
+    // may then pick another tap in the console, which selects that car.)
+    if let Some(id) = focus.newly_selected()
+        && latest.active != Some(id)
+        && latest.known_tap(id)
+        && !world_commands.iter().any(|c| matches!(c, Command::View(_)))
+    {
+        world_commands.push(Command::View(id));
+    }
 
     if !world_commands.is_empty() {
         state.frozen = None; // it belongs to the bus being left

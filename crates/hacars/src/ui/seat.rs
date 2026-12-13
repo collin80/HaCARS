@@ -5,6 +5,7 @@ use vehicle_sim::{GearSelector, TurnStalk};
 
 use hacars_world::link::Command;
 
+use super::DIM;
 use crate::camera::Focus;
 use crate::game::DriverSeat;
 use crate::sync::Latest;
@@ -15,7 +16,8 @@ fn pedal(text: &str) -> egui::Button<'_> {
     egui::Button::new(text).sense(egui::Sense::click_and_drag())
 }
 
-/// In the sandbox, in the same corner: a button to drive the car in the console.
+/// In the sandbox, in the same corner: a button to drive the car on camera, which is
+/// the selected one or else the one in the console. Only a tapped car can be driven.
 pub(super) fn take_the_wheel(
     ctx: &egui::Context,
     view: egui::Rect,
@@ -23,23 +25,33 @@ pub(super) fn take_the_wheel(
     focus: &mut Focus,
     commands: &mut Vec<Command>,
 ) {
-    let Some(car) = latest.active else { return };
+    let Some(car) = focus.target(latest).and_then(|id| latest.view(id)) else { return };
+    let tapped = latest.known_tap(car.id);
     egui::Area::new("wheel".into())
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(view.left_bottom() + egui::vec2(10.0, -10.0))
         .constrain_to(view)
         .show(ctx, |ui| {
-            let mate = latest.other_driver().map(|m| format!("{} is driving already", m.name));
-            let button = egui::Button::new("Take the wheel").min_size(Vec2::new(120.0, 30.0));
-            let response = ui
-                .add_enabled(mate.is_none(), button)
-                .on_hover_text("Drive this car yourself instead of the autopilot")
-                .on_disabled_hover_text(mate.unwrap_or_default());
-            if response.clicked() {
-                commands.push(Command::TakeWheel(car));
-                // The camera may be on another car, which wouldn't react to the pedals.
-                focus.selected = Some(car);
-            }
+            let why_not = match latest.other_driver() {
+                Some(mate) => Some(format!("{} is driving already", mate.name)),
+                None if !tapped => Some("You can only drive a car whose bus you've tapped".to_string()),
+                None => None,
+            };
+            ui.horizontal(|ui| {
+                let button = egui::Button::new("Take the wheel").min_size(Vec2::new(120.0, 30.0));
+                let response = ui
+                    .add_enabled(why_not.is_none(), button)
+                    .on_hover_text(format!("Drive the {} yourself instead of the autopilot", car.look.describe()))
+                    .on_disabled_hover_text(why_not.unwrap_or_default());
+                if response.clicked() {
+                    commands.push(Command::TakeWheel(car.id));
+                    // Keep the camera on it, whatever the console shows next.
+                    focus.selected = Some(car.id);
+                }
+                if !tapped {
+                    ui.colored_label(DIM, "Tap this car to drive it");
+                }
+            });
         });
 }
 

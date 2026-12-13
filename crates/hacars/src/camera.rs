@@ -1,12 +1,15 @@
 //! Cameras, and picking cars with the mouse.
 //!
 //! The camera follows the **focus**: the car the player last clicked, or,
-//! with nothing selected, the tap the console is showing. Modes: chase,
-//! orbit around the car, and an overview of the whole city.
+//! with nothing selected, the tap the console is showing. Selecting a tapped
+//! car also shows its bus in the console (`ui/mod.rs`), and picking a tap in
+//! the console selects its car, so the camera, the console and the driver's
+//! seat are about the same car. Modes: chase, orbit around the car, and an
+//! overview of the whole city.
 //!
 //! | input | action |
 //! |---|---|
-//! | click a car | select it (and follow it) |
+//! | click a car | select it (and follow it; a tapped one's bus goes to the console) |
 //! | click empty ground, Esc | clear the selection (back to the viewed tap) |
 //! | Esc with nothing selected | the pause menu |
 //! | Tab | select the next tapped car |
@@ -92,9 +95,19 @@ pub struct Focus {
     pub selected: Option<CarId>,
     /// Where the left button went down, to tell a click from an orbit drag.
     press: Option<Vec2>,
+    /// `selected` when `newly_selected` last looked.
+    seen: Option<CarId>,
 }
 
 impl Focus {
+    /// The selection, if it changed since the last call. However it changed: a click,
+    /// Tab, a button, a script.
+    pub fn newly_selected(&mut self) -> Option<CarId> {
+        let changed = self.selected != self.seen;
+        self.seen = self.selected;
+        self.selected.filter(|_| changed)
+    }
+
     /// The car the camera follows.
     pub fn target(&self, latest: &Latest) -> Option<CarId> {
         self.selected.filter(|&id| latest.view(id).is_some()).or(latest.watched)
