@@ -1,4 +1,4 @@
-//! The small pictures of the people in the story, shown next to what they say.
+//! The small pictures of those who speak in the story, shown next to what they say.
 //! `scripts/make-faces.sh` cuts them out of the large ones.
 
 use bevy::prelude::*;
@@ -8,10 +8,12 @@ use bevy_egui::{EguiContexts, EguiTextureHandle};
 use super::badge::with_smaller_copies;
 use crate::mission::data::Speaker;
 
-const SIZE: f32 = 48.0;
-/// The speakers with a face. The narrator is nobody, and Kestrel is a company.
+pub(super) const SIZE: f32 = 48.0;
+/// Every speaker has a picture. Kestrel is a company, so it has its emblem.
 /// `Unsigned` mustn't look like anybody: who it is comes out later.
-const FILES: [(Speaker, &str); 5] = [
+const FILES: [(Speaker, &str); 7] = [
+    (Speaker::Narrator, "images/faces/narrator.jpeg"),
+    (Speaker::Kestrel, "images/faces/kestrel.jpeg"),
     (Speaker::John, "images/faces/john.jpeg"),
     (Speaker::Anton, "images/faces/anton.jpeg"),
     (Speaker::Brandt, "images/faces/brandt.jpeg"),
@@ -48,12 +50,8 @@ pub fn prepare(mut contexts: EguiContexts, mut loading: ResMut<Loading>, mut ima
     });
 }
 
-/// Draws the face of `who` with `text` to the right of it, or only `text` for those without one.
+/// Draws the picture of `who` with `text` to the right of it.
 pub(super) fn beside(ui: &mut Ui, who: Speaker, text: impl FnOnce(&mut Ui)) {
-    if !FILES.iter().any(|(s, _)| *s == who) {
-        text(ui);
-        return;
-    }
     ui.horizontal_top(|ui| {
         // The space is taken even without the picture, so that nothing moves when it comes.
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(SIZE), egui::Sense::hover());

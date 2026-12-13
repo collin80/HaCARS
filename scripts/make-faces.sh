@@ -16,3 +16,6 @@ face anton    AntonReyes.jpeg      1640  180  80
 face brandt   SargeantBrandt.jpeg  1360  353  10
 face hilda    HildaAchterberg.jpeg 1400  350  40
 face unsigned UnknownFigure.jpeg   1700  178  50
+face narrator Narrator.jpeg        1430  350  64
+# Only the emblem: the name below it would be too small to read.
+face kestrel  KestrelCars.jpeg     1038  505 223

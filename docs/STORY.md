@@ -156,7 +156,7 @@ A short real-world note (permission, law, where to report) is in the Codex as *W
 
 ## 9. Writing rules
 
-**Format.** Each mission has an optional `intro` and `outro`, lists of lines such as `(speaker: John, text: "...")`. They're shown above the briefing and below the debrief, visibly separate from them. The speakers are the `Speaker` enum in `mission/data.rs`: `John`, `Anton`, `Brandt`, `Kestrel`, `Unsigned` (the messages from the other tester) and `Narrator` (no name shown). Hilda gets her own when she makes contact in Act 5. People are shown with a face (`ui/faces.rs`); `Unsigned` has a hooded figure, so that nothing says who it is, and `Kestrel` and `Narrator` have none.
+**Format.** Each mission has an optional `intro` and `outro`, lists of lines such as `(speaker: John, text: "...")`. They're shown above the briefing and below the debrief, visibly separate from them. The speakers are the `Speaker` enum in `mission/data.rs`: `John`, `Anton`, `Brandt`, `Kestrel`, `Unsigned` (the messages from the other tester) and `Narrator` (no name shown). Hilda gets her own when she makes contact in Act 5. Everybody is shown with a picture (`ui/faces.rs`): `Unsigned` has a hooded figure, so that nothing says who it is, `Kestrel` its emblem, and `Narrator` somebody at a microphone.
 
 - **Length:** at most 60 words for an intro and 40 for an outro. The incident, *The getaway* and the ends of Acts 4 and 5 may use double.
 - **Skippable:** a player who ignores every story line can still finish every mission. Facts needed to solve one stay in the briefing.

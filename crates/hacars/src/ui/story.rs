@@ -24,9 +24,13 @@ pub(super) fn story(ui: &mut Ui, progress: &Progress, lines: &[StoryLine]) {
                     ui.colored_label(warn(), RichText::new(name).strong());
                     ui.label(&line.text);
                 }),
-                None => {
-                    ui.label(RichText::new(&line.text).italics());
-                }
+                // Without a name above it, the text goes beside the middle of the picture.
+                None => faces::beside(ui, line.speaker, |ui| {
+                    let text = egui::WidgetText::from(RichText::new(&line.text).italics());
+                    let text = text.into_galley(ui, None, ui.available_width(), egui::TextStyle::Body);
+                    ui.add_space(((faces::SIZE - text.size().y) / 2.0).max(0.0));
+                    ui.label(text);
+                }),
             }
         }
     });
