@@ -395,6 +395,7 @@ hacars/
   - The title screen isn't a Bevy `States`, as planned, but one more thing to start (`Start::Title`). Loading a mission already had to reset everything that leaving one does.
   - The sandbox has its own hidden save, unless one of the player's is chosen (open decision 1 of §15.5, as proposed).
   - A song plays there and fades out when a game starts. It has a volume of its own in the settings. A badge fills the space beside the menu, cut out of its square picture when drawn. These are the first asset files that no script of ours made: both were generated with Google Gemini, which `assets/CREDITS.md` and the credits page say.
+  - Free play is no longer where a game starts, nor part of a campaign. A new game opens a page with its missions, and Continue goes to the next one. Free play is now only the **sandbox**, from the title screen.
   - **Still to do by a person:** click through it. Scripted screenshots have shown every page, but nobody has used the buttons.
 
 ## 7. Risks & Mitigations

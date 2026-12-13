@@ -25,13 +25,14 @@ use crate::sim::roads::RoadNetwork;
 use crate::sim::scenario::{MissionCar, Scenario, Setup, TRAFFIC};
 use crate::sim::world::{CarId, CarSnapshot, World};
 use crate::sync::{Capture, FrameSet, Latest, NetRes, OtherTaps, Sim};
+use crate::ui::title::{Page, TitleState};
 
 pub struct GamePlugin {
     pub seed: u64,
-    /// Cars in missions besides the player's, and in free play.
+    /// Cars in missions besides the player's, and in the sandbox.
     pub traffic: usize,
     pub free_traffic: usize,
-    /// The player's car in free play.
+    /// The player's car in the sandbox.
     pub car: MissionCar,
     /// The city that has been built already.
     pub city: u64,
@@ -47,16 +48,15 @@ impl Plugin for GamePlugin {
         let (slot, progress) = self.save.clone().unzip();
         let progress = progress.unwrap_or_default();
         let start = match std::env::var("HACARS_MISSION") {
-            _ if slot.is_none() => Start::Title,
+            _ if slot.is_none() => Start::Title(Page::Main),
             Ok(id) if campaign.mission(&id).is_some() => Start::Mission(id),
-            _ if progress.welcomed => Start::FreePlay,
-            _ => Start::Afresh,
+            _ => Start::Sandbox,
         };
         app.insert_resource(Game {
             campaign,
             progress,
             slot,
-            at_title: start == Start::Title,
+            at_title: matches!(start, Start::Title(_)),
             show_menu: false,
             layout: kestrel_sparrow(),
             vin: String::new(),
@@ -94,13 +94,12 @@ impl Plugin for GamePlugin {
 /// What to load next.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Start {
-    /// The title screen: the city, with nothing tapped.
-    Title,
+    /// The title screen: the city, with nothing tapped. The save that was played is
+    /// closed, except on the page where its missions are chosen.
+    Title(Page),
     Mission(String),
     /// Driving around with every tool, no objectives.
-    FreePlay,
-    /// Free play with the mission list open, and the welcome the first time.
-    Afresh,
+    Sandbox,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,13 +172,13 @@ pub struct Game {
     pub roster: Vec<CarId>,
     /// When the getaway car makes for the expressway.
     pub flees_at: Option<can_core::SimTime>,
-    /// `None` in free play.
+    /// `None` in the sandbox.
     pub active: Option<ActiveMission>,
     pub seed: u64,
-    /// Cars in missions besides the player's, and in free play.
+    /// Cars in missions besides the player's, and in the sandbox.
     pub traffic: usize,
     pub free_traffic: usize,
-    /// The player's car in free play.
+    /// The player's car in the sandbox.
     pub car: MissionCar,
     /// Which generated city to play in, from the next start on.
     pub city: u64,
@@ -203,19 +202,20 @@ impl Game {
         self.active.as_ref().and_then(|a| self.campaign.mission(&a.id)).map(|(_, m)| m)
     }
 
-    pub fn free_play(&self) -> bool {
+    /// Whether no mission is being played: every tool, any car, no objectives.
+    pub fn sandbox(&self) -> bool {
         self.active.is_none()
     }
 
     pub fn tools(&self) -> BTreeSet<Tool> {
-        if self.free_play() {
+        if self.sandbox() {
             return Tool::ALL.into_iter().collect();
         }
         self.progress.tools(&self.campaign, self.active.as_ref().map(|a| a.id.as_str()))
     }
 
     /// Whether the player has Kestrel's update for the Lanner's cluster: in the
-    /// mission it's for, and in free play with that car.
+    /// mission it's for, and in the sandbox with that car.
     pub fn has_cluster_update(&self) -> bool {
         match self.mission() {
             Some(m) => m.objectives.iter().any(|o| o.check == Check::InstallUpdate),
@@ -223,7 +223,7 @@ impl Game {
         }
     }
 
-    /// Codex entries from finished missions and the current one (all of them in free play).
+    /// Codex entries from finished missions and the current one (all of them in the sandbox).
     pub fn codex_unlocked(&self) -> Vec<&crate::mission::data::CodexEntry> {
         let current = self.active.as_ref().map(|a| a.id.as_str());
         let open: BTreeSet<&str> = self
@@ -236,12 +236,7 @@ impl Game {
             })
             .map(String::as_str)
             .collect();
-        self.campaign.codex.iter().filter(|e| self.free_play() || open.contains(e.id.as_str())).collect()
-    }
-
-    /// Whether this is the sandbox with nothing but itself: no campaign belongs to it.
-    pub fn sandbox(&self) -> bool {
-        self.slot == Some(Slot::Sandbox)
+        self.campaign.codex.iter().filter(|e| self.sandbox() || open.contains(e.id.as_str())).collect()
     }
 
     /// Switches to a save and starts something in it.
@@ -253,9 +248,13 @@ impl Game {
         self.save();
     }
 
-    /// Goes on with a save's campaign.
+    pub fn close(&mut self) {
+        (self.slot, self.progress) = (None, Progress::default());
+    }
+
+    /// Goes on with a save's campaign: its next mission, or the choice of one.
     pub fn resume(&mut self, slot: Slot, progress: Progress) {
-        let start = progress.next_up(&self.campaign).map_or(Start::Afresh, Start::Mission);
+        let start = progress.next_up(&self.campaign).map_or(Start::Title(Page::Missions), Start::Mission);
         self.open(slot, progress, start);
     }
 
@@ -285,7 +284,7 @@ impl Game {
             Ok(copy) => {
                 self.notice = copy.map(|c| format!("Progress reset. Your old save is now {}", c.display()));
                 self.progress.reset(signals);
-                self.pending = Some(Start::Afresh);
+                self.pending = Some(Start::Title(Page::Missions));
                 self.save();
             }
         }
@@ -588,7 +587,7 @@ fn push_driver_input(sim: Res<Sim>, latest: Res<Latest>, mut seat: ResMut<Driver
     seat.sent = Some(seat.input.clone());
 }
 
-/// Loads a mission (or free play): a fresh car, an empty tap.
+/// Loads a mission (or the sandbox): a fresh car, an empty tap.
 #[allow(clippy::too_many_arguments)]
 pub fn start_pending(
     mut game: ResMut<Game>,
@@ -610,8 +609,8 @@ pub fn start_pending(
     }
     let makes_seed = game.progress.makes_seed;
     let (setup, active) = match &start {
-        Start::Title => (None, None),
-        Start::FreePlay | Start::Afresh => (
+        Start::Title(_) => (None, None),
+        Start::Sandbox => (
             Some(Setup {
                 scenario: Scenario::Driving,
                 car: game.car,
@@ -646,12 +645,12 @@ pub fn start_pending(
     if game.at_title {
         ui.settings.open = false;
     }
-    game.at_title = start == Start::Title;
+    game.at_title = matches!(start, Start::Title(_));
     if !game.at_title {
         game.seed = game.seed.wrapping_add(1);
     }
     if active.is_none() {
-        world.unlock_all(); // free play: the red hatchback is just a car
+        world.unlock_all(); // sandbox: the red hatchback is just a car
     }
     game.target = world.target();
     game.roster = world.roster().to_vec();
@@ -680,10 +679,13 @@ pub fn start_pending(
     ui.on_new_mission();
     game.active = active;
     game.show_menu = false;
-    game.show_missions = start == Start::Afresh;
-    if game.at_title {
-        // Nothing of this save may show up in the next one.
-        (game.slot, game.progress) = (None, Progress::default());
+    game.show_missions = false;
+    if let Start::Title(page) = start {
+        ui.title = TitleState::on(page, game.slot);
+        if page != Page::Missions {
+            game.close();
+        }
+        // Nothing of one save may show up in the next.
         (game.show_codex, game.show_story, game.show_ending) = (false, false, false);
         ui.leave_save();
         let mut g = sim.0.lock();
@@ -692,9 +694,6 @@ pub fn start_pending(
     }
     if let Start::Mission(id) = &start {
         game.progress.mission = Some(id.clone());
-        game.save();
-    }
-    if !game.progress.welcomed && start != Start::Afresh {
         game.progress.welcomed = true;
         game.save();
     }

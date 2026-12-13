@@ -45,11 +45,11 @@ OPTIONS:
                         separated by commas, carry the car's first, second...
                         bus: --vcan vcan0,vcan1,vcan2
         --no-bridge     Don't bridge to SocketCAN
-    These go straight into free play, with the save last played:
+    These go straight into the sandbox, with the save last played if there is one:
         --seed <N>      Random seed for traffic and bus timing (default 1)
         --city <N>      Which generated city to play in, whatever the save says
         --traffic <N>   Cars driving around besides yours (default 40)
-        --car <CAR>     Your car in free play, whatever the settings say:
+        --car <CAR>     Your car in the sandbox, whatever the settings say:
                         sparrow, merlin, or lanner (CAN FD)
     -h, --help          Show this help
 
@@ -127,8 +127,10 @@ fn main() -> AppExit {
     let save_city = last.as_ref().and_then(|(_, save)| save.city);
     let city = args.city.or(save_city).unwrap_or(settings.city);
     let save = (asked || scripted).then(|| {
-        let n = saves_dir.as_deref().map_or(1, saves::unused);
-        last.unwrap_or_else(|| (Slot::Save(n), Progress::fresh(&format!("Game {n}"), Some(city))))
+        last.unwrap_or_else(|| {
+            let kept = saves_dir.as_deref().ok().and_then(|dir| saves::sandbox(dir).ok());
+            (Slot::Sandbox, kept.unwrap_or_else(|| Progress::fresh("Sandbox", None)))
+        })
     });
     let (seed, traffic) = (args.seed.unwrap_or(1), args.traffic.unwrap_or(TRAFFIC));
     let net = Arc::new(RoadNetwork::city(city));

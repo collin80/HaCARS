@@ -181,7 +181,7 @@ Decided and built 2026-12-12.
    - **The ending is the same:** the report is published with Hilda's name on it, and she answers for the Sparrow and the stolen car. What differs is whether Brandt heard it from you or from her.
    - Someone who hasn't chosen, such as a player with an older save, gets lines that fit both.
 
-3. **The ending screen** says what became of everybody: the Lanner ships late and fixed, the older Kestrels get a date and a key of their own each, Hilda answers for what she did and the court reads her report, and the Codex gets its author's name. Its last line leads to free play.
+3. **The ending screen** says what became of everybody: the Lanner ships late and fixed, the older Kestrels get a date and a key of their own each, Hilda answers for what she did and the court reads her report, and the Codex gets its author's name. Its last line leads to the sandbox.
 4. **The Story window** keeps every line from finished missions, so the unsigned messages can be read again.
 
 **Writing lines that depend on the choice:** give a line `when: Chose("told-brandt")` or `when: Chose("waited")`, always both, and `when: Undecided("hilda")` if it would leave a gap for someone who hasn't chosen.

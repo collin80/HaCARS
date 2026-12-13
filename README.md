@@ -27,8 +27,8 @@ The campaign, Acts 0 to 5, can be played to its end. What's being worked on now 
 ```sh
 scripts/setup-vcan.sh        # once, optional: lets real tools join in on vcan0
 cargo run -p hacars          # or: cargo run -p hacars -- --no-bridge
-cargo run -p hacars -- --city 7 --traffic 60    # straight into free play: another city, busier streets
-cargo run -p hacars -- --car lanner             # free play in the CAN FD car
+cargo run -p hacars -- --city 7 --traffic 60    # straight into the sandbox: another city, busier streets
+cargo run -p hacars -- --car lanner             # the sandbox in the CAN FD car
 ```
 
 Builds and runs on Linux and on macOS (Apple Silicon, M1 and later). The SocketCAN bridge is Linux-only; on macOS the game and CLI run fine without it (the bridge simply reports it's unsupported, so `--no-bridge` and the `scripts/setup-vcan.sh` steps below don't apply).
@@ -59,7 +59,7 @@ In parked missions you're in the driver's seat:
 
 **The world.** Each city is generated from a seed: a grid of streets (one lane each way, parking strips, pavements, zebra crossings) with fixed-time traffic lights at every junction, and the Harbor Expressway along the waterfront, two lanes each way, reached by ramps from the city's southern corners. Forty cars drive it with a car-following model: they keep their distance, slow for turns, stop at red, decide at amber whether they can stop in comfort, wait for the junction to clear and for room on the far side, and merge where the expressway's right lane ends. A few drivers run fresh reds. Untapped cars are cheap kinematic models; a **tapped** car gets the full simulation (ECUs and a CAN bus, driven through pedals), joining the world's clock in gear and at speed. Its lamps then come from its own body module, so a spoofed frame lights *that* car's indicators. Each tap keeps recording while you look at another; switch with the row of taps above the tools, and name and annotate them in **Manage…**. The SocketCAN bridge carries the bus you're viewing.
 
-**Makes.** Missions use Kestrels. In free play more than half of the traffic comes from three other makes, and each has its own IDs, signal positions, scales, byte order, checksums, buses and diagnostics. They're generated for you the first time you play and then stay the same, so nobody else's notes will help you. Your saved signals are kept per make, and each make exports to its own DBC file. For endless practice outside the game, `hacars-cli --car gen:N` runs a car of make number N, and `--car gen:N:large` its model with a gateway.
+**Makes.** Missions use Kestrels. In the sandbox more than half of the traffic comes from three other makes, and each has its own IDs, signal positions, scales, byte order, checksums, buses and diagnostics. They're generated for you the first time you play and then stay the same, so nobody else's notes will help you. Your saved signals are kept per make, and each make exports to its own DBC file. For endless practice outside the game, `hacars-cli --car gen:N` runs a car of make number N, and `--car gen:N:large` its model with a gateway.
 
 **Buses and gateways.** Hatchbacks and wagons have everything on one bus. Sedans and vans have two or three, joined by a gateway. The Kestrels are the Sparrow, with one, and the Merlin, with Powertrain, Body and Infotainment buses joined by a gateway that forwards only some IDs, one way. Tap one and a **Bus** row appears under the taps: the tools, and Transmit, work on the bus you pick. A spoofed frame only matters where the ECU you want to fool can hear it. The Merlin's gateway also has an intrusion detection system that notices floods and unknown IDs; the HUD shows what it has seen. To give real tools all three at once, use `--vcan vcan0,vcan1,vcan2`.
 
@@ -83,9 +83,9 @@ The **tap panel**'s tools unlock as you go:
 
 **Story** keeps what people have told you in the missions, in case you want to read it again. Near the end it also asks you something, and people remember the answer.
 
-**Settings** has the text size, graphics quality, volume, title music, colour-blind friendly colours, the time of day in free play, and a progress reset that keeps a backup.
+**Settings** has the text size, graphics quality, volume, title music, colour-blind friendly colours, the time of day in the sandbox, and a progress reset that keeps a backup.
 
-**Title screen.** **New game** starts the campaign with a save of its own: its name, its city, your progress, your signals and the other makes on the road. **Continue** goes on with the mission you were at. The **Sandbox** has every tool and no missions; choose the car, city, traffic and time of day, and whether to use the makes and signals of one of your saves. `--car`, `--city`, `--traffic` and `--seed` skip the title screen and start free play in the save last played.
+**Title screen.** **New game** starts the campaign with a save of its own: its name, its city, your progress, your signals and the other makes on the road. You choose a mission from its list, and only then get to the car. **Continue** goes on with the mission you were at. The **Sandbox** has every tool and no missions; choose the car, city, traffic and time of day, and whether to use the makes and signals of one of your saves. `--car`, `--city`, `--traffic` and `--seed` skip the title screen and start the sandbox, with the makes of the save last played.
 
 Saves are in `~/.local/share/hacars/saves/`, the settings next to it (`$HACARS_DATA_DIR` overrides the folder). Progress from before there were several saves becomes the first of them, and the old `progress.ron` stays where it is. A save the game can't read is set aside there, never overwritten.
 With vcan0 up, `candump vcan0` shows exactly what the game shows, and `cansend vcan0 25F#0000090000000000` (sent repeatedly) makes the car indicate left.

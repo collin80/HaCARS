@@ -709,7 +709,7 @@ impl World {
         Ok(())
     }
 
-    /// Lets every tap be removed (free play: the starting car is just a car).
+    /// Lets every tap be removed (sandbox: the starting car is just a car).
     pub fn unlock_all(&mut self) {
         for car in &mut self.cars {
             car.locked = false;

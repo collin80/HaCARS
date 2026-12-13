@@ -68,9 +68,9 @@ pub struct Settings {
     pub music: f32,
     /// Status colours that don't need red and green told apart.
     pub colour_blind: bool,
-    /// The player's car in free play.
+    /// The player's car in the sandbox.
     pub car: MissionCar,
-    /// The time of day in free play.
+    /// The time of day in the sandbox.
     pub time: TimeOfDay,
     /// The sandbox's city. Each save has its own.
     pub city: u64,

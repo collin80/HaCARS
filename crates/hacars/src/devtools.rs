@@ -8,8 +8,8 @@
 //! Each `;`-separated shot is `seconds,camera,tab,path`, where `camera` is
 //! chase, orbit or overview, and `tab` is ids, log, diff, bits, signals or
 //! plot, or `codex`, `settings`, `story`, `ending` or `menu` (opens that window) or `debrief` (completes the mission).
-//! `title`, `new`, `load`, `sandbox` and `credits` go to the title screen and that page of it;
-//! `continue` then goes on with the last save, and `elsewhere` starts free play in the next city.
+//! `title`, `new`, `missions`, `load`, `sandbox` and `credits` go to the title screen and that page of it;
+//! `continue` then goes on with the last save, and `elsewhere` starts the sandbox in the next city.
 //! The game exits one second after the last shot.
 //!
 //! `HACARS_FPS="20,chase"` measures the frame rate from that camera instead: at
@@ -24,7 +24,7 @@
 //! - `HACARS_CODEX=isotp` selects that entry for `codex` shots;
 //! - `HACARS_DATA_DIR=/tmp/x` keeps progress away from the real save;
 //! - `HACARS_CARD=0.8` gives the mission card that share of the panel;
-//! - `HACARS_TAP=3` (free play) taps the three cars nearest yours after two
+//! - `HACARS_TAP=3` (sandbox) taps the three cars nearest yours after two
 //!   seconds and selects the last; a shot with tab `taps` opens the tap manager;
 //! - `HACARS_BUS=2` then shows the third bus of that car, if it has one;
 //! - `HACARS_UDS="0:22F190;2:1003"` then sends those requests from the viewed
@@ -53,7 +53,7 @@ use crate::sim::tester::Target;
 use crate::sim::transmit::TxJob;
 use crate::sync::{Capture, Latest, Sim};
 use crate::ui::fleet::TapNotes;
-use crate::ui::title::{Page, TitleState};
+use crate::ui::title::Page;
 use crate::ui::{Tab, UiState, crack_selected};
 
 pub struct DevToolsPlugin;
@@ -303,6 +303,7 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "menu" => View::Menu,
                     "title" => View::Title(Page::Main),
                     "new" => View::Title(Page::NewGame),
+                    "missions" => View::Title(Page::Missions),
                     "load" => View::Title(Page::Load),
                     "sandbox" => View::Title(Page::Sandbox),
                     "credits" => View::Title(Page::Credits),
@@ -376,8 +377,7 @@ fn take_shots(
             View::Menu => game.show_menu = true,
             View::Title(page) => {
                 if !game.at_title {
-                    game.pending = Some(Start::Title);
-                    ui.title = TitleState::default();
+                    game.pending = Some(Start::Title(page));
                 }
                 ui.title.page = page;
             }
@@ -391,7 +391,7 @@ fn take_shots(
             View::Elsewhere => {
                 if !plan.moved {
                     game.city += 1;
-                    game.pending = Some(Start::FreePlay);
+                    game.pending = Some(Start::Sandbox);
                 }
                 plan.moved = true;
             }

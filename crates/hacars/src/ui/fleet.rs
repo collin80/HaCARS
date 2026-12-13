@@ -117,7 +117,7 @@ pub fn selection_card(
                     let button = ui.add_enabled(can_tap && !full, egui::Button::new("Tap its bus"));
                     let button = if !can_tap {
                         button.on_disabled_hover_text(
-                            "This mission's tap stays on your car. Free play lets you tap any car.",
+                            "This mission's tap stays on your car. The sandbox lets you tap any car.",
                         )
                     } else if full {
                         button.on_disabled_hover_text(format!("All {MAX_TAPS} taps are in use. Remove one first."))

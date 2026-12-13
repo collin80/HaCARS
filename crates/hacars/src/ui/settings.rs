@@ -73,7 +73,7 @@ pub(super) fn settings_window(
                         .on_hover_text("Blue, yellow and orange instead of green, amber and red");
                     ui.end_row();
 
-                    ui.label("Free-play time");
+                    ui.label("Sandbox time");
                     ui.horizontal(|ui| {
                         for time in TimeOfDay::ALL {
                             ui.selectable_value(&mut s.time, time, time.label());

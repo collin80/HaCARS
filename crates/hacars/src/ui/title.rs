@@ -3,6 +3,7 @@
 use bevy_egui::egui::{self, Align2, Button, ComboBox, DragValue, Grid, RichText, ScrollArea, Slider, TextEdit, Ui};
 
 use super::badge::{self, Badge};
+use super::mission::{WELCOME, mission_list, missions_done};
 use super::palette::{DIM, NORMAL, bad};
 use crate::game::{Game, Start};
 use crate::mission::data::TimeOfDay;
@@ -16,6 +17,8 @@ pub enum Page {
     #[default]
     Main,
     NewGame,
+    /// The missions of the save that's open.
+    Missions,
     Load,
     Sandbox,
     Credits,
@@ -51,13 +54,13 @@ impl Default for TitleState {
 }
 
 impl TitleState {
-    /// Opens on the sandbox's page, set up for the save that was being played.
-    pub fn sandbox_for(slot: Option<Slot>) -> Self {
+    /// Opens on `page`, after playing `slot`. The sandbox's page offers that save's makes.
+    pub fn on(page: Page, slot: Option<Slot>) -> Self {
         let source = match slot {
-            Some(Slot::Save(n)) => Some(n),
+            Some(Slot::Save(n)) if page == Page::Sandbox => Some(n),
             _ => None,
         };
-        Self { page: Page::Sandbox, source, ..Default::default() }
+        Self { page, source, ..Default::default() }
     }
 }
 
@@ -92,6 +95,11 @@ pub(super) fn title_screen(
     if title.page != Page::Load {
         title.deleting = None;
     }
+    if title.page != Page::Missions && game.slot.is_some() && game.pending.is_none() {
+        // Back from the missions: this save isn't being played after all.
+        game.close();
+        title.stale = true;
+    }
     let mut quit = false;
     let screen = ctx.viewport_rect();
     let width = (screen.width() - 80.0).clamp(200.0, 460.0);
@@ -108,6 +116,7 @@ pub(super) fn title_screen(
                 match title.page {
                     Page::Main => quit = main_page(ui, game, title, settings_open),
                     Page::NewGame => new_game(ui, game, title),
+                    Page::Missions => missions(ui, screen.height(), game),
                     Page::Load => load_game(ui, screen.height(), game, title),
                     Page::Sandbox => sandbox(ui, game, title, settings),
                     Page::Credits => credits(ui, screen.height()),
@@ -176,7 +185,20 @@ fn new_game(ui: &mut Ui, game: &mut Game, title: &mut TitleState) {
     if entry(ui, "Start").clicked() || go {
         let name = title.name.trim();
         let save = Progress::fresh(if name.is_empty() { &usual } else { name }, Some(title.city));
-        game.open(Slot::Save(number), save, Start::Afresh);
+        game.open(Slot::Save(number), save, Start::Title(Page::Missions));
+    }
+}
+
+fn missions(ui: &mut Ui, height: f32, game: &mut Game) {
+    ui.heading(&game.progress.name);
+    if game.progress.welcomed {
+        ui.weak(missions_done(game));
+    } else {
+        ui.label(WELCOME);
+    }
+    ui.separator();
+    if let Some(id) = mission_list(ui, game, height * 0.45) {
+        game.pending = Some(Start::Mission(id));
     }
 }
 
@@ -279,7 +301,7 @@ fn sandbox(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings: &mut 
     };
     match opened {
         Ok((slot, save)) => {
-            game.open(slot, save, Start::FreePlay);
+            game.open(slot, save, Start::Sandbox);
             (game.car, game.city, game.free_traffic) = (s.car, s.city, s.traffic);
             if let Err(e) = s.save() {
                 game.notice = Some(format!("Couldn't save your settings: {e}"));
@@ -348,12 +370,7 @@ fn ago(seconds: u64) -> String {
 
 /// The pause menu. Returns whether the player wants to quit. It waits behind the
 /// settings while they're open.
-pub(super) fn pause_menu(
-    ctx: &egui::Context,
-    game: &mut Game,
-    title: &mut TitleState,
-    settings_open: &mut bool,
-) -> bool {
+pub(super) fn pause_menu(ctx: &egui::Context, game: &mut Game, settings_open: &mut bool) -> bool {
     if !game.show_menu || *settings_open {
         return false;
     }
@@ -368,13 +385,15 @@ pub(super) fn pause_menu(
         if entry(ui, "Settings").clicked() {
             *settings_open = true;
         }
-        if game.free_play() && entry(ui, "Change car or city").clicked() {
-            *title = TitleState::sandbox_for(game.slot);
-            game.pending = Some(Start::Title);
+        if game.sandbox() {
+            if entry(ui, "Change car or city").clicked() {
+                game.pending = Some(Start::Title(Page::Sandbox));
+            }
+        } else if entry(ui, "Missions").clicked() {
+            game.pending = Some(Start::Title(Page::Missions));
         }
         if entry(ui, "Main menu").clicked() {
-            *title = TitleState::default();
-            game.pending = Some(Start::Title);
+            game.pending = Some(Start::Title(Page::Main));
         }
         quit = entry(ui, "Quit").clicked();
         ui.add_space(4.0);

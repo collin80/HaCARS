@@ -4,6 +4,7 @@
 use bevy_egui::egui::{self, RichText, Ui};
 
 use super::palette::{good, warn};
+use super::title::Page;
 use crate::game::{Game, Start};
 use crate::mission::data::{Choice, StoryLine};
 use crate::mission::progress::Progress;
@@ -158,11 +159,11 @@ fn ending_window(ctx: &egui::Context, game: &mut Game) {
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui
-                        .button(RichText::new("Free play").strong())
+                        .button(RichText::new("Sandbox").strong())
                         .on_hover_text("Three other makes are out there, different for every player")
                         .clicked()
                     {
-                        game.pending = Some(Start::FreePlay);
+                        game.pending = Some(Start::Title(Page::Sandbox));
                         close = true;
                     }
                     if ui.button("The story so far").clicked() {

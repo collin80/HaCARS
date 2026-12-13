@@ -37,19 +37,10 @@ pub(super) fn mission_card(
     notes: &TapNotes,
 ) {
     let Some(mission) = game.mission().cloned() else {
-        let sandbox = game.sandbox();
-        ui.horizontal(|ui| {
-            ui.heading(if sandbox { "Sandbox" } else { "Free play" });
-            if !sandbox && ui.button("Missions").clicked() {
-                game.show_missions = true;
-            }
-        });
+        ui.heading("Sandbox");
         ui.label(
             "Every tool is unlocked and the city is yours. Click any car to select it, then tap its bus (up to six at once) and switch between taps above the tools. Not every car is a Kestrel: each make has its own messages, and which makes you meet is different for every player.",
         );
-        if !sandbox {
-            ui.label("Open Missions to learn step by step.");
-        }
         return;
     };
     let Some(active) = game.active.as_mut() else { return };
@@ -348,6 +339,52 @@ pub(super) fn windows(ctx: &egui::Context, game: &mut Game, _state: &mut UiState
     codex_window(ctx, game);
 }
 
+/// For someone who hasn't started a mission yet.
+pub(super) const WELCOME: &str = "You've got a tap on a car's CAN bus: the network its computers use to talk to each \
+    other. Your job is to work out what all that traffic means, and later to talk back.\n\n\
+    New to all this? Start with the Act 0 primer. Already know hex and byte order? Jump into Act 1.";
+
+/// Every mission by act, with a button for those that are open. Returns the one clicked.
+pub(super) fn mission_list(ui: &mut Ui, game: &Game, height: f32) -> Option<String> {
+    let mut start = None;
+    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+        for act in &game.campaign.acts {
+            ui.heading(format!("Act {}: {}", act.number, act.title));
+            ui.label(&act.blurb);
+            egui::Grid::new(("act", act.number)).spacing([12.0, 4.0]).show(ui, |ui| {
+                for m in &act.missions {
+                    let unlocked = game.progress.is_unlocked(&game.campaign, &m.id);
+                    if game.progress.completed.contains(&m.id) {
+                        ui.colored_label(good(), "done");
+                    } else if unlocked {
+                        ui.colored_label(warn(), "open");
+                    } else {
+                        ui.colored_label(DIM, "locked");
+                    }
+                    ui.label(&m.title);
+                    let current = game.active.as_ref().is_some_and(|a| a.id == m.id);
+                    let label = if current { "Restart" } else { "Start" };
+                    if ui
+                        .add_enabled(unlocked, egui::Button::new(label))
+                        .on_disabled_hover_text("Finish the missions before it first")
+                        .clicked()
+                    {
+                        start = Some(m.id.clone());
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+        }
+    });
+    start
+}
+
+pub(super) fn missions_done(game: &Game) -> String {
+    format!("{} of {} missions done", game.progress.completed.len(), game.campaign.missions().count())
+}
+
+/// The list as a window, for changing to another mission from within one.
 fn missions_window(ctx: &egui::Context, game: &mut Game) {
     let mut open = game.show_missions;
     let mut start = None;
@@ -357,62 +394,13 @@ fn missions_window(ctx: &egui::Context, game: &mut Game) {
         .default_width(560.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            if !game.progress.welcomed {
-                ui.heading("Welcome to HaCARs");
-                ui.label(
-                    "You've got a tap on a car's CAN bus: the network its computers use to talk to each other. \
-                     Your job is to work out what all that traffic means, and later to talk back.\n\n\
-                     New to all this? Start with the Act 0 primer. Already know hex and byte order? Jump into Act 1.",
-                );
-                ui.separator();
-            }
-            egui::ScrollArea::vertical().max_height(ctx.viewport_rect().height() * 0.6).show(ui, |ui| {
-                for act in &game.campaign.acts {
-                    ui.heading(format!("Act {}: {}", act.number, act.title));
-                    ui.label(&act.blurb);
-                    egui::Grid::new(("act", act.number)).spacing([12.0, 4.0]).show(ui, |ui| {
-                        for m in &act.missions {
-                            let unlocked = game.progress.is_unlocked(&game.campaign, &m.id);
-                            if game.progress.completed.contains(&m.id) {
-                                ui.colored_label(good(), "done");
-                            } else if unlocked {
-                                ui.colored_label(warn(), "open");
-                            } else {
-                                ui.colored_label(DIM, "locked");
-                            }
-                            ui.label(&m.title);
-                            let current = game.active.as_ref().is_some_and(|a| a.id == m.id);
-                            let label = if current { "Restart" } else { "Start" };
-                            if ui
-                                .add_enabled(unlocked, egui::Button::new(label))
-                                .on_disabled_hover_text("Finish the missions before it first")
-                                .clicked()
-                            {
-                                start = Some(Start::Mission(m.id.clone()));
-                            }
-                            ui.end_row();
-                        }
-                    });
-                    ui.add_space(8.0);
-                }
-            });
+            start = mission_list(ui, game, ctx.viewport_rect().height() * 0.6);
             ui.separator();
-            ui.horizontal(|ui| {
-                if ui
-                    .button("Free play")
-                    .on_hover_text("The car drives around; every tool unlocked; no objectives")
-                    .clicked()
-                {
-                    start = Some(Start::FreePlay);
-                }
-                let done = game.progress.completed.len();
-                let total = game.campaign.missions().count();
-                ui.weak(format!("{done} of {total} missions done"));
-            });
+            ui.weak(missions_done(game));
         });
     game.show_missions = open && start.is_none();
-    if start.is_some() {
-        game.pending = start;
+    if let Some(id) = start {
+        game.pending = Some(Start::Mission(id));
     }
 }
 

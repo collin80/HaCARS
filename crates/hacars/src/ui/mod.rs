@@ -269,8 +269,8 @@ fn draw_ui(
         .show(&mut root, |ui| {
             // Mission above, tools below, with a draggable split.
             let height = ui.available_height();
-            // Free play has little to say.
-            let share = if game.free_play() { state.card_fraction.min(0.2) } else { state.card_fraction };
+            // The sandbox has little to say.
+            let share = if game.sandbox() { state.card_fraction.min(0.2) } else { state.card_fraction };
             let card = (height * share).max(40.0);
             ui.allocate_ui(egui::Vec2::new(ui.available_width(), card), |ui| {
                 ui.set_height(card);
@@ -347,7 +347,7 @@ fn draw_ui(
     story::windows(&ctx, game);
     let edited = settings::settings_window(&ctx, game, state, &settings);
     settings.set_if_neq(edited);
-    if title::pause_menu(&ctx, game, &mut state.title, &mut state.settings.open) {
+    if title::pause_menu(&ctx, game, &mut state.settings.open) {
         exit.write(AppExit::Success);
     }
     note_and_click(&ctx, game);
@@ -457,7 +457,7 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bo
         }
         match game.mission() {
             Some(m) => ui.label(RichText::new(&m.title).strong()),
-            None => ui.weak(if campaign { "Free play" } else { "Sandbox" }),
+            None => ui.weak("Sandbox"),
         };
         ui.separator();
         ui.monospace(format!("{:>8.2} s", latest.car.now.as_secs_f64())).on_hover_text("Simulation time");

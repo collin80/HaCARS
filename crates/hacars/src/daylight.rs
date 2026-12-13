@@ -92,7 +92,7 @@ impl Plugin for DaylightPlugin {
     }
 }
 
-/// A mission has its own time. In free play it's the player's choice.
+/// A mission has its own time. In the sandbox it's the player's choice.
 fn choose_time(game: Res<Game>, settings: Res<Settings>, mut daylight: ResMut<Daylight>) {
     daylight.set_if_neq(Daylight(game.mission().map_or(settings.time, |m| m.time)));
 }
