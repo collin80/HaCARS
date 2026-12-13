@@ -74,22 +74,23 @@ The difficulty comes from **encoding complexity**, **bus noise**, **defenses**, 
 
 ### Act 2: "Speak"
 8. **Blink**: turn on the left turn signal by sending a body-control frame. The blinkers light up in the 3D world.
-9. **Gauge lies**: make the instrument cluster show the wrong speed. You have to send faster than the real ECU, which teaches message collision and priority.
-10. **Counted**: the target message has a 4-bit rolling counter. Frames with stale counters are ignored.
-11. **Signed & sealed**: the message has a checksum (XOR, then sum, then a CRC8 variant with an unknown polynomial). Work it out from observed frames.
-12. **Hazard lights at speed**: combine everything you've learned.
+9. **Honk** *(planned, §16)*: a van's horn is one bit in a message you already know, but nobody tells you which. Press the horn, find the bit, then honk without touching the wheel.
+10. **Gauge lies**: make the instrument cluster show the wrong speed. You have to send faster than the real ECU, which teaches message collision and priority.
+11. **Counted**: the target message has a 4-bit rolling counter. Frames with stale counters are ignored.
+12. **Signed & sealed**: the message has a checksum (XOR, then sum, then a CRC8 variant with an unknown polynomial). Work it out from observed frames.
+13. **Hazard lights at speed**: combine everything you've learned.
 
 ### Act 3: "Through the Gateway"
-13. **Segmented**: your tap is on the infotainment bus, and a gateway forwards only some IDs. Map what gets through.
-14. **Diagnostics**: use UDS over ISO-TP (`0x7DF`/`0x7E0`) to read the VIN with ReadDataByIdentifier `0x22`.
-15. **Security access**: get a seed, work out a simple seed→key algorithm from captured exchanges, and unlock an extended session.
-16. **Quiet please**: an intrusion detection system flags abnormal message rates. Get your result without setting it off.
+14. **Segmented**: your tap is on the infotainment bus, and a gateway forwards only some IDs. Map what gets through.
+15. **Diagnostics**: use UDS over ISO-TP (`0x7DF`/`0x7E0`) to read the VIN with ReadDataByIdentifier `0x22`.
+16. **Security access**: get a seed, work out a simple seed→key algorithm from captured exchanges, and unlock an extended session.
+17. **Quiet please**: an intrusion detection system flags abnormal message rates. Get your result without setting it off.
 
 ### Act 4: "The Fleet"
-17. **Who's who**: you have taps on 5 cars and can see 20 in the world. Which tap is the blue sedan? (Correlate speed and braking with what you see.)
-18. **Odometer hunt**: find the car with more than 150,000 km and report its location.
-19. **The getaway**: one specific car (described by behavior, e.g. "the one that just ran the red light on 5th") has to have its hazards turned on before it reaches the expressway.
-20. **Mixed fleet**: different makes with different CAN layouts. Your saved signal databases work for one make but not another.
+18. **Who's who**: you have taps on 5 cars and can see 20 in the world. Which tap is the blue sedan? (Correlate speed and braking with what you see.)
+19. **Odometer hunt**: find the car with more than 150,000 km and report its location.
+20. **The getaway**: one specific car (described by behavior, e.g. "the one that just ran the red light on 5th") has to have its hazards turned on before it reaches the expressway.
+21. **Mixed fleet**: different makes with different CAN layouts. Your saved signal databases work for one make but not another.
 
 ### Sandbox / Replayability
 - **Procedural vehicle generation**: every make is generated from a seed with randomized IDs, bit positions, byte order, scale, counters, and checksums. Missions can't be memorized, and there's endless practice material.
@@ -152,7 +153,7 @@ hacars/
 - Receiving ECUs act on the *latest valid* frame they see for each ID.
 - The real ECU keeps sending its own frames, so a single injected frame only flickers the effect. The player has to send faster or time frames right after the real ones, which is a real-world technique.
 - Optional realism switches per make: counter checks, checksum checks, a "plausibility" timeout, and the IDS.
-- Visible feedback: blinker meshes and emissive materials, a cluster gauge overlay when you zoom into the car, door animations, and the horn sound.
+- Visible feedback: blinker meshes and emissive materials, a cluster gauge overlay when you zoom into the car, door animations, and the horn sound (§16).
 
 ### 5.4 Rendering & world
 - **Art style**: stylized low-poly. Start with CC0 kits (e.g. Kenney's car and city kits in glTF) and swap later if wanted.
@@ -202,6 +203,7 @@ hacars/
 | **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Built 2026-12-12* | Everything in the game can be reached without command-line options or a restart |
 | **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Steps 1 to 5 of 6 done* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
 | **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Not scheduled* | A room of people can compete for an afternoon with nobody looking after the server |
+| **M12** | Horn | Every car has a horn, switched by one bit on its bus (§16). *Not scheduled; needs nothing from M8 to M11* | A frame sent by the player honks a car, a van plays *La Cucaracha*, and the Act 2 mission *Honk* can be finished |
 
 **M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
 
@@ -700,3 +702,54 @@ So that it stays possible, M10 keeps three things apart: a **client** (one compu
 | 3 | Can the campaign be played on a server, and who keeps the save? | Yes. The client that started the session keeps it, so one can go on without the server |
 
 **Keep in mind until then:** no Bevy in `sim/` and `mission/`, no new places where the GUI locks the world, and no more answers in what the GUI gets.
+
+---
+
+## 16. M12: The horn (planned 2026-12-12, not scheduled)
+
+Every car gets a horn. One bit in a CAN message sounds it, so the player can honk by driving, or by sending the frame. It's a small feature that can be built at any time.
+
+**On the bus.**
+- A new `Semantic::HornSwitch`, one bit in the steering column's switch message, beside the hazard and headlight switches. 1 while the horn is pressed.
+
+| Make | Message | Bit |
+|---|---|---|
+| Sparrow, Merlin | `25F` `SCM_Switches` | 20, the next free one |
+| Lanner | `1C3` `SCM_Switches` | 72, a free one (it's authenticated, so the frame needs a valid MAC) |
+| Generated makes | the one with `TurnStalk` | any free one, from the seed |
+
+- **Generated makes must not change otherwise.** The bit is placed after the whole make is finished, with dice of its own. If it simply joined the `switches` list, every later choice would differ and players' saved signals would be wrong.
+- The body module sounds the horn from the frame it *received*, never from `VehicleState`. It holds the horn for `BLINK_CANCEL_DELAY` after the last "on", as it does for the indicators, or the real module's "off" frames would chop up an injected honk. It goes quiet after `RX_TIMEOUT` without switch messages.
+
+**Honking.**
+- In the driver's seat: hold **B** (H is the headlights), or a button in the seat panel. Letting go, leaving the seat or losing the window's focus releases it.
+- From the tools: send the frame with the bit set. Nothing new is needed.
+- Traffic and scripted drivers never honk, so the bit stays 0 in the existing missions and their bus data doesn't change.
+
+**Sound.** The body style chooses it, and the bus knows nothing about it:
+
+| Body | Horn |
+|---|---|
+| Hatchback | one high, thin note |
+| Sedan | two notes together |
+| Wagon | two notes, lower |
+| **Van** | ***La Cucaracha***, the opening phrase, on a musical air horn |
+
+- The ordinary horns sound for as long as the bit is set. The van plays its phrase to the end once it has started, and repeats it while the bit stays set, so a single frame is enough for the whole tune.
+- The WAV files come from `scripts/make-sounds.py`, like the others. The melody is traditional; we play our own notes and use no recording.
+- Like every other sound, it's heard only from the **car on camera**, at the volume in the settings, and it's silent while paused.
+
+**The mission: "Honk"** (decided 2026-12-12), `a2-horn` in Act 2, after *All at once*. Those two missions say which bit to set. Here the player finds it first, so it joins Act 1's listening to Act 2's sending.
+
+- **The car** is a parked van, so the reward is the tune. Vans in traffic have the large make's three buses and a gateway, which come only in Act 3. So this is a new `MissionCar` with a van's body and the Sparrow's single bus and layout: `25F` is where the player knows it from.
+- **Objective 1: find the horn.** The player has the controls: hold B and see which bit of `25F` changes, then save it as a signal. Graded like the signals of Act 1, against the car's layout.
+- **Objective 2: honk by sending.** A new `Goal::Horn`, held for three seconds, with a repeating frame that is faster than the real module's 20 ms. `Goal::genuine` must cover the horn, so that pressing B doesn't count.
+- **The text** doesn't name the bit in the briefing; only the last hint of objective 1 does. It mustn't give away the tune either. Three hints per objective, as everywhere.
+- **Existing saves:** missions in an act open one after the other, so a player who is past this point would find later Act 2 missions they haven't finished locked until they've honked. Completed missions must stay open. Check both with an old save.
+- **Story:** a light moment before the gauges start to lie. Add it to `STORY.md`.
+
+**Steps.**
+1. `vehicle_sim`: the semantic, `DriverInput` and `VehicleState`, the three kinds of layout, the body module. Tests: an injected frame sounds the horn on every make, it stops again, and generated makes are the same as before apart from the new bit.
+2. `hacars_world`: the horn in `CarView`, as "sounding now" and a count of honks, because a short one can begin and end between two updates. Add `HornSwitch` to the names missions can use (`mission/data.rs`). Messages change, so raise `net::VERSION`.
+3. `hacars`: the key and button, the sounds, and `README.md`.
+4. The mission: `Goal::Horn`, the van, the text in `act2.ron` and `STORY.md`, and a test that plays it the way its hints say.
