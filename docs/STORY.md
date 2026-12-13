@@ -1,6 +1,6 @@
 # HaCARs: Story Bible
 
-The reference for everyone who writes mission text: who the characters are, what happened, and when the player finds out. Mission objectives, hints and answers don't change for the story. All of it is written and in the game (`crates/hacars/missions/`).
+The reference for everyone who writes mission text: who the characters are, what happened, and when the player finds out. Mission objectives, hints and answers don't change for the story. All of it is written and in the game (`crates/hacars_world/missions/`).
 
 **This document spoils everything.**
 

@@ -3197,6 +3197,7 @@ dependencies = [
  "bevy_egui",
  "can_bridge",
  "can_core",
+ "hacars_world",
  "ron",
  "serde",
  "vehicle_sim",
@@ -3208,6 +3209,17 @@ version = "0.1.0"
 dependencies = [
  "can_bridge",
  "can_core",
+ "vehicle_sim",
+]
+
+[[package]]
+name = "hacars_world"
+version = "0.1.0"
+dependencies = [
+ "can_bridge",
+ "can_core",
+ "ron",
+ "serde",
  "vehicle_sim",
 ]
 

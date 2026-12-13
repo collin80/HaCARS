@@ -13,17 +13,17 @@ use can_core::log::parse_frame;
 use can_core::{
     AuthSpec, CanFrame, CanId, ChecksumAlgorithm, ChecksumGuess, ChecksumSpec, CounterGuess, MacKey, SignalDef, SimTime,
 };
+use hacars_world::link::{Answer, TxCommand};
 use vehicle_sim::RejectReason;
-use vehicle_sim::lanner::{CLUSTER_FIRMWARE, cluster_update};
 
-use super::diag::{DiagCommand, parse_hex};
+use super::diag::parse_hex;
 use super::tap::lerp;
 use super::{DIM, HOT, MINE, NORMAL, PlotRef, Tab, UiState, attacker, bad, good, warn};
 use crate::game::Game;
 use crate::mission::data::{Check, Tool};
 use crate::mission::progress::{KESTREL, PlayerSignal, Progress};
 use crate::sim::traffic::{DiffHit, DiffPhase};
-use crate::sim::transmit::{AutoAuth, AutoCounter, Transmitter, TxJob};
+use crate::sim::transmit::{AutoAuth, AutoCounter, TxJob};
 use crate::sync::{Capture, Latest};
 
 /// A row of buttons for the IDs seen so far; picks the editor's ID.
@@ -324,8 +324,9 @@ pub(super) fn signal_view(ui: &mut Ui, latest: &Latest, capture: &Capture, state
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let target = game.active.as_ref().and_then(|a| {
-                let m = game.campaign.mission(&a.id)?.1;
-                (0..m.objectives.len()).find(|&i| !a.done[i] && matches!(m.objectives[i].check, Check::FindSignal(_)))
+                let m = game.campaign.mission(&a.state.id)?.1;
+                (0..m.objectives.len())
+                    .find(|&i| !a.state.done[i] && matches!(m.objectives[i].check, Check::FindSignal(_)))
             });
             if let Some(i) = target
                 && ui
@@ -333,7 +334,7 @@ pub(super) fn signal_view(ui: &mut Ui, latest: &Latest, capture: &Capture, state
                     .on_hover_text("Check this signal against the objective")
                     .clicked()
             {
-                game.check(i, &state.editor, |id| capture.ids.get(id).map(|s| s.last));
+                game.answer(i, Answer::Signal(state.editor.clone()));
             }
             let save = ui.add_enabled(!make.is_empty(), egui::Button::new("Save to my signals"));
             if save.on_disabled_hover_text("Tap a car first").clicked() {
@@ -344,7 +345,7 @@ pub(super) fn signal_view(ui: &mut Ui, latest: &Latest, capture: &Capture, state
             }
         });
         if let Some(a) = &game.active {
-            for (i, fb) in a.feedback.iter().enumerate() {
+            for (i, fb) in a.state.feedback.iter().enumerate() {
                 let is_signal = game.mission().is_some_and(|m| matches!(m.objectives[i].check, Check::FindSignal(_)));
                 if let (true, Some(fb)) = (is_signal, fb) {
                     ui.colored_label(bad(), fb);
@@ -641,45 +642,6 @@ impl Default for TxDraft {
             build_signal: 0,
             build_value: 0.0,
         }
-    }
-}
-
-/// An edit the Transmit tool asks the sim thread to make.
-pub(super) enum TxCommand {
-    SendOnce(Box<TxJob>),
-    Start(Box<TxJob>),
-    Stop(usize),
-    StopAll,
-    Replay(Vec<(Duration, CanFrame)>),
-    Diag(DiagCommand),
-}
-
-/// Applies a transmit command to the sim's transmitter, under its lock.
-pub(super) fn apply_tx(tx: &mut Transmitter, now: SimTime, cmd: TxCommand) {
-    match cmd {
-        TxCommand::SendOnce(job) => tx.send_once(*job),
-        TxCommand::Start(job) => tx.start(*job, now),
-        TxCommand::Stop(i) => {
-            if i < tx.jobs.len() {
-                tx.jobs.remove(i);
-            }
-        }
-        TxCommand::StopAll => {
-            tx.jobs.clear();
-            tx.replay = None;
-            tx.once.clear();
-        }
-        TxCommand::Replay(frames) => tx.replay(frames, now),
-        TxCommand::Diag(DiagCommand::Request(target, request)) => tx.tester.request(target, &request, now),
-        TxCommand::Diag(DiagCommand::Scan(ecu, page)) => {
-            let first = u16::from(page) << 8;
-            tx.tester.scan(ecu, first..=first | 0xFF, now);
-        }
-        TxCommand::Diag(DiagCommand::UpdateCluster(ecu)) => {
-            tx.tester.flash(ecu, CLUSTER_FIRMWARE.address, cluster_update(), now);
-        }
-        TxCommand::Diag(DiagCommand::KeepAlive(target)) => tx.tester.set_keepalive(target, now),
-        TxCommand::Diag(DiagCommand::ClearLog) => tx.tester.clear_log(),
     }
 }
 

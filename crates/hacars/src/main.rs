@@ -13,11 +13,9 @@ mod daylight;
 mod devtools;
 mod engine_sound;
 mod game;
-mod mission;
 mod saves;
 mod scene;
 mod settings;
-mod sim;
 mod store;
 mod sync;
 mod ui;
@@ -26,12 +24,13 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_egui::EguiPlugin;
+use hacars_world::runner::SimHandle;
+use hacars_world::session::Session;
+use hacars_world::{mission, sim};
 use mission::progress::Progress;
 use saves::Slot;
 use sim::roads::RoadNetwork;
-use sim::runner::SimHandle;
 use sim::scenario::{MissionCar, TRAFFIC};
-use sim::world::World;
 
 const HELP: &str = "\
 hacars: an educational game about reverse engineering CAN bus traffic
@@ -134,7 +133,7 @@ fn main() -> AppExit {
     });
     let (seed, traffic) = (args.seed.unwrap_or(1), args.traffic.unwrap_or(TRAFFIC));
     let net = Arc::new(RoadNetwork::city(city));
-    let sim = SimHandle::spawn(World::new(Arc::clone(&net), seed, traffic), args.vcan);
+    let sim = SimHandle::spawn(Session::new(Arc::clone(&net), city, seed, traffic), args.vcan);
 
     let game = game::GamePlugin {
         seed,
@@ -161,7 +160,8 @@ fn main() -> AppExit {
                 .set(AssetPlugin { file_path: audio::assets_dir(), ..default() }),
         )
         .add_plugins(EguiPlugin::default())
-        .insert_resource(sync::Sim(sim))
+        .insert_resource(devtools::Shortcut(sim.backdoor()))
+        .insert_resource(sync::Sim(Box::new(sim)))
         .insert_resource(sync::NetRes(net))
         .add_plugins((
             sync::SyncPlugin,

@@ -1,0 +1,16 @@
+[package]
+name = "hacars_world"
+description = "The world of HaCARs without its graphics: traffic, taps, missions and grading"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+can_core.workspace = true
+vehicle_sim.workspace = true
+can_bridge.workspace = true
+serde = { version = "1.0.230", features = ["derive"] }
+ron = "0.12.3"
+
+[lints]
+workspace = true

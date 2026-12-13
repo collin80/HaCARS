@@ -1,29 +1,27 @@
 //! Game state: the campaign, the player's progress, the mission being
 //! played, and the driver's-seat controls for parked missions.
 //!
-//! Starting a mission puts a fresh car in the mission's scenario and clears
-//! the tap, so every mission begins from the same place.
+//! The mission itself runs in the session (`hacars_world::session`), which also
+//! knows the answers. What's here is the player's side of it: what they've typed,
+//! how far the session says they are, and the save.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
-use can_core::CanId;
-use vehicle_sim::reference::kestrel_sparrow;
-use vehicle_sim::{DriverInput, GearSelector, TurnStalk, VehicleLayout};
-use vehicle_sim::{VehicleOutputs, VehicleState};
+use hacars_world::link::{self, Answer, Command, News, Play};
+use hacars_world::session::MissionState;
+use vehicle_sim::{DriverInput, GearSelector, TurnStalk};
 
 use crate::audio::Cue;
 use crate::camera::Focus;
-use crate::mission::data::{Campaign, Check, Goal, Mission, Tool};
-use crate::mission::grade::{self, Verdict};
+use crate::mission::data::{Campaign, Check, Mission, Tool};
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::saves::{self, Slot};
 use crate::sim::roads::RoadNetwork;
-use crate::sim::scenario::{MissionCar, Scenario, Setup, TRAFFIC};
-use crate::sim::world::{CarId, CarSnapshot, World};
+use crate::sim::scenario::{MissionCar, TRAFFIC};
+use crate::sim::world::CarSnapshot;
 use crate::sync::{Capture, FrameSet, Latest, NetRes, OtherTaps, Sim};
 use crate::ui::title::{Page, TitleState};
 
@@ -58,12 +56,6 @@ impl Plugin for GamePlugin {
             slot,
             at_title: matches!(start, Start::Title(_)),
             show_menu: false,
-            layout: kestrel_sparrow(),
-            vin: String::new(),
-            network_key: [0; 16],
-            target: None,
-            roster: Vec::new(),
-            flees_at: None,
             active: None,
             seed: self.seed,
             traffic: self.traffic,
@@ -79,13 +71,14 @@ impl Plugin for GamePlugin {
             codex_selected: None,
             notice: self.notice.clone(),
             cues: Vec::new(),
+            requests: Vec::new(),
         })
         .insert_resource(DriverSeat::default())
         .add_systems(
             Update,
             (
-                start_pending.in_set(FrameSet::Start),
-                (tick_goals, (driver_keys, push_driver_input).chain()).in_set(FrameSet::Apply),
+                (hear_news, start_pending).chain().in_set(FrameSet::Start),
+                (driver_keys, push_driver_input).chain().in_set(FrameSet::Apply),
             ),
         );
     }
@@ -102,53 +95,21 @@ pub enum Start {
     Sandbox,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Failure {
-    /// Intrusion detection raised an alert in a mission that must stay quiet.
-    Noticed,
-    /// The getaway car reached the expressway.
-    Escaped,
-}
-
-/// What the live objectives look at.
-pub struct Scene<'a> {
-    pub outputs: &'a VehicleOutputs,
-    /// What the viewed car is really doing.
-    pub state: Option<&'a VehicleState>,
-    /// The car's intrusion detection has raised an alert.
-    pub alerted: bool,
-    /// The viewed car is the one the mission is about.
-    pub on_target: bool,
-    pub escaped: bool,
-    /// The car is refusing forgeries that it would have believed before its key was changed.
-    pub outdated: bool,
-    /// Both ways to read the network key were refused when last tried.
-    pub key_refused: bool,
-    /// An ECU has installed a software update.
-    pub updated: bool,
-}
-
-/// How long a refused forgery counts as "now".
-const OUTDATED_FOR: Duration = Duration::from_millis(250);
-
-/// Where the player is in one mission.
+/// The player's side of the mission being played.
 #[derive(Clone, Debug)]
 pub struct ActiveMission {
-    pub id: String,
-    pub done: Vec<bool>,
+    /// How far it is, by what the session said last.
+    pub state: MissionState,
     /// What the player typed for each objective.
     pub answers: Vec<String>,
-    pub feedback: Vec<Option<String>>,
-    /// Hints revealed per objective.
-    pub hints: Vec<usize>,
-    /// Seconds a `Cause` or `Resist` objective has been held so far.
-    pub held: Vec<f32>,
-    pub finished: bool,
     pub show_debrief: bool,
-    /// Set when the mission can't be finished any more. Only a restart helps.
-    pub failed: Option<Failure>,
-    /// Whether the doors have been locked yet. Unlocking only counts after that.
-    pub seen_locked: bool,
+}
+
+impl ActiveMission {
+    fn new(mission: &Mission) -> Self {
+        let n = mission.objectives.len();
+        Self { state: MissionState::new(&mission.id, n), answers: vec![String::new(); n], show_debrief: false }
+    }
 }
 
 #[derive(Resource)]
@@ -160,18 +121,6 @@ pub struct Game {
     pub at_title: bool,
     /// The pause menu.
     pub show_menu: bool,
-    /// The true layout of the car, for grading. Never shown before a debrief.
-    pub layout: VehicleLayout,
-    /// Its VIN, likewise.
-    pub vin: String,
-    /// Its network key, for grading a key-read objective. Never shown.
-    pub network_key: [u8; 16],
-    /// The car a fleet mission is about.
-    pub target: Option<CarId>,
-    /// The cars a fleet mission lists for the player.
-    pub roster: Vec<CarId>,
-    /// When the getaway car makes for the expressway.
-    pub flees_at: Option<can_core::SimTime>,
     /// `None` in the sandbox.
     pub active: Option<ActiveMission>,
     pub seed: u64,
@@ -195,11 +144,13 @@ pub struct Game {
     pub notice: Option<String>,
     /// What the player should hear, until `audio.rs` plays it.
     pub cues: Vec<Cue>,
+    /// What the player asked the session, until it's sent.
+    pub requests: Vec<Command>,
 }
 
 impl Game {
     pub fn mission(&self) -> Option<&Mission> {
-        self.active.as_ref().and_then(|a| self.campaign.mission(&a.id)).map(|(_, m)| m)
+        self.active.as_ref().and_then(|a| self.campaign.mission(&a.state.id)).map(|(_, m)| m)
     }
 
     /// Whether no mission is being played: every tool, any car, no objectives.
@@ -211,7 +162,7 @@ impl Game {
         if self.sandbox() {
             return Tool::ALL.into_iter().collect();
         }
-        self.progress.tools(&self.campaign, self.active.as_ref().map(|a| a.id.as_str()))
+        self.progress.tools(&self.campaign, self.active.as_ref().map(|a| a.state.id.as_str()))
     }
 
     /// Whether the player has Kestrel's update for the Lanner's cluster: in the
@@ -225,7 +176,7 @@ impl Game {
 
     /// Codex entries from finished missions and the current one (all of them in the sandbox).
     pub fn codex_unlocked(&self) -> Vec<&crate::mission::data::CodexEntry> {
-        let current = self.active.as_ref().map(|a| a.id.as_str());
+        let current = self.active.as_ref().map(|a| a.state.id.as_str());
         let open: BTreeSet<&str> = self
             .campaign
             .missions()
@@ -290,185 +241,57 @@ impl Game {
         }
     }
 
-    /// Reveals the next hint for objective `i`.
-    pub fn reveal_hint(&mut self, i: usize) {
-        let Some(active) = &mut self.active else { return };
-        active.hints[i] += 1;
-        *self.progress.hints_used.entry(active.id.clone()).or_default() += 1;
-        self.save();
+    /// Asks for objective `i`'s next hint.
+    pub fn ask_hint(&mut self, i: usize) {
+        self.requests.push(Command::Hint(i));
     }
 
-    /// Grades objective `i` with what the player has typed or built.
-    pub fn check(
-        &mut self,
-        i: usize,
-        signal: &PlayerSignal,
-        latest_frame: impl Fn(CanId) -> Option<can_core::CanFrame>,
-    ) {
-        let Some(mission) = self.mission().cloned() else { return };
-        let Some(active) = &self.active else { return };
-        let answer = &active.answers[i];
-        let verdict = match &mission.objectives[i].check {
-            Check::FindId(ids) => grade::grade_id(ids, answer),
-            Check::Number { answer: a, tolerance } => grade::grade_number(*a, *tolerance, answer),
-            Check::FindSignal(names) => {
-                let sems: Vec<_> = names.iter().filter_map(|n| crate::mission::data::semantic(n)).collect();
-                grade::grade_signal(&self.layout, &sems, signal)
-            }
-            Check::ReadValue { signal: name, tolerance } => match crate::mission::data::semantic(name) {
-                Some(sem) => grade::grade_reading(&self.layout, sem, latest_frame, *tolerance, answer),
-                None => Verdict::Wrong("This objective is broken.".into()),
-            },
-            Check::IdSet(ids) => grade::grade_id_set(ids, answer),
-            Check::Text(answers) => grade::grade_text(answers, answer),
-            Check::Vin => grade::grade_text(&[&self.vin], answer),
-            Check::ReadKey => grade::grade_key(&self.network_key, answer),
-            Check::PickTap | Check::PickCar => return, // see report()
-            Check::FlipBits(_) => return,              // checked live by the lesson widget
-            Check::Cause { .. } | Check::Resist { .. } => return, // checked live by tick_goals
-            Check::KeyReadRefused | Check::InstallUpdate => return, // likewise
-        };
-        let correct = verdict == Verdict::Correct;
-        if correct && matches!(mission.objectives[i].check, Check::FindSignal(_)) {
-            self.remember_signal(signal, &self.layout.make.clone());
+    /// Hands in an answer to objective `i`.
+    pub fn answer(&mut self, i: usize, answer: Answer) {
+        self.requests.push(Command::Answer { objective: i, answer });
+    }
+
+    /// Hands in what's been typed for objective `i`.
+    pub fn answer_typed(&mut self, i: usize) {
+        if let Some(text) = self.active.as_ref().and_then(|a| a.answers.get(i)).cloned() {
+            self.answer(i, Answer::Text(text));
         }
-        self.record(i, verdict);
-    }
-
-    /// Grades "this is the car": `car` is the viewed tap's or the selected one.
-    pub fn report(&mut self, i: usize, car: Option<CarId>, tapped: bool) {
-        let Some(check) = self.mission().map(|m| m.objectives[i].check.clone()) else { return };
-        let wrong = |why: &str| Verdict::Wrong(why.into());
-        let verdict = match (car, check) {
-            (None, _) => wrong("Select a car first."),
-            (Some(_), Check::PickCar) if !tapped => wrong("You haven't tapped that car, so how would you know?"),
-            (Some(id), _) if Some(id) == self.target => Verdict::Correct,
-            (_, Check::PickTap) => wrong("No, that tap is on another car. Compare them when the blue sedan brakes."),
-            _ => wrong("No, not that one. Read its value again, then try the next."),
-        };
-        self.record(i, verdict);
     }
 
     /// Whether the player may tap cars of their own choosing.
     pub fn can_tap(&self) -> bool {
-        self.mission().is_none_or(|m| m.fleet.is_some_and(|f| f.free_taps()))
+        self.mission().is_none_or(Mission::free_taps)
     }
 
-    /// Marks objective `i` right or wrong, finishing the mission when all are right.
-    pub fn record(&mut self, i: usize, verdict: Verdict) {
-        let Some(active) = &mut self.active else { return };
-        if active.failed.is_some() {
-            return; // only a restart helps
-        }
-        match verdict {
-            Verdict::Correct => {
-                if !std::mem::replace(&mut active.done[i], true) {
-                    self.cues.push(Cue::Solved);
+    /// Takes note of something that happened in the session.
+    fn hear(&mut self, news: News) {
+        match news {
+            News::Solved => self.cues.push(Cue::Solved),
+            News::Wrong => self.cues.push(Cue::Wrong),
+            News::Failed(_) => self.cues.push(Cue::Failed),
+            News::Refused(why) => self.notice = Some(why),
+            News::Signal(signal) => {
+                self.progress.remember_signal(signal);
+                self.save();
+            }
+            News::Hint => {
+                let Some(active) = &self.active else { return };
+                *self.progress.hints_used.entry(active.state.id.clone()).or_default() += 1;
+                self.save();
+            }
+            News::Finished => {
+                self.cues.push(Cue::Finished);
+                let Some(active) = &mut self.active else { return };
+                active.show_debrief = true;
+                let id = active.state.id.clone();
+                // Whoever plays it again may decide again.
+                let choice = self.campaign.mission(&id).and_then(|(_, m)| m.choice.as_ref());
+                if let Some(choice) = choice {
+                    self.progress.choices.remove(&choice.id);
                 }
-                active.feedback[i] = None;
+                self.progress.completed.insert(id);
+                self.save();
             }
-            Verdict::Wrong(why) => {
-                active.feedback[i] = Some(why);
-                self.cues.push(Cue::Wrong);
-            }
-        }
-        if !active.finished && active.done.iter().all(|&d| d) {
-            active.finished = true;
-            active.show_debrief = true;
-            self.cues.push(Cue::Finished);
-            let id = active.id.clone();
-            // Whoever plays it again may decide again.
-            let choice = self.campaign.mission(&id).and_then(|(_, m)| m.choice.as_ref());
-            if let Some(choice) = choice {
-                self.progress.choices.remove(&choice.id);
-            }
-            self.progress.completed.insert(id);
-            self.save();
-        }
-    }
-
-    /// Advances every `Cause` and `Resist` objective: grows its held timer while
-    /// the car does what's asked, shrinks it otherwise, and marks it done once
-    /// held long enough.
-    pub fn tick_goals(&mut self, scene: &Scene, dt: f32) {
-        let out = scene.outputs;
-        let Some(mission) = self.mission().cloned() else { return };
-        let Some(active) = self.active.as_mut() else { return };
-        let had_failed = active.failed.is_some();
-        if mission.quiet && scene.alerted && !active.finished {
-            active.failed = Some(Failure::Noticed);
-        }
-        if scene.escaped && !active.finished {
-            active.failed = Some(Failure::Escaped);
-        }
-        if active.failed.is_some() {
-            if !had_failed {
-                self.cues.push(Cue::Failed);
-            }
-            return;
-        }
-        active.seen_locked |= out.doors_locked;
-        let mut newly_done = Vec::new();
-        // With an update to install, the test that counts is the one after it.
-        let update_due =
-            mission.objectives.iter().zip(&active.done).any(|(o, done)| o.check == Check::InstallUpdate && !done);
-        for (i, objective) in mission.objectives.iter().enumerate() {
-            let (goal, hold, resist) = match &objective.check {
-                Check::Cause { goal, hold } => (goal, hold, false),
-                Check::Resist { goal, hold } => (goal, hold, true),
-                Check::KeyReadRefused => {
-                    if scene.key_refused && scene.on_target && !update_due {
-                        newly_done.push(i);
-                    }
-                    continue;
-                }
-                Check::InstallUpdate => {
-                    if scene.updated && scene.on_target {
-                        newly_done.push(i);
-                    }
-                    continue;
-                }
-                _ => continue,
-            };
-            if active.done[i] {
-                continue;
-            }
-            // Decay rather than hard-reset: injected frames compete with the
-            // real ECU's, so the effect flickers. The player has to *dominate*
-            // the bus (meet the goal more than half the time), not hold a
-            // perfect signal.
-            let hold = *hold as f32;
-            let met = goal.met(out)
-                && !scene.state.is_some_and(|s| goal.genuine(s))
-                && (*goal != Goal::DoorsUnlocked || active.seen_locked);
-            if resist {
-                // One success is all an attacker needs, so this starts over.
-                active.held[i] = if met {
-                    0.0
-                } else if scene.outdated && scene.on_target {
-                    (active.held[i] + dt).min(hold)
-                } else {
-                    (active.held[i] - dt).max(0.0)
-                };
-                if active.held[i] >= hold {
-                    newly_done.push(i);
-                }
-                continue;
-            }
-            if met && !scene.on_target && *goal == Goal::Hazards {
-                active.feedback[i] = Some("That car is flashing, but it's not the one you're after.".into());
-            }
-            if met && scene.on_target {
-                active.held[i] = (active.held[i] + dt).min(hold);
-                if active.held[i] >= hold {
-                    newly_done.push(i);
-                }
-            } else {
-                active.held[i] = (active.held[i] - dt).max(0.0);
-            }
-        }
-        for i in newly_done {
-            self.record(i, Verdict::Correct);
         }
     }
 
@@ -480,36 +303,21 @@ impl Game {
 
     /// The mission after the current one, if it's unlocked.
     pub fn next_mission(&self) -> Option<String> {
-        let current = self.active.as_ref()?.id.as_str();
+        let current = self.active.as_ref()?.state.id.as_str();
         let ids: Vec<&str> = self.campaign.missions().map(|(_, m)| m.id.as_str()).collect();
         let next = ids.iter().position(|&id| id == current).and_then(|i| ids.get(i + 1))?;
         self.progress.is_unlocked(&self.campaign, next).then(|| next.to_string())
     }
 }
 
-/// Advances live "make the car do X" objectives from the car's outputs.
-fn tick_goals(mut game: ResMut<Game>, latest: Res<Latest>, time: Res<Time>) {
-    if latest.control.paused {
-        return;
+/// Brings the player's side of the mission up to date with the session.
+fn hear_news(mut game: ResMut<Game>, mut latest: ResMut<Latest>) {
+    if let (Some(active), Some(state)) = (&mut game.active, &latest.mission) {
+        active.state.clone_from(state);
     }
-    let alerted = latest.car.alerts.as_ref().is_some_and(|a| !a.is_empty());
-    let scene = Scene {
-        outputs: &latest.car.outputs,
-        state: latest.car.state.as_ref(),
-        alerted,
-        on_target: game.target.is_none() || game.target == latest.active,
-        escaped: latest.escaped,
-        outdated: latest.car.stats.last_outdated.is_some_and(|t| latest.car.now - t < OUTDATED_FOR),
-        key_refused: latest.car.stats.key_refusals.by_data_id && latest.car.stats.key_refusals.by_address,
-        updated: latest.car.stats.updates_installed > 0,
-    };
-    // The player can give the car a new key, and that's then the right answer.
-    if scene.on_target
-        && let Some(key) = latest.car.network_key
-    {
-        game.network_key = key;
+    for news in std::mem::take(&mut latest.news) {
+        game.hear(news);
     }
-    game.tick_goals(&scene, time.delta_secs());
 }
 
 /// The player's controls, for missions where they sit in the parked car.
@@ -583,7 +391,7 @@ fn push_driver_input(sim: Res<Sim>, latest: Res<Latest>, mut seat: ResMut<Driver
     if !latest.car.player_driving || seat.sent.as_ref() == Some(&seat.input) {
         return;
     }
-    sim.0.lock().world.set_player_input(seat.input.clone());
+    sim.0.send(Command::Drive(seat.input.clone()));
     seat.sent = Some(seat.input.clone());
 }
 
@@ -608,40 +416,25 @@ pub fn start_pending(
         game.built_city = game.city;
     }
     let makes_seed = game.progress.makes_seed;
-    let (setup, active) = match &start {
-        Start::Title(_) => (None, None),
-        Start::Sandbox => (
-            Some(Setup {
-                scenario: Scenario::Driving,
-                car: game.car,
-                traffic: game.free_traffic,
-                makes_seed,
-                ..Default::default()
-            }),
-            None,
-        ),
+    let play = match &start {
+        Start::Title(_) => Play::Nothing,
+        Start::Sandbox => Play::Sandbox { car: game.car, makes_seed },
+        Start::Mission(id) => Play::Mission { id: id.clone(), makes_seed },
+    };
+    let traffic = match &start {
+        Start::Title(_) => TRAFFIC,
+        Start::Sandbox => game.free_traffic,
+        Start::Mission(_) => game.traffic,
+    };
+    let active = match &start {
         Start::Mission(id) => {
             let Some((_, m)) = game.campaign.mission(id) else { return };
-            let n = m.objectives.len();
-            let active = ActiveMission {
-                id: id.clone(),
-                done: vec![false; n],
-                answers: vec![String::new(); n],
-                feedback: vec![None; n],
-                hints: vec![0; n],
-                held: vec![0.0; n],
-                finished: false,
-                show_debrief: false,
-                failed: None,
-                seen_locked: false,
-            };
-            (Some(m.setup(game.traffic, makes_seed)), Some(active))
+            Some(ActiveMission::new(m))
         }
+        _ => None,
     };
-    let mut world = match setup {
-        Some(setup) => setup.build(&net.0, game.seed),
-        None => World::new(Arc::clone(&net.0), game.seed, TRAFFIC),
-    };
+    game.requests.clear(); // they were for what's being left
+    sim.0.send(Command::Start(link::Start { city: game.city, seed: game.seed, traffic, play }));
     if game.at_title {
         ui.settings.open = false;
     }
@@ -649,31 +442,16 @@ pub fn start_pending(
     if !game.at_title {
         game.seed = game.seed.wrapping_add(1);
     }
-    if active.is_none() {
-        world.unlock_all(); // sandbox: the red hatchback is just a car
-    }
-    game.target = world.target();
-    game.roster = world.roster().to_vec();
-    game.flees_at = world.flees_at();
-    let graded = game.target.and_then(|id| world.car(id)?.full()).or(world.active_full());
-    if let Some(full) = graded {
-        game.layout = full.vehicle.layout().clone();
-        game.vin = full.vehicle.vin().to_string();
-        game.network_key = full.vehicle.network_key();
-    }
-    let world_is_untapped = world.active().is_none();
-    sim.0.restart(world);
     // What the old car did mustn't count for the new mission.
     latest.car = CarSnapshot::default();
-    latest.escaped = false;
+    latest.mission = None;
+    latest.news.clear();
+    latest.roster.clear();
+    latest.flees_at = None;
     latest.taps.clear(); // or the old ones would use up the first tap names
     *capture = Capture::default();
     others.0.clear();
     *focus = Focus::default();
-    if world_is_untapped {
-        // Nothing to follow yet: look at the first car on the list.
-        focus.selected = game.roster.first().copied();
-    }
     notes.reset();
     *seat = DriverSeat::default();
     ui.on_new_mission();
@@ -688,8 +466,6 @@ pub fn start_pending(
         // Nothing of one save may show up in the next.
         (game.show_codex, game.show_story, game.show_ending) = (false, false, false);
         ui.leave_save();
-        let mut g = sim.0.lock();
-        (g.control.paused, g.control.speed) = (false, 1.0);
         return;
     }
     if let Start::Mission(id) = &start {
@@ -708,60 +484,17 @@ pub fn start_pending(
 mod tests {
     use super::*;
 
-    fn scene(outputs: &VehicleOutputs) -> Scene<'_> {
-        Scene {
-            outputs,
-            state: None,
-            alerted: false,
-            on_target: true,
-            escaped: false,
-            outdated: false,
-            key_refused: false,
-            updated: false,
-        }
-    }
-
+    /// A game in the middle of a mission. (It has no slot, so nothing is saved.)
     fn playing(id: &str) -> Game {
-        let mut game = quiet_game();
-        game.active.as_mut().unwrap().id = id.into();
-        game
-    }
-
-    #[test]
-    fn some_codex_entries_wait_for_the_end() {
-        let mut game = playing("a4-mixed");
-        let open = |game: &Game, id: &str| game.codex_unlocked().iter().any(|e| e.id == id);
-        assert!(open(&game, "makes") && !open(&game, "disclosure"));
-        game.progress.completed.insert("a4-mixed".into());
-        assert!(open(&game, "disclosure"));
-    }
-
-    /// A game in the middle of "Quiet please". (It has no slot, so nothing is saved.)
-    fn quiet_game() -> Game {
+        let campaign = Campaign::load().unwrap();
+        let active = ActiveMission::new(campaign.mission(id).unwrap().1);
         Game {
-            campaign: Campaign::load().unwrap(),
+            campaign,
             progress: Progress::default(),
             slot: None,
             at_title: false,
             show_menu: false,
-            layout: kestrel_sparrow(),
-            vin: String::new(),
-            network_key: [0; 16],
-            target: None,
-            roster: Vec::new(),
-            flees_at: None,
-            active: Some(ActiveMission {
-                id: "a3-quiet".into(),
-                done: vec![false; 2],
-                answers: vec![String::new(); 2],
-                feedback: vec![None; 2],
-                hints: vec![0; 2],
-                held: vec![0.0; 2],
-                finished: false,
-                show_debrief: false,
-                failed: None,
-                seen_locked: false,
-            }),
+            active: Some(active),
             seed: 1,
             traffic: 0,
             free_traffic: 0,
@@ -776,85 +509,17 @@ mod tests {
             codex_selected: None,
             notice: None,
             cues: Vec::new(),
+            requests: Vec::new(),
         }
     }
 
     #[test]
-    fn unlocking_counts_only_after_the_doors_have_locked() {
-        let mut game = quiet_game();
-        let held = |g: &Game| g.active.as_ref().unwrap().held[1];
-        let locked = |doors_locked| VehicleOutputs { doors_locked, ..Default::default() };
-        game.tick_goals(&scene(&locked(false)), 0.5);
-        assert_eq!(held(&game), 0.0, "a car that hasn't locked its doors yet isn't a success");
-        game.tick_goals(&scene(&locked(true)), 0.5);
-        game.tick_goals(&scene(&locked(false)), 0.5);
-        assert_eq!(held(&game), 0.5);
-    }
-
-    #[test]
-    fn an_alert_ends_a_quiet_mission() {
-        let mut game = quiet_game();
-        game.tick_goals(&Scene { alerted: true, ..scene(&VehicleOutputs::default()) }, 0.1);
-        // Going quiet again afterwards doesn't help, nor do right answers.
-        game.tick_goals(&scene(&VehicleOutputs::default()), 0.1);
-        game.record(0, Verdict::Correct);
-        let active = game.active.as_ref().unwrap();
-        assert!(active.failed == Some(Failure::Noticed) && !active.done[0]);
-        assert_eq!(game.cues, [Cue::Failed], "heard once");
-    }
-
-    #[test]
-    fn a_right_answer_is_heard_once() {
-        let mut game = playing("a5-new-locks");
-        game.record(0, Verdict::Wrong("no".into()));
-        game.record(0, Verdict::Correct);
-        game.record(0, Verdict::Correct);
-        assert_eq!(game.cues, [Cue::Wrong, Cue::Solved]);
-    }
-
-    /// Only a forgery that the old key would have got through counts, and the car
-    /// mustn't believe it even once.
-    #[test]
-    fn resisting_takes_an_attack_that_used_to_work() {
-        let mut game = playing("a5-new-locks");
-        let held = |g: &Game| g.active.as_ref().unwrap().held[1];
-        let showing = |cluster_speed_kph| VehicleOutputs { cluster_speed_kph, ..Default::default() };
-        let (calm, fooled) = (showing(0.0), showing(220.0));
-        game.tick_goals(&scene(&calm), 1.0);
-        assert_eq!(held(&game), 0.0, "no attack, no proof");
-        game.tick_goals(&Scene { outdated: true, ..scene(&calm) }, 1.0);
-        assert_eq!(held(&game), 1.0);
-        game.tick_goals(&Scene { outdated: true, ..scene(&fooled) }, 0.1);
-        assert_eq!(held(&game), 0.0, "it was believed");
-        game.tick_goals(&Scene { outdated: true, ..scene(&calm) }, 10.0);
-        assert!(game.active.as_ref().unwrap().done[1]);
-    }
-
-    #[test]
-    fn the_key_has_to_be_refused_not_just_unread() {
-        let mut game = playing("a5-shut-the-hatch");
-        let calm = VehicleOutputs::default();
-        game.tick_goals(&scene(&calm), 1.0);
-        assert!(!game.active.as_ref().unwrap().done[1]);
-        game.tick_goals(&Scene { key_refused: true, ..scene(&calm) }, 0.1);
-        assert_eq!(game.active.as_ref().unwrap().done, [false, true]);
-    }
-
-    #[test]
-    fn the_update_comes_before_its_test() {
-        let mut game = playing("a5-signed-off");
-        let active = game.active.as_mut().unwrap();
-        (active.done, active.held) = (vec![false; 4], vec![0.0; 4]);
-        active.feedback = vec![None; 4];
-        assert!(game.has_cluster_update());
-        let calm = VehicleOutputs::default();
-        // Closing the setting gets the key refused too, but that isn't what's asked here.
-        game.tick_goals(&Scene { key_refused: true, ..scene(&calm) }, 0.1);
-        assert_eq!(game.active.as_ref().unwrap().done, [false; 4]);
-        game.tick_goals(&Scene { updated: true, ..scene(&calm) }, 0.1);
-        game.tick_goals(&Scene { updated: true, key_refused: true, ..scene(&calm) }, 0.1);
-        assert_eq!(game.active.as_ref().unwrap().done, [false, true, true, false]);
-        assert!(!playing("a5-shut-the-hatch").has_cluster_update());
+    fn some_codex_entries_wait_for_the_end() {
+        let mut game = playing("a4-mixed");
+        let open = |game: &Game, id: &str| game.codex_unlocked().iter().any(|e| e.id == id);
+        assert!(open(&game, "makes") && !open(&game, "disclosure"));
+        game.progress.completed.insert("a4-mixed".into());
+        assert!(open(&game, "disclosure"));
     }
 
     /// The choice is heard in later lines, and the ending stays the same.
@@ -879,39 +544,25 @@ mod tests {
     }
 
     #[test]
-    fn the_drivers_own_indicator_is_no_hack() {
-        let mut game = playing("a2-blink");
-        let out = VehicleOutputs { left_blinking: true, ..Default::default() };
-        let stalk = VehicleState { turn_stalk: vehicle_sim::TurnStalk::Left, ..VehicleState::parked(0.0) };
-        game.tick_goals(&Scene { state: Some(&stalk), ..scene(&out) }, 0.5);
-        assert_eq!(game.active.as_ref().unwrap().held[0], 0.0);
-        game.tick_goals(&Scene { state: Some(&VehicleState::parked(0.0)), ..scene(&out) }, 0.5);
-        assert_eq!(game.active.as_ref().unwrap().held[0], 0.5);
+    fn the_cluster_update_belongs_to_its_mission() {
+        assert!(playing("a5-signed-off").has_cluster_update());
+        assert!(!playing("a5-shut-the-hatch").has_cluster_update());
     }
 
     #[test]
-    fn the_getaway_needs_the_right_car_in_time() {
-        let mut game = playing("a4-getaway");
-        let out = VehicleOutputs { left_blinking: true, right_blinking: true, ..Default::default() };
-        game.tick_goals(&Scene { on_target: false, ..scene(&out) }, 0.5);
-        let active = game.active.as_ref().unwrap();
-        assert!(active.held[0] == 0.0 && active.feedback[0].is_some());
-        game.tick_goals(&scene(&out), 0.5);
-        assert_eq!(game.active.as_ref().unwrap().held[0], 0.5);
-        game.tick_goals(&Scene { escaped: true, ..scene(&out) }, 0.5);
-        assert_eq!(game.active.as_ref().unwrap().failed, Some(Failure::Escaped));
-    }
-
-    #[test]
-    fn reports_need_the_right_car_and_proof() {
-        let mut game = playing("a4-odometer");
-        game.active.as_mut().unwrap().done = vec![false; 2]; // so that nothing is saved
-        game.target = Some(7);
-        for (car, tapped) in [(None, false), (Some(3), true), (Some(7), false)] {
-            game.report(0, car, tapped);
-            assert!(!game.active.as_ref().unwrap().done[0], "{car:?}");
-        }
-        game.report(0, Some(7), true);
-        assert!(game.active.as_ref().unwrap().done[0]);
+    fn what_happens_in_the_session_is_kept() {
+        let mut game = playing("a5-signed");
+        game.progress.choices.insert("hilda".into(), "waited".into());
+        game.hear(News::Hint);
+        game.hear(News::Hint);
+        game.hear(News::Signal(PlayerSignal { name: "Speed".into(), ..Default::default() }));
+        game.hear(News::Wrong);
+        assert!(!game.active.as_ref().unwrap().show_debrief && game.progress.completed.is_empty());
+        game.hear(News::Solved);
+        game.hear(News::Finished);
+        assert!(game.active.as_ref().unwrap().show_debrief && game.progress.completed.contains("a5-signed"));
+        assert_eq!((game.progress.hints_used["a5-signed"], game.progress.signals.len()), (2, 1));
+        assert!(game.progress.choices.is_empty(), "to be decided again");
+        assert_eq!(game.cues, [Cue::Wrong, Cue::Solved, Cue::Finished]);
     }
 }

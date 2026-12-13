@@ -20,6 +20,7 @@ The campaign, Acts 0 to 5, can be played to its end. What's being worked on now 
 | `crates/vehicle_sim` | Simulated cars: driving model, ECUs that send *and react to* frames, one or more buses joined by a gateway, three reference cars (the single-bus Kestrel Sparrow, the three-bus Kestrel Merlin and the CAN FD Kestrel Lanner), a generator for other makes, scripted demo driver. |
 | `crates/can_bridge` | Connects a simulated bus to a SocketCAN interface (Linux) in both directions, with echo suppression. |
 | `crates/hacars_cli` | `hacars-cli`: headless simulator. Prints traffic like `candump`, or bridges it to `vcan`. |
+| `crates/hacars_world` | The city's traffic, the taps, the missions and their grading, without graphics. |
 | `crates/hacars` | **The game** (Bevy 0.20 + egui): a generated city with an expressway and 40 cars in traffic; tap up to six of them and work on their buses in the console. |
 
 ## Play
@@ -90,7 +91,7 @@ The **tap panel**'s tools unlock as you go:
 Saves are in `~/.local/share/hacars/saves/`, the settings next to it (`$HACARS_DATA_DIR` overrides the folder). Progress from before there were several saves becomes the first of them, and the old `progress.ron` stays where it is. A save the game can't read is set aside there, never overwritten.
 With vcan0 up, `candump vcan0` shows exactly what the game shows, and `cansend vcan0 25F#0000090000000000` (sent repeatedly) makes the car indicate left.
 
-Developer screenshots: `HACARS_SHOTS="8,chase,ids,/tmp/a.png;20,overview,log,/tmp/b.png" cargo run -p hacars` (see `crates/hacars/src/devtools.rs` for starting a mission, pre-filling a signal, and `HACARS_TAP=3` to tap nearby cars). `cargo test -p hacars traffic_report -- --ignored --nocapture` prints traffic statistics for tuning. Mission text lives in `crates/hacars/missions/*.ron`.
+Developer screenshots: `HACARS_SHOTS="8,chase,ids,/tmp/a.png;20,overview,log,/tmp/b.png" cargo run -p hacars` (see `crates/hacars/src/devtools.rs` for starting a mission, pre-filling a signal, and `HACARS_TAP=3` to tap nearby cars). `cargo test -p hacars_world traffic_report -- --ignored --nocapture` prints traffic statistics for tuning. Mission text lives in `crates/hacars_world/missions/*.ron`.
 
 ## Headless tools
 

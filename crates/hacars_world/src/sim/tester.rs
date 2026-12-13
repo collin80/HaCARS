@@ -326,9 +326,8 @@ impl Tester {
             }
             scan.found += 1;
         }
-        if let Some(flash) = self.flash.as_mut().filter(|f| u32::from(f.ecu) == n)
-            && let Some(Ok(answer)) = &result
-        {
+        let flash = self.flash.as_mut().filter(|f| u32::from(f.ecu) == n);
+        if let (Some(flash), Some(Ok(answer))) = (flash, &result) {
             let first = flash.block_len == 0;
             let outcome = flash.answered(answer);
             let (size, block_len) = (flash.image.len(), flash.block_len);

@@ -11,10 +11,10 @@ cargo run -p hacars                            # the game (-- --no-bridge to ski
 cargo run -p hacars_cli -- -f log -d 60        # headless: one car's traffic in candump format
 
 cargo test --workspace
-cargo test -p hacars act4                      # tests whose path contains "act4"
+cargo test -p hacars_world act4                # tests whose path contains "act4"
 cargo test -p vehicle_sim --test gateway       # one integration test file
 cargo test -p can_bridge -- --ignored          # live vcan tests (needs scripts/setup-vcan.sh, which uses sudo)
-cargo test -p hacars traffic_report -- --ignored --nocapture   # traffic statistics, for tuning
+cargo test -p hacars_world traffic_report -- --ignored --nocapture   # traffic statistics, for tuning
 
 cargo clippy --workspace --all-targets         # kept at zero warnings
 cargo fmt --all
@@ -31,10 +31,10 @@ HACARS_DATA_DIR=/tmp/hacars HACARS_MISSION=a4-getaway HACARS_SHOTS="10,chase,ids
 
 ## Architecture
 
-Dependencies go one way: `can_core` (frames, signals, buses, DBC, ISO-TP/UDS) → `vehicle_sim` (a car and its ECUs) → `hacars` (the game) and `hacars_cli`. `can_bridge` connects `can_core` buses to SocketCAN for both programs.
+Dependencies go one way: `can_core` (frames, signals, buses, DBC, ISO-TP/UDS) → `vehicle_sim` (a car and its ECUs) → `hacars_world` (traffic, taps, missions, grading) → `hacars` (the game). `hacars_cli` needs only `vehicle_sim`. `can_bridge` connects `can_core` buses to SocketCAN for both programs.
 
-- `can_core` and `vehicle_sim` must never depend on Bevy. `hacars/src/sim/` and `hacars/src/mission/` don't use it either, so they can be tested headlessly.
-- Only the `hacars` crate needs a recent Rust. The others declare Rust 1.85, so no let-chains there.
+- Only `hacars` may depend on Bevy. The rest is tested headlessly, and is to run on a server without a screen (M10). `main.rs` imports `hacars_world`'s `sim` and `mission`, so in the game they're still `crate::sim` and `crate::mission`.
+- Only the `hacars` crate needs a recent Rust. The others declare Rust 1.85, so no let-chains there (the compiler doesn't complain about them).
 
 ### The bus is the truth
 
@@ -45,7 +45,9 @@ A make's CAN layout is data (`VehicleLayout`), and code finds signals by `Semant
 ### World, thread and UI
 
 - `sim/world.rs` holds all the traffic. Untapped cars are cheap kinematic models; a **tapped** car gets a full `Vehicle` in 1 ms steps.
-- `sim/runner.rs` runs the world on its own thread. Once per frame `sync.rs` locks it briefly and copies out `Latest` (a snapshot) and the bus `Capture`s (`FrameSet::Pull`). Rendering, camera and input read those (`FrameSet::Apply`). The UI changes the world by collecting commands while drawing and applying them afterwards in `ui/mod.rs`.
+- `session.rs` is one game: its world, time controls and mission, **and the answers**. It does all grading. `runner.rs` gives it a thread.
+- The game reaches it only through a `Link` (`link.rs`): it sends `Command`s and gets an `Update` once per frame, which `sync.rs` turns into `Latest` and the bus `Capture`s (`FrameSet::Pull`). Rendering, camera and input read those (`FrameSet::Apply`). The UI collects commands while drawing and sends them afterwards in `ui/mod.rs`; `Game::requests` holds those about the mission. Never put an answer in an `Update`, and don't call `Link::update` twice in a frame, because it takes the events and the news. Only `devtools.rs` has a way round it (`Backdoor`).
+- `Game::active` is the player's copy of the mission (`MissionState`) plus what they've typed. What happens in it arrives as `News`, and `Game::hear` updates the save.
 - Everything random is seeded. When adding a random choice, use separate dice or draw after the existing ones, or every existing city and mission changes.
 - The game starts at a title screen (`ui/title.rs`), which is the city with nothing tapped. What to play next goes into `Game::pending`: a mission, the sandbox or a page of the title screen. A campaign is only missions; the sandbox is the only place without one. `start_pending` loads it in `FrameSet::Start`, between `Pull` and `Apply`, and `scene.rs` rebuilds the city there when `NetRes` changes. Everything built from the road network needs the `Scenery` marker, or it stays behind.
 - A save is a `Progress` in `saves/<number>.ron` (`saves.rs`), and the sandbox without a save has `sandbox.ron`. Scripted runs, and options such as `--city`, skip the title screen.
@@ -55,10 +57,10 @@ A make's CAN layout is data (`VehicleLayout`), and code finds signals by `Semant
 
 ### Missions
 
-Mission and Codex text is RON in `crates/hacars/missions/`, compiled into the binary; a new act file must be added to `ACT_FILES` in `mission/data.rs`.
+Mission and Codex text is RON in `crates/hacars_world/missions/`, compiled into the binary; a new act file must be added to `ACT_FILES` in `mission/data.rs`.
 
 - `Mission::setup` gives a `Setup` (`sim/scenario.rs`), which builds the world. Missions about several cars name a `FleetScene`.
-- An objective's `Check` says how it's answered: graded from what the player types (`mission/grade.rs`), reported as a tap or car (`Game::report`), or watched live (`Goal`, in `Game::tick_goals`). The answers come from the mission car's layout.
+- An objective's `Check` says how it's answered: graded from what the player types (`mission/grade.rs`), reported as a tap or car (`Answer::Car`), or watched live (`Goal`, in `Session::tick_goals`). The answers come from the mission car's layout.
 - Tests enforce exactly three hints per objective and that some mission unlocks every `Tool`.
 - `mission/act3_tests.rs` and `act4_tests.rs` play missions headlessly the way their hints say, over several seeds. Do the same for new missions: hints must hold for every seed and every generated make.
 - Wrong-answer feedback says what's wrong, never the answer. Check that the HUD, tap list and markers don't give it away either.

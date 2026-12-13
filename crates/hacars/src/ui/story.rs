@@ -69,7 +69,7 @@ fn story_window(ctx: &egui::Context, game: &mut Game) {
     let mut decided = None;
     let mut ending = false;
     egui::Window::new("The story so far").open(&mut open).default_size([520.0, 480.0]).show(ctx, |ui| {
-        let current = game.active.as_ref().map(|a| a.id.as_str());
+        let current = game.active.as_ref().map(|a| a.state.id.as_str());
         let progress = &game.progress;
         let told = |id: &str| progress.completed.contains(id) || current == Some(id);
         let has_story = |m: &crate::mission::data::Mission| !m.intro.is_empty() || !m.outro.is_empty();

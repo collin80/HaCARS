@@ -399,7 +399,7 @@ pub(super) fn pause_menu(ctx: &egui::Context, game: &mut Game, settings_open: &m
         ui.add_space(4.0);
         ui.colored_label(
             DIM,
-            if game.active.as_ref().is_some_and(|a| !a.finished) {
+            if game.active.as_ref().is_some_and(|a| !a.state.finished) {
                 "Your progress is saved, but a mission you leave starts over."
             } else {
                 "Your progress is saved."

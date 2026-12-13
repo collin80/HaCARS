@@ -4,7 +4,6 @@
 pub mod autopilot;
 pub mod geom;
 pub mod roads;
-pub mod runner;
 pub mod scenario;
 pub mod tester;
 pub mod traffic;

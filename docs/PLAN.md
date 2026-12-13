@@ -200,7 +200,7 @@ hacars/
 | **M7** | Story & Polish | Campaign story layered onto missions, audio, day/night, save/load, settings, DBC export | Ready to show other people |
 | **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14) | Release builds on all three platforms |
 | **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Built 2026-12-12* | Everything in the game can be reached without command-line options or a restart |
-| **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Not scheduled* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
+| **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Steps 1 to 3 of 6 done* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
 | **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Not scheduled* | A room of people can compete for an afternoon with nobody looking after the server |
 
 **M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
@@ -411,6 +411,13 @@ hacars/
 | Low-end hardware | Target integrated GPUs at 1080p/60 fps; simple materials, instanced cars, few dynamic lights |
 | Performance with many cars | CAN LOD (full sim only on tapped cars), ring-buffered logs, UI shows aggregates rather than every frame |
 | Encoding bugs breaking validation | Property tests: `decode(encode(v)) ≈ v` for every combination of endianness, signedness, and length |
+- **2026-12-12: M10, steps 1 to 3** (§15.2): the world is apart from its graphics, and the player's side no longer knows the answers. Nothing about playing has changed.
+  - **`crates/hacars_world`** has `sim/`, `mission/` and the mission files, and builds without Bevy.
+  - **Messages instead of locks.** `link.rs` has the `Command`s, the `Update` and the `Link` trait between them. The thread in the same process is its only implementation so far. Commands for a transmitter already name their car and bus, as step 4 needs. The messages can't be written to a network yet: that's for step 5.
+  - **`Session`** has the world, the clock and the mission, and grades. The car's layout, VIN and network key stay in it. The real definitions of the signals come with the debrief, and not before.
+  - Live objectives are now timed by the session's thread, 100 times a second, instead of once per drawn frame.
+  - Readings are graded by the last frame the session put on the viewed bus, not by what the player's tools have captured.
+  - Still given away, for M11 to deal with: the true state of the tapped car (the radar, plots and sounds use it), and `real_lamps` and `engine`, which tell a tapped car from the others. The mission files with their fixed answers are in the game as well.
 
 ---
 
@@ -602,9 +609,9 @@ Behind the title: the city with its traffic and a slow camera, with nothing tapp
 
 **Steps.** The game stays playable after each one.
 
-1. **A crate without Bevy** for `sim/`, the mission data and the grading, say `hacars_world`. The story text can stay with it.
-2. **Messages instead of locks.** One `Command` enum for everything a client can ask, and one `Update` with a snapshot and bus events. The GUI uses only these, through a trait with one implementation at first: the thread in the same process. Single player keeps working that way for good, with no server to start.
-3. **The session moves to the world's side:** the active mission, its objectives, grading and hints. The client sends "my answer to objective 2 is 0x1A4" and gets right or wrong. Layout, VIN and key no longer leave it.
+1. *(done)* **A crate without Bevy** for `sim/`, the mission data and the grading, say `hacars_world`. The story text can stay with it.
+2. *(done)* **Messages instead of locks.** One `Command` enum for everything a client can ask, and one `Update` with a snapshot and bus events. The GUI uses only these, through a trait with one implementation at first: the thread in the same process. Single player keeps working that way for good, with no server to start.
+3. *(done)* **The session moves to the world's side:** the active mission, its objectives, grading and hints. The client sends "my answer to objective 2 is 0x1A4" and gets right or wrong. Layout, VIN and key no longer leave it.
 4. **Several people in one session** (decided 2026-12-12). A player can be a team on several computers, so this is designed in from the start. Who has what:
 
    | Shared by the session | Each client's own |

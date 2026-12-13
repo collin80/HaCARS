@@ -5,21 +5,11 @@ use bevy_egui::egui::{self, RichText, Ui};
 use can_core::uds::{self, did, hex, read_memory_request, read_request, sid, start_routine_request, write_request};
 use vehicle_sim::lanner::{CLUSTER_FIRMWARE, CLUSTER_UPDATE_VERSION};
 
-use super::tools::TxCommand;
 use super::{DIM, UiState, attacker, bad, good, warn};
+use hacars_world::link::{DiagCommand, TxCommand};
+
 use crate::sim::tester::{ADDRESSES, Entry, Target};
 use crate::sync::Latest;
-
-/// A change the UDS console makes to the sim's tester.
-pub(super) enum DiagCommand {
-    Request(Target, Vec<u8>),
-    /// Read all 256 data IDs with this high byte.
-    Scan(u8, u8),
-    /// Send this ECU the maker's update for the Lanner's cluster.
-    UpdateCluster(u8),
-    KeepAlive(Option<Target>),
-    ClearLog,
-}
 
 #[derive(Clone)]
 pub(super) struct DiagDraft {

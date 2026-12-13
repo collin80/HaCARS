@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use bevy_egui::egui::{self, RichText, Ui};
 use can_core::BusId;
+use hacars_world::link::Command;
 
 use super::{DIM, MINE, NORMAL, attacker, good};
 use crate::camera::Focus;
@@ -53,16 +54,6 @@ impl TapNotes {
     }
 }
 
-/// Something the player asked the world to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorldCommand {
-    Tap(CarId),
-    Untap(CarId),
-    View(CarId),
-    /// Show another bus of the car in the console.
-    ViewBus(BusId),
-}
-
 pub(super) fn describe(v: &CarView) -> String {
     let mut d = v.look.describe();
     if let Some(first) = d.get_mut(0..1) {
@@ -81,7 +72,7 @@ pub fn selection_card(
     focus: &mut Focus,
     notes: &TapNotes,
     can_tap: bool,
-    commands: &mut Vec<WorldCommand>,
+    commands: &mut Vec<Command>,
 ) {
     let Some(car) = focus.selected.and_then(|id| latest.view(id)) else { return };
     egui::Area::new("selected".into()).fixed_pos(at).constrain_to(view).show(ctx, |ui| {
@@ -105,10 +96,10 @@ pub fn selection_card(
                         if viewing {
                             ui.weak("(in the console)");
                         } else if ui.button("View its bus").clicked() {
-                            commands.push(WorldCommand::View(car.id));
+                            commands.push(Command::View(car.id));
                         }
                         if !tap.locked && ui.button("Remove tap").clicked() {
-                            commands.push(WorldCommand::Untap(car.id));
+                            commands.push(Command::Untap(car.id));
                         }
                     });
                 }
@@ -125,7 +116,7 @@ pub fn selection_card(
                         button.on_hover_text("Splice into this car's CAN bus and watch it in the console")
                     };
                     if button.clicked() {
-                        commands.push(WorldCommand::Tap(car.id));
+                        commands.push(Command::Tap(car.id));
                     }
                 }
             }
@@ -134,7 +125,7 @@ pub fn selection_card(
 }
 
 /// The row of taps above the tools: click one to show its bus.
-pub fn tap_switcher(ui: &mut Ui, latest: &Latest, notes: &mut TapNotes, commands: &mut Vec<WorldCommand>) {
+pub fn tap_switcher(ui: &mut Ui, latest: &Latest, notes: &mut TapNotes, commands: &mut Vec<Command>) {
     ui.horizontal_wrapped(|ui| {
         ui.label("Taps:");
         for tap in &latest.taps {
@@ -150,7 +141,7 @@ pub fn tap_switcher(ui: &mut Ui, latest: &Latest, notes: &mut TapNotes, commands
                 .selectable_label(active, text)
                 .on_hover_text(format!("{whose}\nClick to show this bus in the tools"));
             if r.clicked() && !active {
-                commands.push(WorldCommand::View(tap.id));
+                commands.push(Command::View(tap.id));
             }
         }
         if ui.small_button("Manage…").on_hover_text("Rename, annotate and remove taps").clicked() {
@@ -178,7 +169,7 @@ pub fn tap_switcher(ui: &mut Ui, latest: &Latest, notes: &mut TapNotes, commands
                     }
                 ));
                 if r.clicked() && !active {
-                    commands.push(WorldCommand::ViewBus(id));
+                    commands.push(Command::ViewBus(id));
                 }
                 if bus.sending && !active {
                     ui.colored_label(attacker(), "sending").on_hover_text("You're still transmitting on this bus");
@@ -195,7 +186,7 @@ pub fn tap_manager(
     focus: &mut Focus,
     notes: &mut TapNotes,
     can_tap: bool,
-    commands: &mut Vec<WorldCommand>,
+    commands: &mut Vec<Command>,
 ) {
     let mut open = notes.show_manager;
     egui::Window::new("Taps").open(&mut open).default_width(420.0).show(ctx, |ui| {
@@ -229,7 +220,7 @@ pub fn tap_manager(
                             .desired_width(ui.available_width() - 190.0),
                     );
                     if ui.add_enabled(!active, egui::Button::new("View")).clicked() {
-                        commands.push(WorldCommand::View(tap.id));
+                        commands.push(Command::View(tap.id));
                     }
                     let follow = ui.add_enabled(!tap.anonymous, egui::Button::new("Follow"));
                     if follow.on_hover_text("Point the camera at this car").clicked() {
@@ -237,7 +228,7 @@ pub fn tap_manager(
                     }
                     let remove = ui.add_enabled(!tap.locked, egui::Button::new("Remove"));
                     if remove.on_disabled_hover_text("This mission's tap stays on its car").clicked() {
-                        commands.push(WorldCommand::Untap(tap.id));
+                        commands.push(Command::Untap(tap.id));
                     }
                 });
                 ui.separator();

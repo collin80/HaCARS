@@ -314,6 +314,11 @@ pub struct Mission {
 }
 
 impl Mission {
+    /// Whether the player may tap cars of their own choosing.
+    pub fn free_taps(&self) -> bool {
+        self.fleet.is_some_and(FleetScene::free_taps)
+    }
+
     pub fn setup(&self, traffic: usize, makes_seed: u64) -> Setup {
         Setup {
             scenario: self.scenario,

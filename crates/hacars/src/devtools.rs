@@ -44,10 +44,11 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{PresentMode, PrimaryWindow};
 
 use can_core::log::parse_frame;
+use hacars_world::link::{Command, DiagCommand, TxCommand};
+use hacars_world::runner::Backdoor;
 
 use crate::camera::{CameraMode, CameraRig, Focus};
 use crate::game::{Game, Start};
-use crate::mission::grade::Verdict;
 use crate::mission::progress::PlayerSignal;
 use crate::sim::tester::Target;
 use crate::sim::transmit::TxJob;
@@ -55,6 +56,10 @@ use crate::sync::{Capture, Latest, Sim};
 use crate::ui::fleet::TapNotes;
 use crate::ui::title::Page;
 use crate::ui::{Tab, UiState, crack_selected};
+
+/// The way to the answers, for tools that need to show a solved mission.
+#[derive(Resource)]
+pub struct Shortcut(pub Backdoor);
 
 pub struct DevToolsPlugin;
 
@@ -199,22 +204,26 @@ fn auto_tap(
     let (x, y) = (latest.car.x, latest.car.y);
     let mut near: Vec<_> = latest.cars.iter().filter(|c| !c.tapped).collect();
     near.sort_by(|a, b| (a.x - x).hypot(a.y - y).total_cmp(&(b.x - x).hypot(b.y - y)));
-    let mut g = sim.0.lock();
     for car in near.iter().take(tap.0) {
-        let _ = g.world.tap(car.id);
+        sim.0.send(Command::Tap(car.id));
         focus.selected = Some(car.id);
     }
-    if let (Some(bus), Some(id)) = (std::env::var("HACARS_BUS").ok().and_then(|b| b.parse().ok()), focus.selected) {
-        g.world.set_active(id);
-        g.world.view_bus(can_core::BusId(bus));
+    // Tapping shows the new car's bus, but the console stays with the old one.
+    if let Some(id) = latest.active {
+        sim.0.send(Command::View(id));
     }
-    if let Some(frame) = std::env::var("HACARS_FLOOD").ok().and_then(|f| parse_frame(&f).ok()) {
-        let now = g.world.now();
-        if let Some(full) = g.world.active_full_mut() {
-            let period = Duration::from_millis(5);
-            let job = TxJob { frame, period, next_due: now, counter: None, checksum: None, auth: None, sent: 0 };
-            full.viewed_tx_mut().start(job, now);
-        }
+    let mut viewed = latest.viewed();
+    if let (Some(bus), Some(id)) = (std::env::var("HACARS_BUS").ok().and_then(|b| b.parse().ok()), focus.selected) {
+        let bus = can_core::BusId(bus);
+        sim.0.send(Command::View(id));
+        sim.0.send(Command::ViewBus(bus));
+        viewed = Some((id, bus));
+    }
+    let flood = std::env::var("HACARS_FLOOD").ok().and_then(|f| parse_frame(&f).ok());
+    if let (Some(frame), Some((car, bus))) = (flood, viewed) {
+        let (period, next_due) = (Duration::from_millis(5), latest.car.now);
+        let job = TxJob { frame, period, next_due, counter: None, checksum: None, auth: None, sent: 0 };
+        sim.0.send(Command::Transmit { car, bus, command: TxCommand::Start(Box::new(job)) });
     }
     commands.remove_resource::<AutoTap>();
 }
@@ -234,35 +243,34 @@ fn parse_uds(spec: &str) -> Option<VecDeque<(Target, Vec<u8>)>> {
         .collect()
 }
 
-fn auto_crack(time: Res<Time>, sim: Res<Sim>, capture: Res<Capture>, mut ui: ResMut<UiState>, mut done: Local<bool>) {
+fn auto_crack(
+    time: Res<Time>,
+    door: Res<Shortcut>,
+    capture: Res<Capture>,
+    mut ui: ResMut<UiState>,
+    mut done: Local<bool>,
+) {
     if *done || time.elapsed_secs() < 6.0 {
         return;
     }
     *done = true;
-    let key = sim.0.lock().world.active_full().map(|f| f.vehicle.network_key());
-    if let Some(key) = key {
+    if let Some(key) = door.0.network_key() {
         crack_selected(&capture, &mut ui, key);
     }
 }
 
-fn auto_uds(time: Res<Time>, mut plan: ResMut<AutoUds>, sim: Res<Sim>) {
+fn auto_uds(time: Res<Time>, mut plan: ResMut<AutoUds>, sim: Res<Sim>, latest: Res<Latest>) {
     if time.elapsed_secs() < plan.1 {
         return;
     }
     plan.1 = time.elapsed_secs() + 0.5;
     let Some((target, request)) = plan.0.pop_front() else { return };
-    let mut g = sim.0.lock();
-    let now = g.world.now();
-    if let Some(full) = g.world.active_full_mut() {
-        let tester = &mut full.viewed_tx_mut().tester;
-        match (target, &request[..]) {
-            (Target::Ecu(ecu), &[0, page]) => {
-                let first = u16::from(page) << 8;
-                tester.scan(ecu, first..=first | 0xFF, now);
-            }
-            _ => tester.request(target, &request, now),
-        }
-    }
+    let Some((car, bus)) = latest.viewed() else { return };
+    let command = match (target, &request[..]) {
+        (Target::Ecu(ecu), &[0, page]) => DiagCommand::Scan(ecu, page),
+        _ => DiagCommand::Request(target, request),
+    };
+    sim.0.send(Command::Transmit { car, bus, command: TxCommand::Diag(command) });
 }
 
 #[derive(Resource)]
@@ -351,6 +359,7 @@ fn take_shots(
     mut ui: ResMut<UiState>,
     mut game: ResMut<Game>,
     mut notes: ResMut<TapNotes>,
+    door: Res<Shortcut>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let t = time.elapsed_secs();
@@ -396,10 +405,7 @@ fn take_shots(
                 plan.moved = true;
             }
             View::Debrief => {
-                let n = game.active.as_ref().map_or(0, |a| a.done.len());
-                for i in 0..n {
-                    game.record(i, Verdict::Correct);
-                }
+                door.0.solve();
             }
         }
     }

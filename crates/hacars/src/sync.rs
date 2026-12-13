@@ -9,10 +9,12 @@ use std::sync::Arc;
 
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
-use can_core::{BusEvent, BusId};
+use can_core::{BusEvent, BusId, SimTime};
+use hacars_world::link::{BridgeStatus, Link, News, TapInfo, Update as SimUpdate};
+use hacars_world::session::{MissionState, SimControl};
 
+use crate::camera::Focus;
 use crate::sim::roads::RoadNetwork;
-use crate::sim::runner::{BridgeStatus, SimControl, SimHandle};
 use crate::sim::tester::{Exchange, Target};
 use crate::sim::traffic::{BusMeter, CanLog, Diff, HISTORY, IdTable};
 use crate::sim::transmit::TxJobView;
@@ -23,23 +25,14 @@ pub const LOG_CAPACITY: usize = 50_000;
 /// How often the rates on screen change, in real seconds.
 const RATE_REFRESH_SECS: f32 = 0.5;
 
+/// The session being played, wherever it runs.
 #[derive(Resource)]
-pub struct Sim(pub SimHandle);
+pub struct Sim(pub Box<dyn Link>);
 
 #[derive(Resource)]
 pub struct NetRes(pub Arc<RoadNetwork>);
 
-/// A tapped car, as the tap manager lists it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TapInfo {
-    pub id: CarId,
-    /// A mission's tap, which can't be removed.
-    pub locked: bool,
-    /// The player isn't told which car it's on.
-    pub anonymous: bool,
-}
-
-/// The most recent state, copied out of the sim thread.
+/// The most recent state, as the session told it.
 #[derive(Resource)]
 pub struct Latest {
     /// The tapped car being viewed (all zeros if there's none).
@@ -51,8 +44,15 @@ pub struct Latest {
     pub active: Option<CarId>,
     /// The car the camera follows when none is selected: normally the viewed one.
     pub watched: Option<CarId>,
-    /// A getaway car has reached the expressway.
-    pub escaped: bool,
+    /// The cars a fleet mission lists for the player.
+    pub roster: Vec<CarId>,
+    /// When the getaway car makes for the expressway.
+    pub flees_at: Option<SimTime>,
+    /// How far the mission is, and what has happened in it. `game.rs` takes both.
+    pub mission: Option<MissionState>,
+    pub news: Vec<News>,
+    /// Which game this is (see [`SimUpdate::run`]).
+    run: u32,
     pub control: SimControl,
     pub bridges: Vec<BridgeStatus>,
     pub events_dropped: u64,
@@ -122,7 +122,7 @@ impl Latest {
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FrameSet {
-    /// Copy state out of the sim thread.
+    /// Get the latest from the session.
     Pull,
     /// Load what the player has chosen to play, and build its city if it's another one.
     Start,
@@ -140,7 +140,11 @@ impl Plugin for SyncPlugin {
             taps: Vec::new(),
             active: None,
             watched: None,
-            escaped: false,
+            roster: Vec::new(),
+            flees_at: None,
+            mission: None,
+            news: Vec::new(),
+            run: 0,
             control: SimControl::default(),
             bridges: Vec::new(),
             events_dropped: 0,
@@ -167,36 +171,19 @@ fn pull(
     mut latest: ResMut<Latest>,
     mut capture: ResMut<Capture>,
     mut others: ResMut<OtherTaps>,
+    mut focus: ResMut<Focus>,
     mut meter: Local<BusMeter>,
     mut next_refresh: Local<f32>,
 ) {
-    let (car, cars, taps, active, control, bridges, events, dropped, tx_jobs, (diag_log, keeping_alive)) = {
-        let mut g = sim.0.lock();
-        let tx_jobs = g.world.active_full().map(|f| f.viewed_tx().views()).unwrap_or_default();
-        let tester = g.world.active_full().map(|f| &f.viewed_tx().tester);
-        let diag = tester.map(|t| (t.log().cloned().collect(), t.keeping_alive())).unwrap_or_default();
-        let anonymous = g.world.anonymous_taps();
-        let taps: Vec<TapInfo> = g
-            .world
-            .cars()
-            .iter()
-            .filter(|c| c.tapped())
-            .map(|c| TapInfo { id: c.id, locked: c.locked, anonymous })
-            .collect();
-        (latest.watched, latest.escaped) = (g.world.watched(), g.world.target_escaped());
-        (
-            g.world.active_snapshot(),
-            g.world.views(),
-            taps,
-            g.world.active(),
-            g.control.clone(),
-            g.bridges.clone(),
-            std::mem::take(&mut g.events),
-            g.events_dropped,
-            tx_jobs,
-            diag,
-        )
-    };
+    let update = sim.0.update();
+    let SimUpdate { car, taps, active, events, .. } = update;
+    if update.run != latest.run {
+        latest.run = update.run;
+        if active.is_none() {
+            // Nothing to follow yet: look at the first car on the list.
+            focus.selected = update.roster.first().copied();
+        }
+    }
 
     // Switching taps or buses: park the old capture, bring back the new one's.
     let viewed = active.map(|id| (id, car.bus));
@@ -255,13 +242,18 @@ fn pull(
         }
     }
     latest.car = car;
-    latest.cars = cars;
     latest.taps = taps;
     latest.active = active;
-    latest.control = control;
-    latest.bridges = bridges;
-    latest.events_dropped = dropped;
-    latest.tx_jobs = tx_jobs;
-    latest.diag_log = diag_log;
-    latest.keeping_alive = keeping_alive;
+    latest.cars = update.cars;
+    latest.watched = update.watched;
+    latest.roster = update.roster;
+    latest.flees_at = update.flees_at;
+    latest.mission = update.mission;
+    latest.news.extend(update.news);
+    latest.control = update.control;
+    latest.bridges = update.bridges;
+    latest.events_dropped = update.events_dropped;
+    latest.tx_jobs = update.tx_jobs;
+    latest.diag_log = update.diag_log;
+    latest.keeping_alive = update.keeping_alive;
 }

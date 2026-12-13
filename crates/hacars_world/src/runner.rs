@@ -9,9 +9,9 @@
 //! carries whichever bus the console shows; with more, each interface carries
 //! the bus of the same number on the car being viewed.
 //!
-//! Bevy systems lock [`SimShared`] once per frame to read a snapshot, take the
-//! new bus events and change the controls. The sim thread holds the lock only
-//! for the few microseconds a step takes.
+//! [`SimHandle`] is the [`Link`] to a session in the same process. It locks the
+//! session to pass on a command, and once per frame for an update. The sim thread
+//! holds the lock only for the few microseconds a step takes.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 use can_bridge::{BridgeStats, SocketCanBridge};
 use can_core::{BusEvent, BusId, NodeId};
 
-use super::world::{CarId, World};
+use crate::link::{BridgeStatus, Command, Link, Update};
+use crate::session::Session;
+use crate::sim::world::CarId;
 
 pub const STEP: Duration = Duration::from_millis(1);
 /// Most sim steps per loop iteration, so a long stall can't freeze the thread.
@@ -28,58 +30,19 @@ const MAX_CATCH_UP_STEPS: u32 = 250;
 /// Most events buffered for the UI. Past this, the oldest are dropped.
 const MAX_BUFFERED_EVENTS: usize = 200_000;
 
-pub const SPEEDS: [f64; 6] = [0.1, 0.25, 0.5, 1.0, 2.0, 4.0];
+/// How often the mission looks at the car, in wall-clock time.
+const GOAL_TICK: Duration = Duration::from_millis(10);
+/// The longest time a mission counts at once, so that a stall proves nothing.
+const MAX_GOAL_TICK: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct SimControl {
-    pub paused: bool,
-    /// Sim seconds per wall-clock second.
-    pub speed: f64,
-    /// Steps of 1 ms still to run while paused (single-step button).
-    pub pending_steps: u32,
-    /// Forces 1x speed, for exact timing with real tools.
-    pub realtime_lock: bool,
-    shutdown: bool,
-}
-
-impl Default for SimControl {
-    fn default() -> Self {
-        Self { paused: false, speed: 1.0, pending_steps: 0, realtime_lock: false, shutdown: false }
-    }
-}
-
-impl SimControl {
-    pub fn effective_speed(&self) -> f64 {
-        if self.realtime_lock { 1.0 } else { self.speed }
-    }
-
-    pub fn faster(&mut self) {
-        if let Some(&s) = SPEEDS.iter().find(|&&s| s > self.speed + 1e-9) {
-            self.speed = s;
-        }
-    }
-
-    pub fn slower(&mut self) {
-        if let Some(&s) = SPEEDS.iter().rev().find(|&&s| s < self.speed - 1e-9) {
-            self.speed = s;
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum BridgeStatus {
-    Connected { iface: String, stats: BridgeStats },
-    Unavailable { iface: String, error: String },
-}
-
-pub struct SimShared {
-    pub world: World,
-    pub control: SimControl,
+struct SimShared {
+    session: Session,
     /// Bus events not yet taken by the UI, with the tapped car each came from.
-    pub events: Vec<(CarId, BusEvent)>,
-    pub events_dropped: u64,
+    events: Vec<(CarId, BusEvent)>,
+    events_dropped: u64,
     /// One per requested interface. Empty if the bridge is off.
-    pub bridges: Vec<BridgeStatus>,
+    bridges: Vec<BridgeStatus>,
+    shutdown: bool,
 }
 
 /// The bus that interface number `i` of `count` carries while `viewed` is the
@@ -96,7 +59,7 @@ pub struct SimHandle {
 impl SimHandle {
     /// Starts the sim thread. The viewed car's buses are bridged to `ifaces`
     /// (see [`bridged_bus`]); each status records how that went.
-    pub fn spawn(world: World, ifaces: Vec<String>) -> Self {
+    pub fn spawn(session: Session, ifaces: Vec<String>) -> Self {
         let (bridges, statuses) = ifaces
             .into_iter()
             .map(|iface| match SocketCanBridge::open(&iface) {
@@ -105,11 +68,11 @@ impl SimHandle {
             })
             .unzip();
         let shared = Arc::new(Mutex::new(SimShared {
-            world,
-            control: SimControl::default(),
+            session,
             events: Vec::new(),
             events_dropped: 0,
             bridges: statuses,
+            shutdown: false,
         }));
         let thread_shared = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
@@ -119,23 +82,71 @@ impl SimHandle {
         Self { shared, thread: Some(thread) }
     }
 
-    pub fn lock(&self) -> MutexGuard<'_, SimShared> {
+    fn lock(&self) -> MutexGuard<'_, SimShared> {
         lock(&self.shared)
     }
 
-    /// Swaps in a new world (for a new mission), dropping traffic the UI
-    /// hasn't taken yet. The bridges stay open.
-    pub fn restart(&self, world: World) {
+    /// A way round the link for developer tools, which know the answers.
+    pub fn backdoor(&self) -> Backdoor {
+        Backdoor(Arc::clone(&self.shared))
+    }
+}
+
+impl Link for SimHandle {
+    fn send(&self, command: Command) {
         let mut g = self.lock();
-        g.world = world;
-        g.events.clear();
-        g.control.pending_steps = 0;
+        let run = g.session.run;
+        g.session.handle(command);
+        if g.session.run != run {
+            g.events.clear(); // they're from the world that was left
+        }
+    }
+
+    fn update(&self) -> Update {
+        let mut g = self.lock();
+        let g = &mut *g;
+        let world = &g.session.world;
+        let tx = world.active_full().map(|f| f.viewed_tx());
+        Update {
+            run: g.session.run,
+            car: world.active_snapshot(),
+            cars: world.views(),
+            taps: g.session.taps(),
+            active: world.active(),
+            watched: world.watched(),
+            roster: world.roster().to_vec(),
+            flees_at: g.session.flees_at,
+            mission: g.session.mission.clone(),
+            control: g.session.control.clone(),
+            bridges: g.bridges.clone(),
+            tx_jobs: tx.map(|tx| tx.views()).unwrap_or_default(),
+            diag_log: tx.map(|tx| tx.tester.log().cloned().collect()).unwrap_or_default(),
+            keeping_alive: tx.and_then(|tx| tx.tester.keeping_alive()),
+            events: std::mem::take(&mut g.events),
+            events_dropped: g.events_dropped,
+            news: std::mem::take(&mut g.session.news),
+        }
+    }
+}
+
+/// See [`SimHandle::backdoor`].
+pub struct Backdoor(Arc<Mutex<SimShared>>);
+
+impl Backdoor {
+    /// The network key of the viewed car.
+    pub fn network_key(&self) -> Option<[u8; 16]> {
+        lock(&self.0).session.world.active_full().map(|f| f.vehicle.network_key())
+    }
+
+    /// Solves every objective of the mission.
+    pub fn solve(&self) {
+        lock(&self.0).session.solve();
     }
 }
 
 impl Drop for SimHandle {
     fn drop(&mut self) {
-        self.lock().control.shutdown = true;
+        self.lock().shutdown = true;
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -149,6 +160,7 @@ fn lock(shared: &Mutex<SimShared>) -> MutexGuard<'_, SimShared> {
 
 fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>) {
     let mut last = Instant::now();
+    let mut uncounted = Duration::ZERO;
     let mut owed = Duration::ZERO;
     let mut step_events = Vec::new();
     let mut bridged = Vec::new();
@@ -157,18 +169,18 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>)
     loop {
         std::thread::sleep(Duration::from_micros(500));
         let mut g = lock(&shared);
-        if g.control.shutdown {
+        if g.shutdown {
             return;
         }
 
         let now = Instant::now();
         let wall = now - last;
         last = now;
-        let steps = if g.control.paused {
+        let steps = if g.session.control.paused {
             owed = Duration::ZERO;
-            std::mem::take(&mut g.control.pending_steps)
+            std::mem::take(&mut g.session.control.pending_steps)
         } else {
-            owed += wall.mul_f64(g.control.effective_speed());
+            owed += wall.mul_f64(g.session.control.effective_speed());
             let n = (owed.as_nanos() / STEP.as_nanos()) as u32;
             owed -= STEP * n;
             if n > MAX_CATCH_UP_STEPS {
@@ -178,14 +190,14 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>)
         };
 
         for _ in 0..steps {
-            let viewed = g.world.viewed();
+            let viewed = g.session.world.viewed();
             let count = bridges.len();
             for (i, slot) in bridges.iter_mut().enumerate() {
                 let Some(b) = slot else { continue };
                 let result = b.receive(&mut received);
                 for frame in received.drain(..) {
                     if let Some((_, bus)) = viewed {
-                        g.world.inject_active(bridged_bus(i, count, bus), frame, NodeId::EXTERNAL);
+                        g.session.world.inject_active(bridged_bus(i, count, bus), frame, NodeId::EXTERNAL);
                     }
                 }
                 if let Err(e) = result {
@@ -196,7 +208,7 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>)
 
             // (Each tapped car's transmitter injects the player's frames
             // inside the step, so they compete with the ECUs' own frames.)
-            g.world.step(STEP, &mut step_events);
+            g.session.step(STEP, &mut step_events);
 
             for (i, slot) in bridges.iter_mut().enumerate() {
                 let (Some(b), Some((car, bus))) = (&mut *slot, viewed) else { continue };
@@ -209,6 +221,12 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>)
                 }
             }
             g.events.append(&mut step_events);
+        }
+
+        uncounted += wall;
+        if uncounted >= GOAL_TICK {
+            g.session.tick(uncounted.min(MAX_GOAL_TICK));
+            uncounted = Duration::ZERO;
         }
 
         if g.events.len() > MAX_BUFFERED_EVENTS {
@@ -227,27 +245,38 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link::{Play, Start, TimeCommand};
     use crate::sim::roads::RoadNetwork;
-    use crate::sim::scenario::Scenario;
+    use crate::sim::scenario::MissionCar;
 
-    fn car() -> World {
-        Scenario::Driving.build(&Arc::new(RoadNetwork::city(1)), 1, None, 5)
+    fn playing(play: Play) -> Session {
+        let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1, 1, 0);
+        session.handle(Command::Start(Start { city: 1, seed: 3, traffic: 5, play }));
+        session
     }
 
+    fn car() -> Session {
+        playing(Play::Sandbox { car: MissionCar::Sparrow, makes_seed: 0 })
+    }
+
+    /// Through the link and nothing else, as a player would.
     #[test]
-    fn speed_steps() {
-        let mut c = SimControl::default();
-        c.faster();
-        assert_eq!(c.speed, 2.0);
-        c.faster();
-        c.faster();
-        assert_eq!(c.speed, 4.0);
-        for _ in 0..10 {
-            c.slower();
-        }
-        assert_eq!(c.speed, 0.1);
-        c.realtime_lock = true;
-        assert_eq!(c.effective_speed(), 1.0);
+    fn a_player_needs_only_the_link() {
+        let handle = SimHandle::spawn(car(), Vec::new());
+        let link: &dyn Link = &handle;
+        std::thread::sleep(Duration::from_millis(100));
+        let first = link.update();
+        assert!(!first.events.is_empty() && first.active.is_some() && first.mission.is_none());
+        let play = Play::Mission { id: "a1-first-tap".into(), makes_seed: 1 };
+        link.send(Command::Time(TimeCommand::Pause(true)));
+        std::thread::sleep(Duration::from_millis(20));
+        link.send(Command::Start(Start { city: 1, seed: 3, traffic: 5, play }));
+        link.send(Command::Hint(0));
+        let next = link.update();
+        assert!(next.run == first.run + 1 && next.events.is_empty() && next.control.paused);
+        assert_eq!(next.mission.unwrap().hints[0], 1);
+        assert_eq!(next.news, [crate::link::News::Hint]);
+        assert!(link.update().news.is_empty(), "told once");
     }
 
     #[test]
@@ -257,19 +286,19 @@ mod tests {
         let t1 = {
             let mut g = handle.lock();
             assert!(!g.events.is_empty(), "traffic flows");
-            g.control.paused = true;
-            g.world.now()
+            g.session.control.paused = true;
+            g.session.world.now()
         };
         std::thread::sleep(Duration::from_millis(50));
         let t2 = {
             let mut g = handle.lock();
-            g.control.pending_steps = 10;
-            g.world.now()
+            g.session.control.pending_steps = 10;
+            g.session.world.now()
         };
         // The thread may have run one more batch before it saw the pause.
         assert!(t2 - t1 <= Duration::from_millis(MAX_CATCH_UP_STEPS as u64));
         std::thread::sleep(Duration::from_millis(50));
-        let t3 = handle.lock().world.now();
+        let t3 = handle.lock().session.world.now();
         assert_eq!(t3 - t2, Duration::from_millis(10), "single steps while paused");
     }
 
@@ -289,13 +318,13 @@ mod tests {
     }
 
     /// The real bridge, end to end. Needs vcan0 (`scripts/setup-vcan.sh`) and
-    /// can-utils: `cargo test -p hacars vcan -- --ignored --nocapture`.
+    /// can-utils: `cargo test -p hacars_world vcan -- --ignored --nocapture`.
     /// cangen floods "left indicator" while the game's own traffic goes out.
     #[test]
     #[ignore]
     fn vcan_round_trip() {
-        let world = Scenario::Parked.build(&Arc::new(RoadNetwork::city(1)), 3, None, 5);
-        let handle = SimHandle::spawn(world, vec!["vcan0".into()]);
+        let parked = playing(Play::Mission { id: "a1-lights".into(), makes_seed: 1 });
+        let handle = SimHandle::spawn(parked, vec!["vcan0".into()]);
         std::thread::sleep(Duration::from_millis(500));
         assert!(matches!(handle.lock().bridges[0], BridgeStatus::Connected { .. }), "is vcan0 up?");
         handle.lock().events.clear();
@@ -307,7 +336,7 @@ mod tests {
         let start = std::time::Instant::now();
         while start.elapsed() < Duration::from_millis(2200) {
             std::thread::sleep(Duration::from_millis(1));
-            lit += handle.lock().world.active_snapshot().outputs.left_blinking as u32;
+            lit += handle.lock().session.world.active_snapshot().outputs.left_blinking as u32;
             samples += 1;
         }
         cangen.wait().unwrap();

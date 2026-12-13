@@ -40,16 +40,17 @@ use bevy_egui::egui::output::OutputEvent;
 use bevy_egui::egui::{self, LayerId, RichText, Ui, UiBuilder};
 use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPrimaryContextPass, PrimaryEguiContext};
 use can_core::{BusEvent, CanId};
+use hacars_world::link::{BridgeStatus, Command, TimeCommand, TxCommand};
+use hacars_world::runner::bridged_bus;
+use hacars_world::session::SPEEDS;
 use vehicle_sim::ids::{Alert, AlertKind};
 
 use crate::audio::Cue;
 use crate::camera::{CameraRig, Focus, MainCamera};
-use crate::controls::{self, TimeCommand};
 use crate::game::{DriverSeat, Game};
 use crate::mission::data::Tool;
 use crate::mission::progress::PlayerSignal;
 use crate::settings::Settings;
-use crate::sim::runner::{BridgeStatus, SPEEDS, bridged_bus};
 use crate::sync::{Capture, Latest, Sim};
 
 pub struct UiPlugin;
@@ -306,37 +307,19 @@ fn draw_ui(
     fleet::selection_card(&ctx, view, card_at, &latest, &mut focus, &notes, game.can_tap(), &mut world_commands);
     fleet::tap_manager(&ctx, &latest, &mut focus, &mut notes, game.can_tap(), &mut world_commands);
 
-    if !commands.is_empty() || !tx_commands.is_empty() || !world_commands.is_empty() {
-        let mut g = sim.0.lock();
-        for c in commands {
-            controls::apply(&mut g.control, c);
+    if !world_commands.is_empty() {
+        state.frozen = None; // it belongs to the bus being left
+    }
+    for command in commands {
+        sim.0.send(Command::Time(command));
+    }
+    if let Some((car, bus)) = latest.viewed() {
+        for command in tx_commands {
+            sim.0.send(Command::Transmit { car, bus, command });
         }
-        let now = g.world.now();
-        if let Some(full) = g.world.active_full_mut() {
-            for c in tx_commands {
-                tools::apply_tx(full.viewed_tx_mut(), now, c);
-            }
-        }
-        for c in world_commands {
-            state.frozen = None; // it belongs to the bus being left
-            let result = match c {
-                fleet::WorldCommand::Tap(id) => g.world.tap(id).map(|()| {
-                    g.world.set_active(id);
-                }),
-                fleet::WorldCommand::Untap(id) => g.world.untap(id),
-                fleet::WorldCommand::ViewBus(bus) => {
-                    g.world.view_bus(bus);
-                    Ok(())
-                }
-                fleet::WorldCommand::View(id) => {
-                    g.world.set_active(id);
-                    Ok(())
-                }
-            };
-            if let Err(e) = result {
-                game.notice = Some(e);
-            }
-        }
+    }
+    for command in world_commands.into_iter().chain(game.requests.drain(..)) {
+        sim.0.send(command);
     }
 
     // The primer's lessons don't need the pedals.
@@ -393,7 +376,7 @@ fn tap_panel(
     state: &mut UiState,
     game: &mut Game,
     clear: &mut bool,
-    tx_commands: &mut Vec<tools::TxCommand>,
+    tx_commands: &mut Vec<TxCommand>,
 ) {
     let tools = game.tools();
     ui.horizontal(|ui| {

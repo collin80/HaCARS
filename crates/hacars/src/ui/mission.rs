@@ -5,21 +5,21 @@ use bevy_egui::egui::{self, RichText, Ui};
 use super::fleet::{TapNotes, describe as describe_car};
 use super::story::{choice, story};
 use super::{DIM, Tab, UiState, bad, good, lessons, warn};
+use hacars_world::link::Answer;
+use hacars_world::session::Failure;
+
 use crate::camera::Focus;
-use crate::game::{Failure, Game, Start};
-use crate::mission::data::{Check, Goal, semantic};
-use crate::mission::grade::{Verdict, describe};
+use crate::game::{Game, Start};
+use crate::mission::data::{Check, Goal};
 use crate::sim::world::CarId;
 use crate::sync::{Capture, Latest};
 
 /// Things the card asks for, applied once drawing is done.
 enum Action {
     Check(usize),
-    /// Report this car (and whether it's tapped) as the answer.
-    Report(usize, Option<CarId>, bool),
+    Answer(usize, Answer),
     Select(CarId),
     Hint(usize),
-    Correct(usize),
     OpenTab(Tab),
     Debrief,
     Start(Start),
@@ -45,7 +45,7 @@ pub(super) fn mission_card(
     };
     let Some(active) = game.active.as_mut() else { return };
     let mut answers = std::mem::take(&mut active.answers);
-    let active = active.clone();
+    let active = active.state.clone();
     let mut actions = Vec::new();
 
     let title = ui.heading(&mission.title).rect.height();
@@ -88,7 +88,7 @@ pub(super) fn mission_card(
             });
             ui.add_space(6.0);
         }
-        if let Some(at) = game.flees_at.filter(|_| active.failed.is_none() && !active.finished) {
+        if let Some(at) = latest.flees_at.filter(|_| active.failed.is_none() && !active.finished) {
             let left = at.as_secs_f64() - latest.car.now.as_secs_f64();
             if left > 0.0 {
                 let left = left.ceil() as u32;
@@ -97,8 +97,8 @@ pub(super) fn mission_card(
                 ui.colored_label(bad(), "It's on its way to the expressway!");
             }
         }
-        if !game.roster.is_empty() {
-            roster(ui, &game.roster, latest, focus, &mut actions);
+        if !latest.roster.is_empty() {
+            roster(ui, &latest.roster, latest, focus, &mut actions);
             ui.add_space(6.0);
         }
         for (i, objective) in mission.objectives.iter().enumerate() {
@@ -152,7 +152,7 @@ pub(super) fn mission_card(
                             let Some(id) = latest.active else { return };
                             ui.label(format!("The console shows {}.", notes.name(id)));
                             if ui.button("This one is on the blue sedan").clicked() {
-                                actions.push(Action::Report(i, Some(id), true));
+                                actions.push(Action::Answer(i, Answer::Car(Some(id))));
                             }
                         });
                     }
@@ -164,13 +164,13 @@ pub(super) fn mission_card(
                                 None => ui.weak("No car selected"),
                             };
                             if ui.add_enabled(car.is_some(), egui::Button::new("Report this car")).clicked() {
-                                actions.push(Action::Report(i, car.map(|c| c.id), car.is_some_and(|c| c.tapped)));
+                                actions.push(Action::Answer(i, Answer::Car(car.map(|c| c.id))));
                             }
                         });
                     }
                     Check::FlipBits(target) => {
                         if state.lesson.byte == *target {
-                            actions.push(Action::Correct(i));
+                            actions.push(Action::Answer(i, Answer::Bits(*target)));
                         }
                         ui.weak("Use the switches above.");
                     }
@@ -283,11 +283,10 @@ pub(super) fn mission_card(
     }
     for action in actions {
         match action {
-            Action::Check(i) => game.check(i, &state.editor, |id| capture.ids.get(id).map(|s| s.last)),
-            Action::Report(i, car, tapped) => game.report(i, car, tapped),
+            Action::Check(i) => game.answer_typed(i),
+            Action::Answer(i, answer) => game.answer(i, answer),
             Action::Select(id) => focus.selected = Some(id),
-            Action::Hint(i) => game.reveal_hint(i),
-            Action::Correct(i) => game.record(i, Verdict::Correct),
+            Action::Hint(i) => game.ask_hint(i),
             Action::OpenTab(tab) => state.tab = tab,
             Action::Debrief => {
                 if let Some(a) = game.active.as_mut() {
@@ -362,7 +361,7 @@ pub(super) fn mission_list(ui: &mut Ui, game: &Game, height: f32) -> Option<Stri
                         ui.colored_label(DIM, "locked");
                     }
                     ui.label(&m.title);
-                    let current = game.active.as_ref().is_some_and(|a| a.id == m.id);
+                    let current = game.active.as_ref().is_some_and(|a| a.state.id == m.id);
                     let label = if current { "Restart" } else { "Start" };
                     if ui
                         .add_enabled(unlocked, egui::Button::new(label))
@@ -411,6 +410,7 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
     }
     let Some(mission) = game.mission().cloned() else { return };
     let hints = game.progress.hints_used.get(&mission.id).copied().unwrap_or(0);
+    let truths = active.state.truths.clone();
     let next = game.next_mission();
     let mut open = true;
     let mut close = false;
@@ -427,22 +427,10 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
             ui.colored_label(good(), RichText::new("Mission complete").strong().size(18.0));
             ui.add_space(4.0);
             ui.label(&mission.debrief);
-            let truths: Vec<String> = mission
-                .objectives
-                .iter()
-                .filter_map(|o| match &o.check {
-                    Check::FindSignal(names) => Some(names),
-                    _ => None,
-                })
-                .flatten()
-                .filter_map(|n| semantic(n))
-                .filter_map(|s| game.layout.find(s))
-                .map(|(msg, def)| describe(msg, def))
-                .collect();
             if !truths.is_empty() {
                 ui.add_space(6.0);
                 ui.strong("The real definition");
-                for t in truths {
+                for t in &truths {
                     ui.monospace(t);
                 }
             }

@@ -226,8 +226,6 @@ pub struct CarSnapshot {
     pub dashboard: bool,
     /// Injection and rejection tallies, for the Transmit tool's feedback.
     pub stats: VehicleStats,
-    /// The key behind its authenticated messages, for grading. Never shown.
-    pub network_key: Option<[u8; 16]>,
 }
 
 /// How a driver drives.
@@ -855,9 +853,10 @@ impl World {
 
     /// Limits the viewed car's tap to one of its buses.
     pub fn restrict_tap(&mut self, bus: BusId) {
-        if self.view_bus(bus)
-            && let Some(full) = self.active_full_mut()
-        {
+        if !self.view_bus(bus) {
+            return;
+        }
+        if let Some(full) = self.active_full_mut() {
             full.only_bus = Some(bus);
         }
     }
@@ -881,6 +880,12 @@ impl World {
 
     pub fn active_full(&self) -> Option<&FullCar> {
         self.car(self.active?)?.full()
+    }
+
+    /// The player's transmitter on one bus of a tapped car, if the tap reaches it.
+    pub fn transmitter(&mut self, id: CarId, bus: BusId) -> Option<&mut Transmitter> {
+        let full = self.car_mut(id)?.full.as_deref_mut()?;
+        if full.reaches(bus) { full.tx.get_mut(bus.index()) } else { None }
     }
 
     /// Puts a frame on one of the viewed car's buses, as if from `origin`.
@@ -1028,7 +1033,8 @@ impl World {
             let limit = net.lane(next).speed_limit_kph / 3.6 * p.speed.min(1.0);
             v_target = v_target.min((limit * limit + 2.0 * COMFORT_DECEL * d_end).sqrt());
             // The first car on the lanes ahead.
-            if !leader_found && let Some(&(s2, j)) = self.occupancy[next].first() {
+            let first = self.occupancy[next].first().filter(|_| !leader_found);
+            if let Some(&(s2, j)) = first {
                 leader_found = true;
                 obstruct(d_end + s2 - CAR_LENGTH, self.cars[j].v, "leader ahead");
             }
@@ -1180,9 +1186,7 @@ impl World {
         }
         let lead = (car.v * 3.0).max(30.0);
         let to_end = len - car.s;
-        if to_end < lead
-            && let Some(&next) = car.route.front()
-        {
+        if let Some(&next) = car.route.front().filter(|_| to_end < lead) {
             let next_lane = net.lane(next);
             if let Some(turn) = next_lane.turn() {
                 return dir(turn);
@@ -1299,7 +1303,6 @@ impl World {
             snap.bus_busy = full.vehicle.bus(full.bus).map_or(Duration::ZERO, |b| b.stats().busy);
             snap.player_driving = matches!(full.driver, Driver::Player(_));
             snap.stats = *full.vehicle.stats();
-            snap.network_key = Some(full.vehicle.network_key());
         }
         snap
     }
@@ -1393,7 +1396,7 @@ mod tests {
                 let prev = lane_of.insert(car.id, car.lane).unwrap();
                 if prev != car.lane
                     && net.lane(car.lane).is_connector()
-                    && let Some(Light::Red) = net.light_at_end(prev, t)
+                    && net.light_at_end(prev, t) == Some(Light::Red)
                     && net.light_at_end(prev, t - 1.0) == Some(Light::Red)
                 {
                     if car.personality.runs_reds {
