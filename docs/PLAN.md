@@ -200,7 +200,7 @@ hacars/
 | **M7** | Story & Polish | Campaign story layered onto missions, audio, day/night, save/load, settings, DBC export | Ready to show other people |
 | **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14) | Release builds on all three platforms |
 | **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Built 2026-12-12* | Everything in the game can be reached without command-line options or a restart |
-| **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Steps 1 to 3 of 6 done* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
+| **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Steps 1 to 4 of 6 done* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
 | **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Not scheduled* | A room of people can compete for an afternoon with nobody looking after the server |
 
 **M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
@@ -417,6 +417,13 @@ hacars/
   - **`Session`** has the world, the clock and the mission, and grades. The car's layout, VIN and network key stay in it. The real definitions of the signals come with the debrief, and not before.
   - Live objectives are now timed by the session's thread, 100 times a second, instead of once per drawn frame.
   - Readings are graded by the last frame the session put on the viewed bus, not by what the player's tools have captured.
+  - **Step 4: several clients in one session**, so far only in one process. The session keeps the taps, the mission, the save, the tap notes and the driver's seat. Each client has its own view, its own place in the traffic and its own news.
+    - The save (`Progress`) lives in the session while it's played. Clients send what they want written, and get the whole notebook back when it has changed. Only a client with a save slot writes it to disk.
+    - Live goals look at the mission's car, no matter who is looking at what. They used to look at the viewed one.
+    - The first to touch the controls gets the driver's seat. It's freed when they leave it or disconnect, and then nobody's foot is on a pedal.
+    - Removing a tap that a teammate is viewing asks again first. Periodic transmit jobs have numbers, so that two people can't stop each other's by accident.
+    - What teammates do to the clock, the seat and the mission shows in the status bar. `HACARS_TEAMMATE=1` connects a scripted one, to see all this.
+    - Left for step 5: a client that joins a game, or whose teammate starts another mission, has to follow it there, and leaving must not end it for the others.
   - Still given away, for M11 to deal with: the true state of the tapped car (the radar, plots and sounds use it), and `real_lamps` and `engine`, which tell a tapped car from the others. The mission files with their fixed answers are in the game as well.
 
 ---
@@ -612,7 +619,7 @@ Behind the title: the city with its traffic and a slow camera, with nothing tapp
 1. *(done)* **A crate without Bevy** for `sim/`, the mission data and the grading, say `hacars_world`. The story text can stay with it.
 2. *(done)* **Messages instead of locks.** One `Command` enum for everything a client can ask, and one `Update` with a snapshot and bus events. The GUI uses only these, through a trait with one implementation at first: the thread in the same process. Single player keeps working that way for good, with no server to start.
 3. *(done)* **The session moves to the world's side:** the active mission, its objectives, grading and hints. The client sends "my answer to objective 2 is 0x1A4" and gets right or wrong. Layout, VIN and key no longer leave it.
-4. **Several people in one session** (decided 2026-12-12). A player can be a team on several computers, so this is designed in from the start. Who has what:
+4. *(done)* **Several people in one session** (decided 2026-12-12). A player can be a team on several computers, so this is designed in from the start. Who has what:
 
    | Shared by the session | Each client's own |
    |---|---|

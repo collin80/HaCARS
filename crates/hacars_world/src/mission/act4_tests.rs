@@ -25,7 +25,7 @@ fn whos_who() {
         let blue: Vec<_> = views.iter().filter(|v| v.look.describe() == "blue sedan").map(|v| v.id).collect();
         assert_eq!(blue, [target], "the description fits one car");
         assert!(views.iter().all(|v| !v.tapped), "the pins would give it away");
-        assert_eq!((p.world.taps().len(), p.world.watched()), (5, Some(target)));
+        assert_eq!((p.world.taps().len(), p.world.watched_from(p.world.active())), (5, Some(target)));
         assert!(p.world.untap(target).is_err());
 
         // The largest difference seen in a minute.

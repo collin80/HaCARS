@@ -271,7 +271,7 @@ pub struct FullCar {
     pub vehicle: Vehicle,
     /// What the player is transmitting, per bus.
     pub tx: Vec<Transmitter>,
-    /// The bus the console shows while this car is the one being viewed.
+    /// The bus that whoever looks at this car sees first.
     pub bus: BusId,
     /// A mission's tap may reach only this one.
     only_bus: Option<BusId>,
@@ -285,7 +285,8 @@ impl FullCar {
         Box::new(Self { vehicle, tx, bus: BusId::default(), only_bus: None, workshop: None, driver })
     }
 
-    fn reaches(&self, bus: BusId) -> bool {
+    /// Whether the tap reaches this bus.
+    pub fn reaches(&self, bus: BusId) -> bool {
         bus.index() < self.tx.len() && self.only_bus.is_none_or(|only| only == bus)
     }
 
@@ -714,7 +715,7 @@ impl World {
         }
     }
 
-    /// Makes a tapped car the one the console shows.
+    /// Makes a tapped car the active one: where players begin.
     pub fn set_active(&mut self, id: CarId) -> bool {
         let ok = self.car(id).is_some_and(Car::tapped);
         if ok {
@@ -723,7 +724,7 @@ impl World {
         ok
     }
 
-    /// Switches the console to another bus of the viewed car.
+    /// Makes another bus of the active car the one where players begin.
     pub fn view_bus(&mut self, bus: BusId) -> bool {
         match self.active_full_mut() {
             Some(full) if full.reaches(bus) => {
@@ -746,10 +747,10 @@ impl World {
         self.anonymous_taps
     }
 
-    /// The car the camera and the radar gun follow: the viewed one, unless
-    /// the player isn't supposed to know which that is.
-    pub fn watched(&self) -> Option<CarId> {
-        if self.anonymous_taps { self.target } else { self.active }
+    /// The car that the camera and the radar gun of somebody viewing `car` follow:
+    /// that one, unless they aren't supposed to know which it is.
+    pub fn watched_from(&self, car: Option<CarId>) -> Option<CarId> {
+        if self.anonymous_taps { self.target } else { car }
     }
 
     /// When the target makes for the expressway, if it's going to.
@@ -868,7 +869,7 @@ impl World {
         }
     }
 
-    /// The car and the bus the console shows.
+    /// The active car and its bus.
     pub fn viewed(&self) -> Option<(CarId, BusId)> {
         Some((self.active?, self.active_full()?.bus))
     }
@@ -888,11 +889,27 @@ impl World {
         if full.reaches(bus) { full.tx.get_mut(bus.index()) } else { None }
     }
 
-    /// Puts a frame on one of the viewed car's buses, as if from `origin`.
-    pub fn inject_active(&mut self, bus: BusId, frame: CanFrame, origin: NodeId) {
-        if let Some(full) = self.active_full_mut().filter(|f| f.reaches(bus)) {
+    /// Puts a frame on one of a tapped car's buses, as if from `origin`.
+    pub fn inject(&mut self, id: CarId, bus: BusId, frame: CanFrame, origin: NodeId) {
+        let full = self.car_mut(id).and_then(|c| c.full.as_deref_mut());
+        if let Some(full) = full.filter(|f| f.reaches(bus)) {
             full.vehicle.inject_from(bus, frame, origin);
         }
+    }
+
+    /// The same for the active car.
+    pub fn inject_active(&mut self, bus: BusId, frame: CanFrame, origin: NodeId) {
+        if let Some(id) = self.active {
+            self.inject(id, bus, frame, origin);
+        }
+    }
+
+    /// The controls of the car the player is sitting in, if any.
+    pub fn player_input(&self) -> Option<&DriverInput> {
+        self.cars.iter().find_map(|car| match &car.full()?.driver {
+            Driver::Player(input) => Some(input),
+            Driver::Ai(_) => None,
+        })
     }
 
     /// Sets the controls of the car the player is sitting in, if any.
@@ -1255,13 +1272,18 @@ impl World {
             .collect()
     }
 
-    /// The tapped car the console is showing, in detail.
+    /// The active car, in detail.
     pub fn active_snapshot(&self) -> CarSnapshot {
-        let Some(car) = self.active.and_then(|id| self.car(id)) else {
+        self.snapshot(self.viewed())
+    }
+
+    /// A tapped car and one of its buses, in detail.
+    pub fn snapshot(&self, view: Option<(CarId, BusId)>) -> CarSnapshot {
+        let Some((car, bus)) = view.and_then(|(id, bus)| Some((self.car(id)?, bus))) else {
             return CarSnapshot { now: self.now, ..Default::default() };
         };
         // What can be seen from outside is the watched car's, what's on the bus the tapped one's.
-        let seen = self.watched().and_then(|id| self.car(id)).unwrap_or(car);
+        let seen = self.watched_from(Some(car.id)).and_then(|id| self.car(id)).unwrap_or(car);
         let pose = seen.pose(&self.net);
         let mut snap = CarSnapshot {
             now: self.now,
@@ -1298,9 +1320,9 @@ impl World {
                     reachable: full.reaches(BusId(i as u8)),
                 })
                 .collect();
-            snap.bus = full.bus;
+            snap.bus = bus;
             snap.alerts = full.vehicle.ids().map(|ids| ids.alerts().copied().collect());
-            snap.bus_busy = full.vehicle.bus(full.bus).map_or(Duration::ZERO, |b| b.stats().busy);
+            snap.bus_busy = full.vehicle.bus(bus).map_or(Duration::ZERO, |b| b.stats().busy);
             snap.player_driving = matches!(full.driver, Driver::Player(_));
             snap.stats = *full.vehicle.stats();
         }

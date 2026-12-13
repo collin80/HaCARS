@@ -3,11 +3,19 @@
 use bevy_egui::egui::{self, RichText, Vec2};
 use vehicle_sim::{GearSelector, TurnStalk};
 
+use hacars_world::link::Command;
+
 use crate::game::DriverSeat;
 use crate::sync::Latest;
 
 /// Draws the controls in the bottom-left corner of `view` (the 3-D view).
-pub(super) fn driver_seat(ctx: &egui::Context, view: egui::Rect, latest: &Latest, seat: &mut DriverSeat) {
+pub(super) fn driver_seat(
+    ctx: &egui::Context,
+    view: egui::Rect,
+    latest: &Latest,
+    seat: &mut DriverSeat,
+    commands: &mut Vec<Command>,
+) {
     egui::Area::new("seat".into())
         .pivot(egui::Align2::LEFT_BOTTOM)
         .fixed_pos(view.left_bottom() + egui::vec2(10.0, -10.0))
@@ -16,7 +24,22 @@ pub(super) fn driver_seat(ctx: &egui::Context, view: egui::Rect, latest: &Latest
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(view.width() - 40.0);
                 ui.spacing_mut().slider_width = (view.width() - 280.0).clamp(60.0, 200.0);
-                ui.strong("Driver's seat");
+                ui.horizontal(|ui| {
+                    ui.strong("Driver's seat");
+                    let driving = latest.seat.as_ref().and_then(|s| s.driver) == Some(latest.you);
+                    if let Some(mate) = latest.other_driver() {
+                        ui.label(format!("{} is driving", mate.name));
+                    } else if driving
+                        && latest.teammates().next().is_some()
+                        && ui.small_button("Leave it").on_hover_text("Let a teammate drive").clicked()
+                    {
+                        seat.leave();
+                        commands.push(Command::LeaveSeat);
+                    }
+                });
+                if latest.other_driver().is_some() {
+                    ui.disable();
+                }
                 let input = &mut seat.input;
                 ui.horizontal(|ui| {
                     let brake = ui

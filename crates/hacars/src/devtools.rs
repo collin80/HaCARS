@@ -34,6 +34,8 @@
 //!   and Transmit the car's key;
 //! - `HACARS_FLOOD="25F#0000010000000000"` then sends that frame every 5 ms;
 //! - `HACARS_SOUND=1` plays sound, which scripted runs otherwise don't;
+//! - `HACARS_TEAMMATE=1` connects a second client, Ann. After 3 s she takes the driver's
+//!   seat (or looks at the first tap) and doubles the speed.
 //! - `HACARS_ORBIT="2.4,0.25,7"` aims the orbit camera (yaw, pitch, distance).
 
 use std::collections::VecDeque;
@@ -44,8 +46,8 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{PresentMode, PrimaryWindow};
 
 use can_core::log::parse_frame;
-use hacars_world::link::{Command, DiagCommand, TxCommand};
-use hacars_world::runner::Backdoor;
+use hacars_world::link::{Command, DiagCommand, Link, TimeCommand, TxCommand};
+use hacars_world::runner::{Backdoor, LocalLink, SimHandle};
 
 use crate::camera::{CameraMode, CameraRig, Focus};
 use crate::game::{Game, Start};
@@ -60,6 +62,31 @@ use crate::ui::{Tab, UiState, crack_selected};
 /// The way to the answers, for tools that need to show a solved mission.
 #[derive(Resource)]
 pub struct Shortcut(pub Backdoor);
+
+/// The scripted second client, and whether it has done its part.
+#[derive(Resource)]
+pub struct Teammate(LocalLink, bool);
+
+impl Teammate {
+    pub fn asked_for(sim: &SimHandle) -> Option<Self> {
+        std::env::var_os("HACARS_TEAMMATE").map(|_| Self(sim.connect("Ann"), false))
+    }
+}
+
+fn teammate(time: Res<Time>, mut mate: ResMut<Teammate>) {
+    let now = mate.0.update();
+    if mate.1 || time.elapsed_secs() < 3.0 {
+        return;
+    }
+    mate.1 = true;
+    if let Some(seat) = now.seat {
+        mate.0.send(Command::Drive(vehicle_sim::DriverInput { headlight_switch: true, ..seat.input }));
+    }
+    if let Some(tap) = now.taps.first() {
+        mate.0.send(Command::View(tap.id));
+    }
+    mate.0.send(Command::Time(TimeCommand::SetSpeed(2.0)));
+}
 
 pub struct DevToolsPlugin;
 
@@ -82,6 +109,7 @@ impl Plugin for DevToolsPlugin {
                 _ => eprintln!("HACARS_FPS ignored: expected seconds,camera,size, got {spec:?}"),
             }
         }
+        app.add_systems(Update, teammate.run_if(resource_exists::<Teammate>));
         let Ok(spec) = std::env::var("HACARS_SHOTS") else {
             return;
         };
@@ -222,7 +250,7 @@ fn auto_tap(
     let flood = std::env::var("HACARS_FLOOD").ok().and_then(|f| parse_frame(&f).ok());
     if let (Some(frame), Some((car, bus))) = (flood, viewed) {
         let (period, next_due) = (Duration::from_millis(5), latest.car.now);
-        let job = TxJob { frame, period, next_due, counter: None, checksum: None, auth: None, sent: 0 };
+        let job = TxJob { frame, period, next_due, counter: None, checksum: None, auth: None, sent: 0, serial: 0 };
         sim.0.send(Command::Transmit { car, bus, command: TxCommand::Start(Box::new(job)) });
     }
     commands.remove_resource::<AutoTap>();

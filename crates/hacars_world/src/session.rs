@@ -2,24 +2,32 @@
 //!
 //! The session knows the answers and does the grading. Its players only hear how
 //! it went (see [`link`](crate::link)).
+//!
+//! Several clients can be connected. What they share is in [`Session`], and what
+//! each has for itself in `Client`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use can_core::{BusEvent, BusId, CanFrame, CanId, SimTime};
 use vehicle_sim::lanner::{CLUSTER_FIRMWARE, cluster_update};
-use vehicle_sim::{VehicleLayout, VehicleOutputs, VehicleState};
+use vehicle_sim::{DriverInput, VehicleOutputs, VehicleState};
 
-use crate::link::{Answer, Command, DiagCommand, News, Play, Start, TapInfo, TimeCommand, TxCommand};
+use crate::link::{
+    Answer, ClientId, ClientInfo, Command, DiagCommand, News, Notebook, Play, Seat, Start, TapInfo, TapNote,
+    TimeCommand, TxCommand, Update,
+};
 use crate::mission::data::{Campaign, Check, Goal, Mission, semantic};
 use crate::mission::grade::{self, Verdict};
 use crate::mission::progress::PlayerSignal;
 use crate::sim::roads::RoadNetwork;
 use crate::sim::scenario::{Scenario, Setup};
 use crate::sim::transmit::Transmitter;
-use crate::sim::world::{CarId, World};
+use crate::sim::world::{CarId, FullCar, World};
 
+/// Most frames kept for a client that doesn't take them. Past this, it loses the oldest.
+const MAX_WAITING: usize = 200_000;
 /// Milliseconds advanced by one press of the step key.
 const STEP_MS: u32 = 10;
 
@@ -116,51 +124,74 @@ impl MissionState {
     }
 }
 
-/// The car that answers are graded against.
-struct Truth {
-    layout: VehicleLayout,
-    vin: String,
-    network_key: [u8; 16],
-}
-
 /// What the live objectives look at.
 struct Scene<'a> {
+    /// What the car that the mission is about does, and what it's really doing.
     outputs: &'a VehicleOutputs,
-    /// What the viewed car is really doing.
     state: Option<&'a VehicleState>,
-    /// The car's intrusion detection has raised an alert.
+    /// Its intrusion detection has raised an alert.
     alerted: bool,
-    /// The viewed car is the one the mission is about.
-    on_target: bool,
     escaped: bool,
-    /// The car is refusing forgeries that it would have believed before its key was changed.
+    /// It's refusing forgeries that it would have believed before its key was changed.
     outdated: bool,
     /// Both ways to read the network key were refused when last tried.
     key_refused: bool,
     /// An ECU has installed a software update.
     updated: bool,
+    /// The player is making some other car flash its hazards.
+    wrong_car_flashes: bool,
 }
 
 /// How long a refused forgery counts as "now".
 const OUTDATED_FOR: Duration = Duration::from_millis(250);
 
+/// One computer connected to the session.
+struct Client {
+    id: ClientId,
+    name: String,
+    /// The tapped car it's looking at. If the tap is gone, it sees the first one there is.
+    car: Option<CarId>,
+    /// The bus it looks at on each car, if not the usual one.
+    buses: HashMap<CarId, BusId>,
+    /// How many frames it has seen go by, whether it took them or lost them.
+    read: u64,
+    lost: u64,
+    /// What it hasn't been told yet.
+    news: Vec<News>,
+    /// The version of the notebook it has.
+    notebook: u64,
+}
+
 pub struct Session {
     campaign: Campaign,
     pub world: World,
     pub control: SimControl,
-    pub mission: Option<MissionState>,
+    mission: Option<MissionState>,
     /// Counts the starts.
-    pub run: u32,
-    /// What the players haven't been told yet.
-    pub news: Vec<News>,
+    run: u32,
     city: u64,
-    truth: Option<Truth>,
+    /// The car that the mission is about, and that answers are graded against.
+    subject: Option<CarId>,
     /// When the getaway car makes for the expressway. It stays known once it has.
-    pub flees_at: Option<SimTime>,
+    flees_at: Option<SimTime>,
     /// Whether the doors have been locked yet. Unlocking only counts after that.
     seen_locked: bool,
     /// The latest frame of every message on every tapped bus, for grading readings.
     frames: HashMap<(CarId, BusId, CanId), CanFrame>,
+
+    clients: Vec<Client>,
+    last_client: u32,
+    /// Who sits in the driver's seat.
+    driver: Option<ClientId>,
+    notebook: Notebook,
+    /// Whether the notebook is anybody's: nothing is written while nothing is played.
+    playing: bool,
+    /// Grows with every change to the notebook.
+    notebook_version: u64,
+    taps_named: u32,
+    /// The traffic that some client hasn't seen yet, and how many frames came before it.
+    waiting: VecDeque<(CarId, BusEvent)>,
+    gone: u64,
 }
 
 impl Session {
@@ -172,21 +203,114 @@ impl Session {
             control: SimControl::default(),
             mission: None,
             run: 0,
-            news: Vec::new(),
             city,
-            truth: None,
+            subject: None,
             flees_at: None,
             seen_locked: false,
             frames: HashMap::new(),
+            clients: Vec::new(),
+            last_client: 0,
+            driver: None,
+            notebook: Notebook::default(),
+            playing: false,
+            notebook_version: 1,
+            taps_named: 0,
+            waiting: VecDeque::new(),
+            gone: 0,
         }
     }
 
-    /// Does what a player asks, if that's possible.
-    pub fn handle(&mut self, command: Command) {
+    /// Connects a client. It sees the traffic from now on.
+    pub fn join(&mut self, name: &str) -> ClientId {
+        self.last_client += 1;
+        let id = ClientId(self.last_client);
+        self.clients.push(Client {
+            id,
+            name: name.into(),
+            car: self.world.active(),
+            buses: HashMap::new(),
+            read: self.gone + self.waiting.len() as u64,
+            lost: 0,
+            news: Vec::new(),
+            notebook: 0,
+        });
+        self.tell_others(id, "joined");
+        id
+    }
+
+    /// Disconnects a client. What it was sending goes on.
+    pub fn leave(&mut self, id: ClientId) {
+        self.leave_seat(id);
+        self.tell_others(id, "left");
+        self.clients.retain(|c| c.id != id);
+        self.forget_seen();
+    }
+
+    /// Tells everybody else what `who` did, like "paused".
+    fn tell_others(&mut self, who: ClientId, what: &str) {
+        let Some(name) = self.client(who).map(|c| c.name.clone()) else { return };
+        for other in self.clients.iter_mut().filter(|c| c.id != who) {
+            other.news.push(News::Teammate(format!("{name} {what}")));
+        }
+    }
+
+    fn tell_all(&mut self, news: News) {
+        for client in &mut self.clients {
+            client.news.push(news.clone());
+        }
+    }
+
+    fn refuse(&mut self, who: ClientId, why: String) {
+        if let Some(client) = self.client_mut(who) {
+            client.news.push(News::Refused(why));
+        }
+    }
+
+    fn client(&self, id: ClientId) -> Option<&Client> {
+        self.clients.iter().find(|c| c.id == id)
+    }
+
+    fn client_mut(&mut self, id: ClientId) -> Option<&mut Client> {
+        self.clients.iter_mut().find(|c| c.id == id)
+    }
+
+    /// The car and the bus that a client is looking at.
+    pub fn viewed(&self, id: ClientId) -> Option<(CarId, BusId)> {
+        self.view_of(self.client(id)?)
+    }
+
+    fn view_of(&self, client: &Client) -> Option<(CarId, BusId)> {
+        let tapped = |id: CarId| Some((id, self.world.car(id)?.full()?));
+        let (car, full) = client.car.and_then(tapped).or_else(|| tapped(*self.world.taps().first()?))?;
+        let bus = client.buses.get(&car).copied().filter(|&bus| full.reaches(bus));
+        Some((car, bus.unwrap_or(full.bus)))
+    }
+
+    /// Does what a client asks, if that's possible.
+    pub fn handle(&mut self, from: ClientId, command: Command) {
+        if self.client(from).is_none() {
+            return;
+        }
         match command {
-            Command::Start(start) => self.start(start),
-            Command::Time(time) => self.control.apply(time),
-            Command::Drive(input) => self.world.set_player_input(input),
+            Command::Start(start) => self.start(from, start),
+            Command::Time(time) => {
+                let before = self.control.clone();
+                self.control.apply(time);
+                if self.control != before {
+                    let what = describe_time(&before, &self.control);
+                    self.tell_others(from, &what);
+                }
+            }
+            Command::Drive(input) => {
+                if self.driver.is_none() && self.world.player_input().is_some() {
+                    self.driver = Some(from);
+                    self.tell_others(from, "took the driver's seat");
+                }
+                if self.driver == Some(from) {
+                    self.world.set_player_input(input);
+                }
+            }
+            Command::LeaveSeat => self.leave_seat(from),
             Command::Tap(id) => {
                 let tapped = if self.can_tap() {
                     self.world.tap(id)
@@ -195,20 +319,34 @@ impl Session {
                 };
                 match tapped {
                     Ok(()) => {
-                        self.world.set_active(id);
+                        self.name_taps();
+                        self.look(from, id);
                     }
-                    Err(why) => self.news.push(News::Refused(why)),
+                    Err(why) => self.refuse(from, why),
                 }
             }
-            Command::Untap(id) => match self.world.untap(id) {
-                Ok(()) => self.frames.retain(|(car, ..), _| *car != id),
-                Err(why) => self.news.push(News::Refused(why)),
-            },
-            Command::View(id) => {
-                self.world.set_active(id);
+            Command::Untap(id) => {
+                let viewers = self.clients.iter().filter(|c| self.view_of(c).is_some_and(|(car, _)| car == id));
+                let viewers: Vec<ClientId> = viewers.map(|c| c.id).filter(|&c| c != from).collect();
+                match self.world.untap(id) {
+                    Ok(()) => {
+                        self.frames.retain(|(car, ..), _| *car != id);
+                        self.name_taps();
+                        let name = self.client(from).map_or_else(String::new, |c| c.name.clone());
+                        for viewer in viewers {
+                            self.refuse(viewer, format!("{name} removed the tap you were looking at."));
+                        }
+                    }
+                    Err(why) => self.refuse(from, why),
+                }
             }
+            Command::View(id) => self.look(from, id),
             Command::ViewBus(bus) => {
-                self.world.view_bus(bus);
+                let Some((car, _)) = self.viewed(from) else { return };
+                let reaches = self.world.car(car).and_then(|c| c.full()).is_some_and(|f| f.reaches(bus));
+                if let Some(client) = self.client_mut(from).filter(|_| reaches) {
+                    client.buses.insert(car, bus);
+                }
             }
             Command::Transmit { car, bus, command } => {
                 let now = self.world.now();
@@ -216,29 +354,142 @@ impl Session {
                     transmit(tx, now, command);
                 }
             }
-            Command::Answer { objective, answer } => self.answer(objective, answer),
+            Command::Answer { objective, answer } => self.answer(from, objective, answer),
             Command::Hint(objective) => self.hint(objective),
+            Command::KeepSignal(signal) => self.write(|n| n.progress.remember_signal(signal)),
+            Command::ForgetSignal(signal) => self.write(|n| n.progress.signals.retain(|s| *s != signal)),
+            Command::Decide { choice, option } => self.write(|n| {
+                n.progress.choices.insert(choice, option);
+            }),
+            Command::NoteTap(id, note) => {
+                if self.notebook.taps.contains_key(&id) {
+                    self.write(|n| {
+                        n.taps.insert(id, note);
+                    });
+                }
+            }
         }
     }
 
+    /// Changes the notebook, and has everybody told.
+    fn write(&mut self, change: impl FnOnce(&mut Notebook)) {
+        change(&mut self.notebook);
+        self.notebook_version += 1;
+    }
+
+    /// Turns a client to a tapped car.
+    fn look(&mut self, who: ClientId, car: CarId) {
+        let tapped = self.world.car(car).is_some_and(|c| c.tapped());
+        if let Some(client) = self.client_mut(who).filter(|_| tapped) {
+            client.car = Some(car);
+        }
+    }
+
+    /// Names new taps "Tap 1", "Tap 2"…, and forgets removed ones.
+    fn name_taps(&mut self) {
+        let taps = self.world.taps();
+        let mut count = self.taps_named;
+        self.write(|n| {
+            n.taps.retain(|id, _| taps.contains(id));
+            for id in taps {
+                n.taps.entry(id).or_insert_with(|| {
+                    count += 1;
+                    TapNote { name: format!("Tap {count}"), note: String::new() }
+                });
+            }
+        });
+        self.taps_named = count;
+    }
+
+    /// Frees the driver's seat if `who` sits in it. Nobody's foot is on a pedal then.
+    fn leave_seat(&mut self, who: ClientId) {
+        if self.driver != Some(who) {
+            return;
+        }
+        self.driver = None;
+        if let Some(input) = self.world.player_input().cloned() {
+            self.world.set_player_input(DriverInput { throttle: 0.0, brake: 0.0, ..input });
+        }
+        self.tell_others(who, "left the driver's seat");
+    }
+
+    /// How things are for one client, and what has happened since it last asked.
+    /// `None` if it isn't connected. (The bridges aren't the session's.)
+    pub fn update(&mut self, id: ClientId) -> Option<Update> {
+        let view = self.viewed(id);
+        let end = self.gone + self.waiting.len() as u64;
+        let client = self.clients.iter_mut().find(|c| c.id == id)?;
+        let skip = client.read.saturating_sub(self.gone) as usize;
+        client.lost += self.gone.saturating_sub(client.read);
+        client.read = end;
+        let events = self.waiting.range(skip..).copied().collect();
+        let news = std::mem::take(&mut client.news);
+        let events_dropped = client.lost;
+        // An empty notebook must never reach someone who'd save it over a real one.
+        let changed =
+            self.playing && std::mem::replace(&mut client.notebook, self.notebook_version) != self.notebook_version;
+        self.forget_seen();
+
+        let world = &self.world;
+        let active = view.map(|(car, _)| car);
+        let tx = view.and_then(|(car, bus)| world.car(car)?.full()?.tx.get(bus.index()));
+        Some(Update {
+            run: self.run,
+            you: id,
+            clients: self.clients.iter().map(|c| self.describe(c)).collect(),
+            seat: world.player_input().map(|input| Seat { driver: self.driver, input: input.clone() }),
+            notebook: changed.then(|| Box::new(self.notebook.clone())),
+            car: world.snapshot(view),
+            cars: world.views(),
+            taps: self.taps(),
+            active,
+            watched: world.watched_from(active),
+            roster: world.roster().to_vec(),
+            flees_at: self.flees_at,
+            mission: self.mission.clone(),
+            control: self.control.clone(),
+            bridges: Vec::new(),
+            tx_jobs: tx.map(|tx| tx.views()).unwrap_or_default(),
+            diag_log: tx.map(|tx| tx.tester.log().cloned().collect()).unwrap_or_default(),
+            keeping_alive: tx.and_then(|tx| tx.tester.keeping_alive()),
+            events,
+            events_dropped,
+            news,
+        })
+    }
+
+    fn describe(&self, client: &Client) -> ClientInfo {
+        ClientInfo { id: client.id, name: client.name.clone(), viewing: self.view_of(client).map(|(car, _)| car) }
+    }
+
+    /// Drops the traffic that every client has seen, and the oldest if there's too much.
+    fn forget_seen(&mut self) {
+        let end = self.gone + self.waiting.len() as u64;
+        let seen = self.clients.iter().map(|c| c.read).min().unwrap_or(end);
+        let n = (seen.saturating_sub(self.gone) as usize).max(self.waiting.len().saturating_sub(MAX_WAITING));
+        self.waiting.drain(..n);
+        self.gone += n as u64;
+    }
+
     /// Leaves the world for a fresh one. A mission that doesn't exist changes nothing.
-    fn start(&mut self, start: Start) {
+    fn start(&mut self, from: ClientId, start: Start) {
+        let makes_seed = start.progress.makes_seed;
         let (setup, mission) = match &start.play {
             Play::Nothing => (None, None),
-            Play::Sandbox { car, makes_seed } => (
+            Play::Sandbox(car) => (
                 Some(Setup {
                     scenario: Scenario::Driving,
                     car: *car,
                     traffic: start.traffic,
-                    makes_seed: *makes_seed,
+                    makes_seed,
                     ..Default::default()
                 }),
                 None,
             ),
-            Play::Mission { id, makes_seed } => {
+            Play::Mission(id) => {
                 let Some((_, m)) = self.campaign.mission(id) else { return };
                 let state = MissionState::new(id, m.objectives.len());
-                (Some(m.setup(start.traffic, *makes_seed)), Some(state))
+                (Some(m.setup(start.traffic, makes_seed)), Some(state))
             }
         };
         let net =
@@ -251,12 +502,7 @@ impl Session {
         if mission.is_none() {
             self.world.unlock_all(); // sandbox: the red hatchback is just a car
         }
-        let graded = self.world.target().and_then(|id| self.world.car(id)?.full()).or(self.world.active_full());
-        self.truth = graded.map(|full| Truth {
-            layout: full.vehicle.layout().clone(),
-            vin: full.vehicle.vin().to_string(),
-            network_key: full.vehicle.network_key(),
-        });
+        self.subject = self.world.target().or(self.world.active());
         self.flees_at = self.world.flees_at();
         if start.play == Play::Nothing {
             (self.control.paused, self.control.speed) = (false, 1.0);
@@ -265,8 +511,25 @@ impl Session {
         self.mission = mission;
         self.seen_locked = false;
         self.frames.clear();
-        self.news.clear();
+        self.driver = None;
+        self.gone += self.waiting.len() as u64;
+        self.waiting.clear();
+        for client in &mut self.clients {
+            (client.car, client.read) = (self.world.active(), self.gone);
+            client.buses.clear();
+            client.news.clear();
+        }
+        self.playing = start.play != Play::Nothing;
+        self.notebook = Notebook { progress: start.progress, ..Default::default() };
+        self.taps_named = 0;
+        self.name_taps();
         self.run += 1;
+        let what = match (&start.play, self.definition()) {
+            (Play::Mission(_), Some(m)) => format!("started \u{201c}{}\u{201d}", m.title),
+            (Play::Sandbox(_), _) => "opened the sandbox".into(),
+            _ => return,
+        };
+        self.tell_others(from, &what);
     }
 
     /// Advances the world by `dt`, and appends the traffic of the tapped cars to `out`.
@@ -276,12 +539,23 @@ impl Session {
         if self.mission.is_some() {
             self.frames.extend(out[before..].iter().map(|(id, e)| ((*id, e.bus, e.frame.id()), e.frame)));
         }
+        if !self.clients.is_empty() {
+            self.waiting.extend(&out[before..]);
+            if self.waiting.len() > MAX_WAITING {
+                self.forget_seen();
+            }
+        }
     }
 
     pub fn taps(&self) -> Vec<TapInfo> {
         let anonymous = self.world.anonymous_taps();
         let tapped = self.world.cars().iter().filter(|c| c.tapped());
         tapped.map(|c| TapInfo { id: c.id, locked: c.locked, anonymous }).collect()
+    }
+
+    /// The car that the mission is about, if it's tapped.
+    fn subject(&self) -> Option<&FullCar> {
+        self.world.car(self.subject?)?.full()
     }
 
     /// The mission being played, as it's written.
@@ -299,24 +573,26 @@ impl Session {
         let Some(active) = &mut self.mission else { return };
         if active.hints[i] < count {
             active.hints[i] += 1;
-            self.news.push(News::Hint);
+            let id = active.id.clone();
+            self.write(|n| *n.progress.hints_used.entry(id).or_default() += 1);
         }
     }
 
     /// Grades the player's answer to objective `i`. One that doesn't fit the question is ignored.
-    fn answer(&mut self, i: usize, answer: Answer) {
+    fn answer(&mut self, from: ClientId, i: usize, answer: Answer) {
         let Some(check) = self.definition().and_then(|m| m.objectives.get(i)).map(|o| o.check.clone()) else { return };
         let verdict = match (check, answer) {
-            (check, Answer::Text(text)) => match self.grade_text(&check, &text) {
+            (check, Answer::Text(text)) => match self.grade_text(&check, &text, self.viewed(from)) {
                 Some(verdict) => verdict,
                 None => return,
             },
             (Check::FindSignal(names), Answer::Signal(signal)) => {
-                let Some(truth) = &self.truth else { return };
+                let Some(layout) = self.subject().map(|f| f.vehicle.layout()) else { return };
                 let wanted: Vec<_> = names.iter().filter_map(|n| semantic(n)).collect();
-                let verdict = grade::grade_signal(&truth.layout, &wanted, &signal);
+                let verdict = grade::grade_signal(layout, &wanted, &signal);
                 if verdict == Verdict::Correct {
-                    self.news.push(News::Signal(PlayerSignal { make: truth.layout.make.clone(), ..signal }));
+                    let signal = PlayerSignal { make: layout.make.clone(), ..signal };
+                    self.write(|n| n.progress.remember_signal(signal));
                 }
                 verdict
             }
@@ -327,24 +603,31 @@ impl Session {
         self.record(i, verdict);
     }
 
-    /// `None` if it isn't an objective that's answered by typing.
-    fn grade_text(&self, check: &Check, text: &str) -> Option<Verdict> {
-        let truth = self.truth.as_ref()?;
+    /// Grades what somebody looking at `view` typed. `None` if the objective isn't
+    /// answered by typing.
+    fn grade_text(&self, check: &Check, text: &str, view: Option<(CarId, BusId)>) -> Option<Verdict> {
         Some(match check {
             Check::FindId(ids) => grade::grade_id(ids, text),
             Check::Number { answer, tolerance } => grade::grade_number(*answer, *tolerance, text),
-            Check::ReadValue { signal, tolerance } => match semantic(signal) {
-                Some(sem) => {
-                    let (car, bus) = self.world.viewed()?;
-                    let latest = |id| self.frames.get(&(car, bus, id)).copied();
-                    grade::grade_reading(&truth.layout, sem, latest, *tolerance, text)
-                }
-                None => Verdict::Wrong("This objective is broken.".into()),
-            },
             Check::IdSet(ids) => grade::grade_id_set(ids, text),
             Check::Text(answers) => grade::grade_text(answers, text),
-            Check::Vin => grade::grade_text(&[&truth.vin], text),
-            Check::ReadKey => grade::grade_key(&truth.network_key, text),
+            Check::ReadValue { .. } | Check::Vin | Check::ReadKey => {
+                let Some(car) = self.subject().map(|f| &f.vehicle) else {
+                    return Some(Verdict::Wrong("Tap the car first.".into()));
+                };
+                match check {
+                    Check::ReadValue { signal, tolerance } => {
+                        let Some(sem) = semantic(signal) else {
+                            return Some(Verdict::Wrong("This objective is broken.".into()));
+                        };
+                        let latest = |id| view.and_then(|(car, bus)| self.frames.get(&(car, bus, id))).copied();
+                        grade::grade_reading(car.layout(), sem, latest, *tolerance, text)
+                    }
+                    // The player can give the car a new key, and that's then the right answer.
+                    Check::ReadKey => grade::grade_key(&car.network_key(), text),
+                    _ => grade::grade_text(&[car.vin()], text),
+                }
+            }
             _ => return None,
         })
     }
@@ -367,35 +650,49 @@ impl Session {
         if active.failed.is_some() {
             return; // only a restart helps
         }
-        match verdict {
+        let news = match verdict {
             Verdict::Correct => {
-                if !std::mem::replace(&mut active.done[i], true) {
-                    self.news.push(News::Solved);
-                }
                 active.feedback[i] = None;
+                (!std::mem::replace(&mut active.done[i], true)).then_some(News::Solved)
             }
             Verdict::Wrong(why) => {
                 active.feedback[i] = Some(why);
-                self.news.push(News::Wrong);
+                Some(News::Wrong)
             }
+        };
+        let finished = !active.finished && active.done.iter().all(|&d| d);
+        let id = active.id.clone();
+        if let Some(news) = news {
+            self.tell_all(news);
         }
-        if !active.finished && active.done.iter().all(|&d| d) {
-            active.finished = true;
-            self.news.push(News::Finished);
-            let truths = self.truths();
-            if let Some(active) = &mut self.mission {
-                active.truths = truths;
-            }
+        if finished {
+            self.finish(id);
         }
     }
 
+    fn finish(&mut self, id: String) {
+        let truths = self.truths();
+        if let Some(active) = &mut self.mission {
+            (active.finished, active.truths) = (true, truths);
+        }
+        // Whoever plays it again may decide again.
+        let choice = self.definition().and_then(|m| m.choice.as_ref()).map(|c| c.id.clone());
+        self.write(|n| {
+            if let Some(choice) = choice {
+                n.progress.choices.remove(&choice);
+            }
+            n.progress.completed.insert(id);
+        });
+        self.tell_all(News::Finished);
+    }
+
     fn truths(&self) -> Vec<String> {
-        let (Some(mission), Some(truth)) = (self.definition(), &self.truth) else { return Vec::new() };
+        let (Some(mission), Some(car)) = (self.definition(), self.subject()) else { return Vec::new() };
         let asked = mission.objectives.iter().filter_map(|o| match &o.check {
             Check::FindSignal(names) => Some(names),
             _ => None,
         });
-        let found = asked.flatten().filter_map(|n| semantic(n)).filter_map(|s| truth.layout.find(s));
+        let found = asked.flatten().filter_map(|n| semantic(n)).filter_map(|s| car.vehicle.layout().find(s));
         found.map(|(msg, def)| grade::describe(msg, def)).collect()
     }
 
@@ -411,23 +708,25 @@ impl Session {
         if self.mission.is_none() || self.control.paused {
             return;
         }
-        let car = self.world.active_snapshot();
-        let (target, active) = (self.world.target(), self.world.active());
+        // It doesn't matter who is looking at which car: only what the mission's one does.
+        let bus = self.subject().map(|f| f.bus);
+        let car = self.world.snapshot(self.subject.zip(bus));
+        let (subject, world) = (self.subject, &self.world);
         let scene = Scene {
             outputs: &car.outputs,
             state: car.state.as_ref(),
             alerted: car.alerts.as_ref().is_some_and(|a| !a.is_empty()),
-            on_target: target.is_none() || target == active,
-            escaped: self.world.target_escaped(),
+            escaped: world.target_escaped(),
             outdated: car.stats.last_outdated.is_some_and(|t| car.now - t < OUTDATED_FOR),
             key_refused: car.stats.key_refusals.by_data_id && car.stats.key_refusals.by_address,
             updated: car.stats.updates_installed > 0,
+            wrong_car_flashes: world
+                .cars()
+                .iter()
+                .filter(|c| Some(c.id) != subject)
+                .filter_map(|c| c.full())
+                .any(|f| Goal::Hazards.met(f.vehicle.outputs()) && !Goal::Hazards.genuine(f.vehicle.state())),
         };
-        // The player can give the car a new key, and that's then the right answer.
-        let key = self.world.active_full().map(|f| f.vehicle.network_key());
-        if let (true, Some(key), Some(truth)) = (scene.on_target, key, &mut self.truth) {
-            truth.network_key = key;
-        }
         self.tick_goals(&scene, dt.as_secs_f32());
     }
 
@@ -448,7 +747,7 @@ impl Session {
                 _ => None,
             };
             if let Some(failure) = active.failed {
-                self.news.push(News::Failed(failure));
+                self.tell_all(News::Failed(failure));
                 return;
             }
         }
@@ -462,13 +761,13 @@ impl Session {
                 Check::Cause { goal, hold } => (goal, hold, false),
                 Check::Resist { goal, hold } => (goal, hold, true),
                 Check::KeyReadRefused => {
-                    if scene.key_refused && scene.on_target && !update_due {
+                    if scene.key_refused && !update_due {
                         newly_done.push(i);
                     }
                     continue;
                 }
                 Check::InstallUpdate => {
-                    if scene.updated && scene.on_target {
+                    if scene.updated {
                         newly_done.push(i);
                     }
                     continue;
@@ -490,7 +789,7 @@ impl Session {
                 // One success is all an attacker needs, so this starts over.
                 active.held[i] = if met {
                     0.0
-                } else if scene.outdated && scene.on_target {
+                } else if scene.outdated {
                     (active.held[i] + dt).min(hold)
                 } else {
                     (active.held[i] - dt).max(0.0)
@@ -500,10 +799,10 @@ impl Session {
                 }
                 continue;
             }
-            if met && !scene.on_target && *goal == Goal::Hazards {
+            if !met && scene.wrong_car_flashes && *goal == Goal::Hazards {
                 active.feedback[i] = Some("That car is flashing, but it's not the one you're after.".into());
             }
-            if met && scene.on_target {
+            if met {
                 active.held[i] = (active.held[i] + dt).min(hold);
                 if active.held[i] >= hold {
                     newly_done.push(i);
@@ -518,16 +817,25 @@ impl Session {
     }
 }
 
+/// What somebody did to the time controls, like "paused".
+fn describe_time(before: &SimControl, after: &SimControl) -> String {
+    match () {
+        _ if after.pending_steps != before.pending_steps => format!("stepped {STEP_MS} ms"),
+        _ if after.paused && !before.paused => "paused".into(),
+        _ if before.paused && !after.paused => "resumed".into(),
+        _ if after.realtime_lock != before.realtime_lock => {
+            format!("turned real time {}", if after.realtime_lock { "on" } else { "off" })
+        }
+        _ => format!("set the speed to {}×", after.speed),
+    }
+}
+
 /// Applies a command to the player's transmitter on one bus.
 fn transmit(tx: &mut Transmitter, now: SimTime, command: TxCommand) {
     match command {
         TxCommand::SendOnce(job) => tx.send_once(*job),
         TxCommand::Start(job) => tx.start(*job, now),
-        TxCommand::Stop(i) => {
-            if i < tx.jobs.len() {
-                tx.jobs.remove(i);
-            }
-        }
+        TxCommand::Stop(serial) => tx.stop(serial),
         TxCommand::StopAll => {
             tx.jobs.clear();
             tx.replay = None;
@@ -547,15 +855,26 @@ fn transmit(tx: &mut Transmitter, now: SimTime, command: TxCommand) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mission::progress::Progress;
     use crate::sim::scenario::MissionCar;
+    use crate::sim::tester::Target;
+
+    /// The first client to join.
+    const ME: ClientId = ClientId(1);
 
     fn start(city: u64, play: Play) -> Command {
-        Command::Start(Start { city, seed: 1, traffic: 5, play })
+        let progress = Progress { makes_seed: 1, ..Default::default() };
+        Command::Start(Start { city, seed: 1, traffic: 5, progress, play })
+    }
+
+    fn news(session: &Session) -> &[News] {
+        &session.client(ME).unwrap().news
     }
 
     fn playing(id: &str) -> Session {
         let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1, 1, 0);
-        session.handle(start(1, Play::Mission { id: id.into(), makes_seed: 1 }));
+        assert_eq!(session.join("Me"), ME);
+        session.handle(ME, start(1, Play::Mission(id.into())));
         assert!(session.mission.is_some(), "{id} exists");
         session
     }
@@ -573,11 +892,11 @@ mod tests {
             outputs,
             state: None,
             alerted: false,
-            on_target: true,
             escaped: false,
             outdated: false,
             key_refused: false,
             updated: false,
+            wrong_car_flashes: false,
         }
     }
 
@@ -618,7 +937,7 @@ mod tests {
         session.record(0, Verdict::Correct);
         let active = session.mission.as_ref().unwrap();
         assert!(active.failed == Some(Failure::Noticed) && !active.done[0]);
-        assert_eq!(session.news, [News::Failed(Failure::Noticed)], "heard once");
+        assert_eq!(*news(&session), [News::Failed(Failure::Noticed)], "heard once");
     }
 
     #[test]
@@ -627,7 +946,7 @@ mod tests {
         session.record(0, Verdict::Wrong("no".into()));
         session.record(0, Verdict::Correct);
         session.record(0, Verdict::Correct);
-        assert_eq!(session.news, [News::Wrong, News::Solved]);
+        assert_eq!(*news(&session), [News::Wrong, News::Solved]);
     }
 
     /// Only a forgery that the old key would have got through counts, and the car
@@ -685,7 +1004,7 @@ mod tests {
     fn the_getaway_needs_the_right_car_in_time() {
         let mut session = playing("a4-getaway");
         let out = VehicleOutputs { left_blinking: true, right_blinking: true, ..Default::default() };
-        session.tick_goals(&Scene { on_target: false, ..scene(&out) }, 0.5);
+        session.tick_goals(&Scene { wrong_car_flashes: true, ..scene(&VehicleOutputs::default()) }, 0.5);
         let active = session.mission.as_ref().unwrap();
         assert!(active.held[0] == 0.0 && active.feedback[0].is_some());
         session.tick_goals(&scene(&out), 0.5);
@@ -701,11 +1020,11 @@ mod tests {
         let other = session.world.cars().iter().map(|c| c.id).find(|&id| Some(id) != target);
         session.world.tap(other.unwrap()).unwrap();
         for car in [None, other, target] {
-            session.answer(0, Answer::Car(car)); // the right one isn't tapped yet
+            session.answer(ME, 0, Answer::Car(car)); // the right one isn't tapped yet
             assert!(!session.mission.as_ref().unwrap().done[0], "{car:?}");
         }
         session.world.tap(target.unwrap()).unwrap();
-        session.answer(0, Answer::Car(target));
+        session.answer(ME, 0, Answer::Car(target));
         assert!(session.mission.as_ref().unwrap().done[0]);
     }
 
@@ -719,15 +1038,15 @@ mod tests {
         let Check::ReadValue { signal, .. } = session.definition().unwrap().objectives[i].check.clone() else {
             panic!()
         };
-        session.answer(i, Answer::Text("1".into()));
+        session.answer(ME, i, Answer::Text("1".into()));
         assert!(session.mission.as_ref().unwrap().feedback[i].as_ref().unwrap().contains("hasn't seen"));
 
         let seen = run(&mut session, 3000);
-        let layout = &session.truth.as_ref().unwrap().layout;
+        let layout = session.subject().unwrap().vehicle.layout();
         let (msg, def) = layout.find(semantic(&signal).unwrap()).unwrap();
         let last = seen.iter().rev().find(|(_, e)| e.frame.id() == msg.def.id).unwrap().1.frame;
         let value = def.decode(last.data()).unwrap();
-        session.answer(i, Answer::Text(value.to_string()));
+        session.answer(ME, i, Answer::Text(value.to_string()));
         assert!(session.mission.as_ref().unwrap().done[i], "{value}");
     }
 
@@ -735,40 +1054,40 @@ mod tests {
     #[test]
     fn the_truth_comes_out_at_the_end() {
         let mut session = playing("a1-speed");
-        session.answer(0, Answer::Signal(PlayerSignal { id: "7FF".into(), ..Default::default() }));
+        session.answer(ME, 0, Answer::Signal(PlayerSignal { id: "7FF".into(), ..Default::default() }));
         let state = session.mission.as_ref().unwrap();
-        assert!(!state.finished && state.truths.is_empty() && session.news == [News::Wrong]);
+        assert!(!state.finished && state.truths.is_empty() && *news(&session) == [News::Wrong]);
         session.solve();
         let state = session.mission.as_ref().unwrap();
         assert!(state.finished && !state.truths.is_empty());
-        assert_eq!(session.news.last(), Some(&News::Finished));
+        assert_eq!(news(&session).last(), Some(&News::Finished));
     }
 
     #[test]
     fn hints_run_out() {
         let mut session = playing("a1-speed");
         for _ in 0..5 {
-            session.handle(Command::Hint(0));
+            session.handle(ME, Command::Hint(0));
         }
-        session.handle(Command::Hint(99));
+        session.handle(ME, Command::Hint(99));
         assert_eq!(session.mission.as_ref().unwrap().hints[0], 3);
-        assert!(session.news.len() == 3 && session.news.iter().all(|n| *n == News::Hint));
+        assert_eq!(session.notebook.progress.hints_used["a1-speed"], 3);
     }
 
     #[test]
     fn taps_follow_the_missions_rules() {
         let mut session = playing("a1-speed");
         let other = session.world.cars().iter().find(|c| !c.tapped()).unwrap().id;
-        session.handle(Command::Tap(other));
-        assert!(matches!(session.news[..], [News::Refused(_)]) && session.taps().len() == 1);
+        session.handle(ME, Command::Tap(other));
+        assert!(matches!(news(&session)[..], [News::Refused(_)]) && session.taps().len() == 1);
 
-        session.handle(start(2, Play::Sandbox { car: MissionCar::Merlin, makes_seed: 1 }));
-        assert!(session.mission.is_none() && session.news.is_empty());
-        let first = session.world.active().unwrap();
+        session.handle(ME, start(2, Play::Sandbox(MissionCar::Merlin)));
+        assert!(session.mission.is_none() && news(&session).is_empty());
+        let first = session.viewed(ME).unwrap().0;
         let other = session.world.cars().iter().find(|c| !c.tapped()).unwrap().id;
-        session.handle(Command::Tap(other));
-        assert_eq!((session.world.active(), session.taps().len()), (Some(other), 2));
-        session.handle(Command::Untap(first));
+        session.handle(ME, Command::Tap(other));
+        assert_eq!((session.viewed(ME).unwrap().0, session.taps().len()), (other, 2));
+        session.handle(ME, Command::Untap(first));
         assert_eq!(session.taps().len(), 1, "the sandbox's own car is just a car");
     }
 
@@ -776,13 +1095,13 @@ mod tests {
     #[test]
     fn transmitting_names_its_bus() {
         let mut session = playing("a1-speed");
-        session.handle(start(1, Play::Sandbox { car: MissionCar::Merlin, makes_seed: 1 }));
+        session.handle(ME, start(1, Play::Sandbox(MissionCar::Merlin)));
         let car = session.world.active().unwrap();
-        session.handle(Command::ViewBus(BusId(0)));
-        let request = TxCommand::Diag(DiagCommand::Request(crate::sim::tester::Target::Everyone, vec![0x3E, 0]));
-        session.handle(Command::Transmit { car, bus: BusId(2), command: request.clone() });
-        session.handle(Command::Transmit { car, bus: BusId(9), command: request.clone() });
-        session.handle(Command::Transmit { car: 9999, bus: BusId(0), command: request });
+        session.handle(ME, Command::ViewBus(BusId(0)));
+        let request = TxCommand::Diag(DiagCommand::Request(Target::Everyone, vec![0x3E, 0]));
+        session.handle(ME, Command::Transmit { car, bus: BusId(2), command: request.clone() });
+        session.handle(ME, Command::Transmit { car, bus: BusId(9), command: request.clone() });
+        session.handle(ME, Command::Transmit { car: 9999, bus: BusId(0), command: request });
         let asked = |bus: usize| session.world.car(car).unwrap().full().unwrap().tx[bus].tester.log().count();
         assert_eq!([asked(0), asked(1)], [0, 0]);
         assert!(asked(2) > 0);
@@ -801,17 +1120,219 @@ mod tests {
     #[test]
     fn an_unknown_mission_changes_nothing() {
         let mut session = playing("a1-speed");
-        session.handle(start(1, Play::Mission { id: "gone".into(), makes_seed: 1 }));
+        session.handle(ME, start(1, Play::Mission("gone".into())));
         assert_eq!((session.run, session.mission.unwrap().id.as_str()), (1, "a1-speed"));
     }
 
     #[test]
     fn the_title_screen_runs_at_normal_speed() {
         let mut session = playing("a1-speed");
-        session.handle(Command::Time(TimeCommand::Step));
-        session.handle(Command::Time(TimeCommand::SetSpeed(4.0)));
-        session.handle(start(1, Play::Nothing));
+        session.handle(ME, Command::Time(TimeCommand::Step));
+        session.handle(ME, Command::Time(TimeCommand::SetSpeed(4.0)));
+        session.handle(ME, start(1, Play::Nothing));
         assert_eq!(session.control, SimControl::default());
         assert!(session.world.active().is_none());
+    }
+
+    /// Two people on one team, each with a computer.
+    fn team(play: Play) -> (Session, ClientId, ClientId) {
+        let mut session = playing("a1-speed");
+        session.handle(ME, start(1, play));
+        let ann = session.join("Ann");
+        for id in [ME, ann] {
+            session.update(id).unwrap();
+        }
+        (session, ME, ann)
+    }
+
+    #[test]
+    fn everyone_has_a_view_of_their_own() {
+        let (mut session, me, ann) = team(Play::Sandbox(MissionCar::Merlin));
+        let first = session.viewed(ann).unwrap().0;
+        let other = session.world.cars().iter().find(|c| !c.tapped()).unwrap().id;
+        session.handle(me, Command::Tap(other));
+        session.handle(ann, Command::ViewBus(BusId(2)));
+        session.handle(ann, Command::ViewBus(BusId(9))); // there's no such bus
+        let sent = run(&mut session, 200);
+        let (mine, hers) = (session.update(me).unwrap(), session.update(ann).unwrap());
+        assert_eq!((mine.active, mine.car.bus), (Some(other), BusId(0)));
+        assert_eq!((hers.active, hers.car.bus), (Some(first), BusId(2)));
+        // Both get all the traffic, each once, and the same tap names.
+        assert!(!sent.is_empty() && mine.events == sent && hers.events == sent);
+        assert!(session.update(me).unwrap().events.is_empty() && session.waiting.is_empty());
+        assert_eq!(mine.notebook.unwrap().taps, hers.notebook.unwrap().taps);
+        assert_eq!(mine.clients.iter().map(|c| c.viewing).collect::<Vec<_>>(), [Some(other), Some(first)]);
+    }
+
+    #[test]
+    fn a_removed_tap_takes_its_viewers_elsewhere() {
+        let (mut session, me, ann) = team(Play::Sandbox(MissionCar::Merlin));
+        let first = session.viewed(me).unwrap().0;
+        let other = session.world.cars().iter().find(|c| !c.tapped()).unwrap().id;
+        session.handle(me, Command::Tap(other));
+        session.handle(me, Command::Untap(first));
+        let hers = session.update(ann).unwrap();
+        assert_eq!(hers.active, Some(other));
+        assert_eq!(hers.news, [News::Refused("Me removed the tap you were looking at.".into())]);
+        session.handle(ann, Command::Untap(other));
+        assert_eq!(session.update(me).unwrap().active, None, "nothing left to see");
+        session.handle(ann, Command::Tap(first));
+        assert_eq!(session.update(me).unwrap().active, Some(first));
+    }
+
+    /// A slow client loses the oldest frames, and costs nobody else any.
+    #[test]
+    fn latecomers_and_slow_clients() {
+        let (mut session, me, _ann) = team(Play::Sandbox(MissionCar::Merlin));
+        let sent = run(&mut session, 50);
+        let ben = session.join("Ben");
+        assert_eq!(session.update(me).unwrap().events, sent);
+        assert!(session.update(ben).unwrap().events.is_empty(), "it starts when he joins");
+        let (car, event) = sent[0];
+        session.waiting.extend(std::iter::repeat_n((car, event), MAX_WAITING));
+        session.forget_seen();
+        assert_eq!(session.waiting.len(), MAX_WAITING);
+        assert_eq!(session.update(me).unwrap().events_dropped, 0);
+        session.leave(ben);
+        let hers = session.update(ClientId(2)).unwrap();
+        assert_eq!((hers.events.len(), hers.events_dropped), (MAX_WAITING, sent.len() as u64));
+    }
+
+    #[test]
+    fn one_person_drives_at_a_time() {
+        let (mut session, me, ann) = team(Play::Mission("a1-lights".into()));
+        let lights = |on| Command::Drive(DriverInput { headlight_switch: on, throttle: 1.0, ..Default::default() });
+        session.handle(ann, lights(true));
+        session.handle(me, lights(false));
+        let seat = session.update(me).unwrap().seat.unwrap();
+        assert!(seat.driver == Some(ann) && seat.input.headlight_switch, "she was first");
+        // When she's gone the lights stay on, but nobody is on the throttle.
+        session.leave(ann);
+        let seat = session.update(me).unwrap().seat.unwrap();
+        assert!(seat.driver.is_none() && seat.input.headlight_switch && seat.input.throttle == 0.0);
+        session.handle(me, lights(false));
+        assert_eq!(session.driver, Some(me));
+        session.handle(me, Command::LeaveSeat);
+        assert_eq!(session.driver, None);
+    }
+
+    #[test]
+    fn a_mission_is_solved_together() {
+        let (mut session, me, ann) = team(Play::Mission("a1-speed".into()));
+        session.handle(me, Command::Hint(0));
+        let layout = session.subject().unwrap().vehicle.layout();
+        let (msg, def) = layout.find(semantic("VehicleSpeed").unwrap()).unwrap();
+        let signal = PlayerSignal {
+            id: format!("{:03X}", msg.def.id.raw()),
+            name: "Speed".into(),
+            start_bit: def.start_bit,
+            length: def.length,
+            big_endian: def.byte_order == can_core::ByteOrder::BigEndian,
+            scale: def.scale,
+            offset: def.offset,
+            ..Default::default()
+        };
+        session.handle(ann, Command::Answer { objective: 0, answer: Answer::Signal(signal) });
+        for id in [me, ann] {
+            let update = session.update(id).unwrap();
+            assert!(update.mission.unwrap().finished);
+            assert_eq!(update.news, [News::Solved, News::Finished]);
+            let progress = update.notebook.unwrap().progress;
+            assert!(progress.completed.contains("a1-speed") && progress.signals.len() == 1);
+            assert_eq!(progress.hints_used["a1-speed"], 1);
+        }
+        let kept = session.notebook.progress.signals[0].clone();
+        session.handle(me, Command::ForgetSignal(kept));
+        assert!(session.update(ann).unwrap().notebook.unwrap().progress.signals.is_empty());
+        assert!(session.update(ann).unwrap().notebook.is_none(), "only when it has changed");
+    }
+
+    /// Whoever looks elsewhere doesn't hold up, or undo, what a teammate does.
+    #[test]
+    fn goals_dont_depend_on_who_is_looking() {
+        let (mut session, me, ann) = team(Play::Mission("a4-getaway".into()));
+        let target = session.world.target().unwrap();
+        let other = session.world.cars().iter().find(|c| c.id != target).unwrap().id;
+        session.handle(ann, Command::Tap(target));
+        session.handle(me, Command::Tap(other));
+        let layout = session.subject().unwrap().vehicle.layout().clone();
+        let flash = |session: &mut Session, car| {
+            let (msg, hazards) = layout.find(semantic("HazardSwitch").unwrap()).unwrap();
+            let mut data = [0; 8];
+            hazards.encode(&mut data, 1.0).unwrap();
+            let frame = CanFrame::classic(msg.def.id, &data[..msg.def.len]).unwrap();
+            let bus = layout.bus_of(msg.sender).unwrap();
+            let period = Duration::from_millis(2);
+            let next_due = SimTime::ZERO;
+            let job = crate::sim::transmit::TxJob {
+                frame,
+                period,
+                next_due,
+                counter: None,
+                checksum: None,
+                auth: None,
+                sent: 0,
+                serial: 0,
+            };
+            session.handle(ME, Command::Transmit { car, bus, command: TxCommand::Start(Box::new(job)) });
+        };
+        let play = |session: &mut Session, secs: u32| {
+            for _ in 0..secs * 100 {
+                run(session, 10);
+                session.tick(Duration::from_millis(10));
+            }
+        };
+        flash(&mut session, other);
+        play(&mut session, 2);
+        let state = session.mission.as_ref().unwrap();
+        assert!(state.held[0] == 0.0 && state.feedback[0].is_some(), "{state:?}");
+        flash(&mut session, target);
+        play(&mut session, 8);
+        assert!(session.mission.as_ref().unwrap().finished, "{:?}", session.mission);
+    }
+
+    /// Whoever connects before a game has begun must not save the empty notebook.
+    #[test]
+    fn no_notebook_while_nothing_is_played() {
+        let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1, 1, 0);
+        session.join("Me");
+        assert!(session.update(ME).unwrap().notebook.is_none());
+        session.handle(ME, start(1, Play::Nothing));
+        assert!(session.update(ME).unwrap().notebook.is_none());
+        session.handle(ME, start(1, Play::Sandbox(MissionCar::Merlin)));
+        assert_eq!(session.update(ME).unwrap().notebook.unwrap().progress.makes_seed, 1);
+    }
+
+    #[test]
+    fn teammates_hear_what_was_done() {
+        let (mut session, me, ann) = team(Play::Sandbox(MissionCar::Merlin));
+        session.handle(ann, Command::Time(TimeCommand::TogglePause));
+        session.handle(ann, Command::Time(TimeCommand::Pause(true))); // it already is
+        session.handle(ann, Command::Time(TimeCommand::SetSpeed(2.0)));
+        let said = |s: &str| News::Teammate(s.into());
+        assert_eq!(session.update(me).unwrap().news, [said("Ann paused"), said("Ann set the speed to 2×")]);
+        assert!(session.update(ann).unwrap().news.is_empty());
+        // A job is stopped by its number, so two people can't stop each other's by accident.
+        let car = session.viewed(me).unwrap().0;
+        let (_, e) = run(&mut session, 100)[0];
+        let job = crate::sim::transmit::TxJob {
+            frame: e.frame,
+            period: Duration::from_millis(50),
+            next_due: SimTime::ZERO,
+            counter: None,
+            checksum: None,
+            auth: None,
+            sent: 0,
+            serial: 0,
+        };
+        let send = |command| Command::Transmit { car, bus: BusId(0), command };
+        for _ in 0..3 {
+            session.handle(me, send(TxCommand::Start(Box::new(job.clone()))));
+        }
+        for id in [me, ann] {
+            session.handle(id, send(TxCommand::Stop(1)));
+        }
+        let left: Vec<u32> = session.update(me).unwrap().tx_jobs.iter().map(|j| j.serial).collect();
+        assert_eq!(left, [2, 3]);
     }
 }

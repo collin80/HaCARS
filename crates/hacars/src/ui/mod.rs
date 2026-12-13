@@ -256,11 +256,11 @@ fn draw_ui(
         .response
         .rect
         .height();
-    let bottom = egui::Panel::bottom("status").show(&mut root, |ui| status_bar(ui, &latest)).response.rect.height();
+    let bottom =
+        egui::Panel::bottom("status").show(&mut root, |ui| status_bar(ui, &latest, game)).response.rect.height();
     let mut clear = false;
     let mut tx_commands = Vec::new();
     let mut world_commands = Vec::new();
-    notes.sync(&latest);
     let right = egui::Panel::right("tap")
         .resizable(true)
         // Sized from the current window every frame, so it adapts when a tiling
@@ -304,7 +304,7 @@ fn draw_ui(
     );
     let hud_bottom = hud(&ctx, top, &latest, &rig, game, &notes);
     let card_at = egui::pos2(view.left() + 12.0, hud_bottom + 6.0);
-    fleet::selection_card(&ctx, view, card_at, &latest, &mut focus, &notes, game.can_tap(), &mut world_commands);
+    fleet::selection_card(&ctx, view, card_at, &latest, &mut focus, &mut notes, game.can_tap(), &mut world_commands);
     fleet::tap_manager(&ctx, &latest, &mut focus, &mut notes, game.can_tap(), &mut world_commands);
 
     if !world_commands.is_empty() {
@@ -324,7 +324,7 @@ fn draw_ui(
 
     // The primer's lessons don't need the pedals.
     if latest.car.player_driving && game.mission().is_none_or(|m| m.lesson.is_none()) {
-        seat::driver_seat(&ctx, view, &latest, &mut seat);
+        seat::driver_seat(&ctx, view, &latest, &mut seat, &mut game.requests);
     }
     mission::windows(&ctx, game, state);
     story::windows(&ctx, game);
@@ -472,7 +472,7 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bo
 }
 
 /// The tapped car's instrument cluster and door locks, as the car's own ECUs
-fn status_bar(ui: &mut Ui, latest: &Latest) {
+fn status_bar(ui: &mut Ui, latest: &Latest, game: &Game) {
     ui.horizontal_wrapped(|ui| {
         bridge_labels(ui, latest);
         ui.separator();
@@ -482,6 +482,14 @@ fn status_bar(ui: &mut Ui, latest: &Latest) {
         ui.label(format!("{} cars · {} tapped", latest.cars.len(), latest.taps.len()));
         ui.separator();
         ui.label(format!("{:.0} fps", latest.fps));
+        let team: Vec<&str> = latest.teammates().map(|c| c.name.as_str()).collect();
+        if !team.is_empty() {
+            ui.separator();
+            ui.label(format!("With {}", team.join(", ")));
+        }
+        if let Some((what, _)) = &game.team_news {
+            ui.colored_label(MINE, what);
+        }
         if latest.events_dropped > 0 {
             ui.colored_label(warn(), format!("{} frames dropped by UI", latest.events_dropped));
         }

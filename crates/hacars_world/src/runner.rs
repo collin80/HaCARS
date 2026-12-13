@@ -6,10 +6,10 @@
 //! than in bursts once per rendered frame.
 //!
 //! There can be several bridges, one per SocketCAN interface. A single one
-//! carries whichever bus the console shows; with more, each interface carries
+//! carries whichever bus the first client's console shows; with more, each interface carries
 //! the bus of the same number on the car being viewed.
 //!
-//! [`SimHandle`] is the [`Link`] to a session in the same process. It locks the
+//! A [`LocalLink`] is the [`Link`] to a session in the same process. It locks the
 //! session to pass on a command, and once per frame for an update. The sim thread
 //! holds the lock only for the few microseconds a step takes.
 
@@ -18,17 +18,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use can_bridge::{BridgeStats, SocketCanBridge};
-use can_core::{BusEvent, BusId, NodeId};
+use can_core::{BusId, NodeId};
 
-use crate::link::{BridgeStatus, Command, Link, Update};
+use crate::link::{BridgeStatus, ClientId, Command, Link, Update};
 use crate::session::Session;
-use crate::sim::world::CarId;
 
 pub const STEP: Duration = Duration::from_millis(1);
 /// Most sim steps per loop iteration, so a long stall can't freeze the thread.
 const MAX_CATCH_UP_STEPS: u32 = 250;
-/// Most events buffered for the UI. Past this, the oldest are dropped.
-const MAX_BUFFERED_EVENTS: usize = 200_000;
 
 /// How often the mission looks at the car, in wall-clock time.
 const GOAL_TICK: Duration = Duration::from_millis(10);
@@ -37,9 +34,8 @@ const MAX_GOAL_TICK: Duration = Duration::from_millis(250);
 
 struct SimShared {
     session: Session,
-    /// Bus events not yet taken by the UI, with the tapped car each came from.
-    events: Vec<(CarId, BusEvent)>,
-    events_dropped: u64,
+    /// The client whose view the bridges follow.
+    bridged: Option<ClientId>,
     /// One per requested interface. Empty if the bridge is off.
     bridges: Vec<BridgeStatus>,
     shutdown: bool,
@@ -51,10 +47,15 @@ pub fn bridged_bus(i: usize, count: usize, viewed: BusId) -> BusId {
     if count == 1 { viewed } else { BusId(i as u8) }
 }
 
-pub struct SimHandle {
+/// The thread. It ends when its handle and every link are gone.
+struct Runner {
     shared: Arc<Mutex<SimShared>>,
     thread: Option<JoinHandle<()>>,
 }
+
+/// A running session.
+#[derive(Clone)]
+pub struct SimHandle(Arc<Runner>);
 
 impl SimHandle {
     /// Starts the sim thread. The viewed car's buses are bridged to `ifaces`
@@ -67,64 +68,57 @@ impl SimHandle {
                 Err(e) => (None, BridgeStatus::Unavailable { iface, error: e.to_string() }),
             })
             .unzip();
-        let shared = Arc::new(Mutex::new(SimShared {
-            session,
-            events: Vec::new(),
-            events_dropped: 0,
-            bridges: statuses,
-            shutdown: false,
-        }));
+        let shared = Arc::new(Mutex::new(SimShared { session, bridged: None, bridges: statuses, shutdown: false }));
         let thread_shared = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("hacars-sim".into())
             .spawn(move || run(thread_shared, bridges))
             .expect("spawn sim thread");
-        Self { shared, thread: Some(thread) }
+        Self(Arc::new(Runner { shared, thread: Some(thread) }))
+    }
+
+    /// Connects a client in this process. The bridges follow the first one's view.
+    pub fn connect(&self, name: &str) -> LocalLink {
+        let mut g = self.lock();
+        let client = g.session.join(name);
+        g.bridged.get_or_insert(client);
+        LocalLink { handle: self.clone(), client }
     }
 
     fn lock(&self) -> MutexGuard<'_, SimShared> {
-        lock(&self.shared)
+        lock(&self.0.shared)
     }
 
     /// A way round the link for developer tools, which know the answers.
     pub fn backdoor(&self) -> Backdoor {
-        Backdoor(Arc::clone(&self.shared))
+        Backdoor(Arc::clone(&self.0.shared))
     }
 }
 
-impl Link for SimHandle {
+/// A client in the same process as its session. Dropping it disconnects it.
+pub struct LocalLink {
+    handle: SimHandle,
+    client: ClientId,
+}
+
+impl Link for LocalLink {
     fn send(&self, command: Command) {
-        let mut g = self.lock();
-        let run = g.session.run;
-        g.session.handle(command);
-        if g.session.run != run {
-            g.events.clear(); // they're from the world that was left
-        }
+        self.handle.lock().session.handle(self.client, command);
     }
 
     fn update(&self) -> Update {
-        let mut g = self.lock();
-        let g = &mut *g;
-        let world = &g.session.world;
-        let tx = world.active_full().map(|f| f.viewed_tx());
-        Update {
-            run: g.session.run,
-            car: world.active_snapshot(),
-            cars: world.views(),
-            taps: g.session.taps(),
-            active: world.active(),
-            watched: world.watched(),
-            roster: world.roster().to_vec(),
-            flees_at: g.session.flees_at,
-            mission: g.session.mission.clone(),
-            control: g.session.control.clone(),
-            bridges: g.bridges.clone(),
-            tx_jobs: tx.map(|tx| tx.views()).unwrap_or_default(),
-            diag_log: tx.map(|tx| tx.tester.log().cloned().collect()).unwrap_or_default(),
-            keeping_alive: tx.and_then(|tx| tx.tester.keeping_alive()),
-            events: std::mem::take(&mut g.events),
-            events_dropped: g.events_dropped,
-            news: std::mem::take(&mut g.session.news),
+        let mut g = self.handle.lock();
+        let update = g.session.update(self.client).expect("it's connected until it's dropped");
+        Update { bridges: g.bridges.clone(), ..update }
+    }
+}
+
+impl Drop for LocalLink {
+    fn drop(&mut self) {
+        let mut g = self.handle.lock();
+        g.session.leave(self.client);
+        if g.bridged == Some(self.client) {
+            g.bridged = None;
         }
     }
 }
@@ -133,7 +127,7 @@ impl Link for SimHandle {
 pub struct Backdoor(Arc<Mutex<SimShared>>);
 
 impl Backdoor {
-    /// The network key of the viewed car.
+    /// The network key of the car that players begin with.
     pub fn network_key(&self) -> Option<[u8; 16]> {
         lock(&self.0).session.world.active_full().map(|f| f.vehicle.network_key())
     }
@@ -144,9 +138,9 @@ impl Backdoor {
     }
 }
 
-impl Drop for SimHandle {
+impl Drop for Runner {
     fn drop(&mut self) {
-        self.lock().shutdown = true;
+        lock(&self.shared).shutdown = true;
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -190,14 +184,14 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>)
         };
 
         for _ in 0..steps {
-            let viewed = g.session.world.viewed();
+            let viewed = g.bridged.and_then(|client| g.session.viewed(client));
             let count = bridges.len();
             for (i, slot) in bridges.iter_mut().enumerate() {
                 let Some(b) = slot else { continue };
                 let result = b.receive(&mut received);
                 for frame in received.drain(..) {
-                    if let Some((_, bus)) = viewed {
-                        g.session.world.inject_active(bridged_bus(i, count, bus), frame, NodeId::EXTERNAL);
+                    if let Some((car, bus)) = viewed {
+                        g.session.world.inject(car, bridged_bus(i, count, bus), frame, NodeId::EXTERNAL);
                     }
                 }
                 if let Err(e) = result {
@@ -220,7 +214,7 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>)
                     *slot = None;
                 }
             }
-            g.events.append(&mut step_events);
+            step_events.clear();
         }
 
         uncounted += wall;
@@ -229,11 +223,6 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>)
             uncounted = Duration::ZERO;
         }
 
-        if g.events.len() > MAX_BUFFERED_EVENTS {
-            let excess = g.events.len() - MAX_BUFFERED_EVENTS;
-            g.events.drain(..excess);
-            g.events_dropped += excess as u64;
-        }
         for (bridge, status) in bridges.iter().zip(&mut g.bridges) {
             if let (Some(b), BridgeStatus::Connected { stats, .. }) = (bridge, status) {
                 *stats = b.stats();
@@ -246,46 +235,55 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>)
 mod tests {
     use super::*;
     use crate::link::{Play, Start, TimeCommand};
+    use crate::mission::progress::Progress;
     use crate::sim::roads::RoadNetwork;
     use crate::sim::scenario::MissionCar;
 
+    fn start(play: Play) -> Command {
+        let progress = Progress { makes_seed: 1, ..Default::default() };
+        Command::Start(Start { city: 1, seed: 3, traffic: 5, progress, play })
+    }
+
     fn playing(play: Play) -> Session {
         let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1, 1, 0);
-        session.handle(Command::Start(Start { city: 1, seed: 3, traffic: 5, play }));
+        let starter = session.join("Starter");
+        session.handle(starter, start(play));
+        session.leave(starter);
         session
     }
 
     fn car() -> Session {
-        playing(Play::Sandbox { car: MissionCar::Sparrow, makes_seed: 0 })
+        playing(Play::Sandbox(MissionCar::Sparrow))
     }
 
     /// Through the link and nothing else, as a player would.
     #[test]
     fn a_player_needs_only_the_link() {
         let handle = SimHandle::spawn(car(), Vec::new());
-        let link: &dyn Link = &handle;
+        let link: Box<dyn Link> = Box::new(handle.connect("Me"));
+        drop(handle); // the link keeps the thread going
         std::thread::sleep(Duration::from_millis(100));
         let first = link.update();
         assert!(!first.events.is_empty() && first.active.is_some() && first.mission.is_none());
-        let play = Play::Mission { id: "a1-first-tap".into(), makes_seed: 1 };
         link.send(Command::Time(TimeCommand::Pause(true)));
         std::thread::sleep(Duration::from_millis(20));
-        link.send(Command::Start(Start { city: 1, seed: 3, traffic: 5, play }));
+        link.send(start(Play::Mission("a1-first-tap".into())));
         link.send(Command::Hint(0));
         let next = link.update();
         assert!(next.run == first.run + 1 && next.events.is_empty() && next.control.paused);
         assert_eq!(next.mission.unwrap().hints[0], 1);
-        assert_eq!(next.news, [crate::link::News::Hint]);
-        assert!(link.update().news.is_empty(), "told once");
+        assert_eq!(next.notebook.unwrap().progress.hints_used["a1-first-tap"], 1);
+        assert!(link.update().notebook.is_none(), "told once");
     }
 
     #[test]
     fn thread_runs_pauses_and_steps() {
         let handle = SimHandle::spawn(car(), Vec::new());
+        let link = handle.connect("Me");
         std::thread::sleep(Duration::from_millis(100));
+        assert!(!link.update().events.is_empty(), "traffic flows");
         let t1 = {
             let mut g = handle.lock();
-            assert!(!g.events.is_empty(), "traffic flows");
             g.session.control.paused = true;
             g.session.world.now()
         };
@@ -323,11 +321,11 @@ mod tests {
     #[test]
     #[ignore]
     fn vcan_round_trip() {
-        let parked = playing(Play::Mission { id: "a1-lights".into(), makes_seed: 1 });
+        let parked = playing(Play::Mission("a1-lights".into()));
         let handle = SimHandle::spawn(parked, vec!["vcan0".into()]);
         std::thread::sleep(Duration::from_millis(500));
         assert!(matches!(handle.lock().bridges[0], BridgeStatus::Connected { .. }), "is vcan0 up?");
-        handle.lock().events.clear();
+        let link = handle.connect("Me");
         let mut cangen = std::process::Command::new("cangen")
             .args(["vcan0", "-I", "25F", "-L", "8", "-D", "0000010000000000", "-g", "2", "-n", "1000"])
             .spawn()
@@ -340,8 +338,9 @@ mod tests {
             samples += 1;
         }
         cangen.wait().unwrap();
+        let events = link.update().events;
         let g = handle.lock();
-        let injected = g.events.iter().filter(|(_, e)| e.origin == NodeId::EXTERNAL).count();
+        let injected = events.iter().filter(|(_, e)| e.origin == NodeId::EXTERNAL).count();
         let BridgeStatus::Connected { stats, .. } = g.bridges[0] else { panic!("bridge dropped: {:?}", g.bridges) };
         println!("{stats:?}; {injected} injected frames on the bus; indicator held {}%", lit * 100 / samples);
         assert_eq!(injected, 1000, "every frame from cangen reaches the car's bus");

@@ -175,6 +175,7 @@ fn new_locks() {
             checksum: msg.checksum,
             auth: Some(AutoAuth { spec: auth, key }),
             sent: 0,
+            serial: 0,
         };
         p.world.active_full_mut().unwrap().viewed_tx_mut().start(job.clone(), now);
 
@@ -308,6 +309,7 @@ fn signed_off() {
             checksum: msg.checksum,
             auth: Some(AutoAuth { spec: auth, key }),
             sent: 0,
+            serial: 0,
         };
         p.world.active_full_mut().unwrap().viewed_tx_mut().start(job, now);
         p.run(500);

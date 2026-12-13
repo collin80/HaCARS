@@ -64,6 +64,7 @@ impl Plugin for GamePlugin {
             city: self.city,
             built_city: self.city,
             pending: Some(start),
+            reset: false,
             show_missions: false,
             show_codex: false,
             show_story: false,
@@ -71,6 +72,7 @@ impl Plugin for GamePlugin {
             codex_selected: None,
             notice: self.notice.clone(),
             cues: Vec::new(),
+            team_news: None,
             requests: Vec::new(),
         })
         .insert_resource(DriverSeat::default())
@@ -134,6 +136,8 @@ pub struct Game {
     /// The one that's there now.
     built_city: u64,
     pub pending: Option<Start>,
+    /// The save was reset, so what the session still says about it is out of date.
+    reset: bool,
     pub show_missions: bool,
     pub show_codex: bool,
     /// The story so far.
@@ -144,6 +148,8 @@ pub struct Game {
     pub notice: Option<String>,
     /// What the player should hear, until `audio.rs` plays it.
     pub cues: Vec<Cue>,
+    /// What a teammate did last, and when it's old news (in seconds since the start).
+    pub team_news: Option<(String, f32)>,
     /// What the player asked the session, until it's sent.
     pub requests: Vec<Command>,
 }
@@ -218,8 +224,7 @@ impl Game {
 
     /// Answers a question the story asked.
     pub fn decide(&mut self, choice: String, option: String) {
-        self.progress.choices.insert(choice, option);
-        self.save();
+        self.requests.push(Command::Decide { choice, option });
     }
 
     /// Whether the campaign's last mission is done.
@@ -235,6 +240,7 @@ impl Game {
             Ok(copy) => {
                 self.notice = copy.map(|c| format!("Progress reset. Your old save is now {}", c.display()));
                 self.progress.reset(signals);
+                self.reset = true;
                 self.pending = Some(Start::Title(Page::Missions));
                 self.save();
             }
@@ -263,42 +269,39 @@ impl Game {
         self.mission().is_none_or(Mission::free_taps)
     }
 
-    /// Takes note of something that happened in the session.
-    fn hear(&mut self, news: News) {
+    /// Takes note of something that happened in the session, `now` seconds after the start.
+    fn hear(&mut self, news: News, now: f32) {
         match news {
             News::Solved => self.cues.push(Cue::Solved),
             News::Wrong => self.cues.push(Cue::Wrong),
             News::Failed(_) => self.cues.push(Cue::Failed),
             News::Refused(why) => self.notice = Some(why),
-            News::Signal(signal) => {
-                self.progress.remember_signal(signal);
-                self.save();
-            }
-            News::Hint => {
-                let Some(active) = &self.active else { return };
-                *self.progress.hints_used.entry(active.state.id.clone()).or_default() += 1;
-                self.save();
-            }
+            News::Teammate(what) => self.team_news = Some((what, now + TEAM_NEWS_SECS)),
             News::Finished => {
                 self.cues.push(Cue::Finished);
-                let Some(active) = &mut self.active else { return };
-                active.show_debrief = true;
-                let id = active.state.id.clone();
-                // Whoever plays it again may decide again.
-                let choice = self.campaign.mission(&id).and_then(|(_, m)| m.choice.as_ref());
-                if let Some(choice) = choice {
-                    self.progress.choices.remove(&choice.id);
+                if let Some(active) = &mut self.active {
+                    active.show_debrief = true;
                 }
-                self.progress.completed.insert(id);
-                self.save();
             }
+        }
+    }
+
+    /// Takes over what the session has written in the save. One with other makes is
+    /// somebody else's, and must not replace it.
+    fn note_progress(&mut self, progress: Progress) {
+        if self.progress != progress && self.progress.makes_seed == progress.makes_seed {
+            self.progress = progress;
+            self.save();
         }
     }
 
     /// Adds a signal to the player's database for cars of `make`.
     pub fn remember_signal(&mut self, signal: &PlayerSignal, make: &str) {
-        self.progress.remember_signal(PlayerSignal { make: make.into(), ..signal.clone() });
-        self.save();
+        self.requests.push(Command::KeepSignal(PlayerSignal { make: make.into(), ..signal.clone() }));
+    }
+
+    pub fn forget_signal(&mut self, signal: PlayerSignal) {
+        self.requests.push(Command::ForgetSignal(signal));
     }
 
     /// The mission after the current one, if it's unlocked.
@@ -310,14 +313,29 @@ impl Game {
     }
 }
 
+/// How long the status bar shows what a teammate did.
+const TEAM_NEWS_SECS: f32 = 6.0;
+
 /// Brings the player's side of the mission up to date with the session.
-fn hear_news(mut game: ResMut<Game>, mut latest: ResMut<Latest>) {
+fn hear_news(
+    mut game: ResMut<Game>,
+    mut latest: ResMut<Latest>,
+    mut notes: ResMut<crate::ui::fleet::TapNotes>,
+    time: Res<Time<Real>>,
+) {
+    // On the title screen a save may have been opened or closed since.
+    if let Some(notebook) = latest.notebook.take().filter(|_| !game.at_title && !game.reset) {
+        game.note_progress(notebook.progress);
+        notes.update(notebook.taps);
+    }
     if let (Some(active), Some(state)) = (&mut game.active, &latest.mission) {
         active.state.clone_from(state);
     }
+    let now = time.elapsed_secs();
     for news in std::mem::take(&mut latest.news) {
-        game.hear(news);
+        game.hear(news, now);
     }
+    game.team_news.take_if(|(_, until)| *until < now);
 }
 
 /// The player's controls, for missions where they sit in the parked car.
@@ -327,7 +345,16 @@ pub struct DriverSeat {
     /// Set by the UI each frame while its Brake / Throttle buttons are held.
     pub ui_brake: bool,
     pub ui_throttle: bool,
-    sent: Option<DriverInput>,
+    /// What the session was told last. A car begins with the controls at rest.
+    sent: DriverInput,
+}
+
+impl DriverSeat {
+    /// Lets somebody else drive. The feet leave the pedals.
+    pub fn leave(&mut self) {
+        (self.input.brake, self.input.throttle) = (0.0, 0.0);
+        self.sent = self.input.clone();
+    }
 }
 
 /// Pedals move at this rate (full travel per second) rather than jumping,
@@ -343,7 +370,7 @@ fn driver_keys(
     latest: Res<Latest>,
     mut seat: ResMut<DriverSeat>,
 ) {
-    if !latest.car.player_driving {
+    if !latest.car.player_driving || latest.other_driver().is_some() {
         return;
     }
     let typing = egui.wants_keyboard_input();
@@ -388,11 +415,16 @@ fn driver_keys(
 }
 
 fn push_driver_input(sim: Res<Sim>, latest: Res<Latest>, mut seat: ResMut<DriverSeat>) {
-    if !latest.car.player_driving || seat.sent.as_ref() == Some(&seat.input) {
+    if let (Some(_), Some(theirs)) = (latest.other_driver(), &latest.seat) {
+        // Ours follow, so that nothing jumps when we take over.
+        (seat.input, seat.sent) = (theirs.input.clone(), theirs.input.clone());
+        return;
+    }
+    if !latest.car.player_driving || seat.sent == seat.input {
         return;
     }
     sim.0.send(Command::Drive(seat.input.clone()));
-    seat.sent = Some(seat.input.clone());
+    seat.sent = seat.input.clone();
 }
 
 /// Loads a mission (or the sandbox): a fresh car, an empty tap.
@@ -415,11 +447,10 @@ pub fn start_pending(
         net.0 = Arc::new(RoadNetwork::city(game.city));
         game.built_city = game.city;
     }
-    let makes_seed = game.progress.makes_seed;
     let play = match &start {
         Start::Title(_) => Play::Nothing,
-        Start::Sandbox => Play::Sandbox { car: game.car, makes_seed },
-        Start::Mission(id) => Play::Mission { id: id.clone(), makes_seed },
+        Start::Sandbox => Play::Sandbox(game.car),
+        Start::Mission(id) => Play::Mission(id.clone()),
     };
     let traffic = match &start {
         Start::Title(_) => TRAFFIC,
@@ -433,8 +464,15 @@ pub fn start_pending(
         }
         _ => None,
     };
+    if let Start::Mission(id) = &start {
+        game.progress.mission = Some(id.clone());
+        game.progress.welcomed = true;
+        game.save();
+    }
+    game.reset = false;
     game.requests.clear(); // they were for what's being left
-    sim.0.send(Command::Start(link::Start { city: game.city, seed: game.seed, traffic, play }));
+    let (city, seed, progress) = (game.city, game.seed, game.progress.clone());
+    sim.0.send(Command::Start(link::Start { city, seed, traffic, progress, play }));
     if game.at_title {
         ui.settings.open = false;
     }
@@ -446,6 +484,8 @@ pub fn start_pending(
     latest.car = CarSnapshot::default();
     latest.mission = None;
     latest.news.clear();
+    latest.notebook = None;
+    latest.seat = None;
     latest.roster.clear();
     latest.flees_at = None;
     latest.taps.clear(); // or the old ones would use up the first tap names
@@ -467,11 +507,6 @@ pub fn start_pending(
         (game.show_codex, game.show_story, game.show_ending) = (false, false, false);
         ui.leave_save();
         return;
-    }
-    if let Start::Mission(id) = &start {
-        game.progress.mission = Some(id.clone());
-        game.progress.welcomed = true;
-        game.save();
     }
     // Land on a tool the mission has.
     let tools = game.tools();
@@ -502,6 +537,7 @@ mod tests {
             city: 1,
             built_city: 1,
             pending: None,
+            reset: false,
             show_missions: false,
             show_codex: false,
             show_story: false,
@@ -509,6 +545,7 @@ mod tests {
             codex_selected: None,
             notice: None,
             cues: Vec::new(),
+            team_news: None,
             requests: Vec::new(),
         }
     }
@@ -550,19 +587,28 @@ mod tests {
     }
 
     #[test]
-    fn what_happens_in_the_session_is_kept() {
+    fn only_this_save_is_kept_up_to_date() {
+        let mut game = playing("a1-speed");
+        game.progress = Progress::fresh("Mine", None);
+        let mine = game.progress.clone();
+        game.note_progress(Progress::default());
+        assert_eq!(game.progress, mine);
+        let mut further = mine;
+        further.completed.insert("a1-speed".into());
+        game.note_progress(further.clone());
+        assert_eq!(game.progress, further);
+    }
+
+    #[test]
+    fn what_happens_in_the_session_is_heard() {
         let mut game = playing("a5-signed");
-        game.progress.choices.insert("hilda".into(), "waited".into());
-        game.hear(News::Hint);
-        game.hear(News::Hint);
-        game.hear(News::Signal(PlayerSignal { name: "Speed".into(), ..Default::default() }));
-        game.hear(News::Wrong);
-        assert!(!game.active.as_ref().unwrap().show_debrief && game.progress.completed.is_empty());
-        game.hear(News::Solved);
-        game.hear(News::Finished);
-        assert!(game.active.as_ref().unwrap().show_debrief && game.progress.completed.contains("a5-signed"));
-        assert_eq!((game.progress.hints_used["a5-signed"], game.progress.signals.len()), (2, 1));
-        assert!(game.progress.choices.is_empty(), "to be decided again");
+        game.hear(News::Wrong, 0.0);
+        game.hear(News::Teammate("Ann paused".into()), 10.0);
+        assert!(!game.active.as_ref().unwrap().show_debrief);
+        game.hear(News::Solved, 0.0);
+        game.hear(News::Finished, 0.0);
+        assert!(game.active.as_ref().unwrap().show_debrief);
         assert_eq!(game.cues, [Cue::Wrong, Cue::Solved, Cue::Finished]);
+        assert_eq!(game.team_news, Some(("Ann paused".into(), 10.0 + TEAM_NEWS_SECS)));
     }
 }

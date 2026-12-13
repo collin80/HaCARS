@@ -10,7 +10,9 @@ use std::sync::Arc;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use can_core::{BusEvent, BusId, SimTime};
-use hacars_world::link::{BridgeStatus, Link, News, TapInfo, Update as SimUpdate};
+use hacars_world::link::{
+    BridgeStatus, ClientId, ClientInfo, Link, News, Notebook, Seat, TapInfo, Update as SimUpdate,
+};
 use hacars_world::session::{MissionState, SimControl};
 
 use crate::camera::Focus;
@@ -51,6 +53,12 @@ pub struct Latest {
     /// How far the mission is, and what has happened in it. `game.rs` takes both.
     pub mission: Option<MissionState>,
     pub news: Vec<News>,
+    /// The save and the tap notes, if they have changed. `game.rs` takes this too.
+    pub notebook: Option<Box<Notebook>>,
+    /// Everyone connected to the session, and which of them this is.
+    pub clients: Vec<ClientInfo>,
+    pub you: ClientId,
+    pub seat: Option<Seat>,
     /// Which game this is (see [`SimUpdate::run`]).
     run: u32,
     pub control: SimControl,
@@ -115,6 +123,17 @@ impl Latest {
         self.active.map(|id| (id, self.car.bus))
     }
 
+    /// The others in the team.
+    pub fn teammates(&self) -> impl Iterator<Item = &ClientInfo> {
+        self.clients.iter().filter(|c| c.id != self.you)
+    }
+
+    /// The teammate in the driver's seat, if there's one.
+    pub fn other_driver(&self) -> Option<&ClientInfo> {
+        let driver = self.seat.as_ref()?.driver?;
+        self.teammates().find(|c| c.id == driver)
+    }
+
     pub fn view(&self, id: CarId) -> Option<&CarView> {
         self.cars.iter().find(|c| c.id == id)
     }
@@ -144,6 +163,10 @@ impl Plugin for SyncPlugin {
             flees_at: None,
             mission: None,
             news: Vec::new(),
+            notebook: None,
+            clients: Vec::new(),
+            you: ClientId(0),
+            seat: None,
             run: 0,
             control: SimControl::default(),
             bridges: Vec::new(),
@@ -250,6 +273,10 @@ fn pull(
     latest.flees_at = update.flees_at;
     latest.mission = update.mission;
     latest.news.extend(update.news);
+    if update.notebook.is_some() {
+        latest.notebook = update.notebook;
+    }
+    (latest.clients, latest.you, latest.seat) = (update.clients, update.you, update.seat);
     latest.control = update.control;
     latest.bridges = update.bridges;
     latest.events_dropped = update.events_dropped;

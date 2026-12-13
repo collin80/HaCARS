@@ -6,43 +6,38 @@
 //! at another; the switcher above the tools changes which one they show. A car
 //! with several buses gets a second row, to pick the bus.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use bevy_egui::egui::{self, RichText, Ui};
 use can_core::BusId;
-use hacars_world::link::Command;
+use hacars_world::link::{Command, TapNote};
 
-use super::{DIM, MINE, NORMAL, attacker, good};
+use super::{DIM, MINE, NORMAL, attacker, good, warn};
 use crate::camera::Focus;
 use crate::sim::world::{CarId, CarView, MAX_TAPS};
 use crate::sync::Latest;
 
-/// The player's names and notes for their taps.
+/// The player's names and notes for their taps. The session has the originals.
 #[derive(Resource, Default)]
 pub struct TapNotes {
-    notes: HashMap<CarId, TapNote>,
-    counter: u32,
+    notes: BTreeMap<CarId, TapNote>,
+    /// The one being typed in. It mustn't change under the player's fingers.
+    editing: Option<CarId>,
+    /// The tap that the player wants to remove, though a teammate is looking at it.
+    removing: Option<CarId>,
     pub show_manager: bool,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct TapNote {
-    pub name: String,
-    pub note: String,
-}
-
 impl TapNotes {
-    /// Names new taps "Tap 1", "Tap 2"…, and forgets removed ones.
-    pub fn sync(&mut self, latest: &Latest) {
-        for tap in &latest.taps {
-            if !self.notes.contains_key(&tap.id) {
-                self.counter += 1;
-                let name = format!("Tap {}", self.counter);
-                self.notes.insert(tap.id, TapNote { name, note: String::new() });
-            }
+    /// Takes over what the session has.
+    pub fn update(&mut self, mut notes: BTreeMap<CarId, TapNote>) {
+        if let Some(id) = self.editing
+            && let (Some(mine), Some(theirs)) = (self.notes.remove(&id), notes.get_mut(&id))
+        {
+            *theirs = mine;
         }
-        self.notes.retain(|id, _| latest.taps.iter().any(|t| t.id == *id));
+        self.notes = notes;
     }
 
     pub fn name(&self, id: CarId) -> String {
@@ -51,6 +46,28 @@ impl TapNotes {
 
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// A button to remove a tap, which asks again if a teammate is looking at it.
+    fn remove_button(&mut self, ui: &mut Ui, latest: &Latest, tap: CarId, locked: bool) -> Option<Command> {
+        let viewers = latest.teammates().filter(|c| c.viewing == Some(tap)).map(|c| c.name.as_str());
+        let viewers = viewers.collect::<Vec<_>>().join(", ");
+        let sure = self.removing == Some(tap);
+        let label = if sure && !viewers.is_empty() { "Remove it anyway" } else { "Remove tap" };
+        let button = ui.add_enabled(!locked, egui::Button::new(label));
+        let button = button.on_disabled_hover_text("This mission's tap stays on its car");
+        if sure && !viewers.is_empty() {
+            ui.colored_label(warn(), format!("{viewers} is looking at it."));
+        }
+        if !button.clicked() {
+            return None;
+        }
+        if !viewers.is_empty() && !sure {
+            self.removing = Some(tap);
+            return None;
+        }
+        self.removing = None;
+        Some(Command::Untap(tap))
     }
 }
 
@@ -70,7 +87,7 @@ pub fn selection_card(
     at: egui::Pos2,
     latest: &Latest,
     focus: &mut Focus,
-    notes: &TapNotes,
+    notes: &mut TapNotes,
     can_tap: bool,
     commands: &mut Vec<Command>,
 ) {
@@ -98,8 +115,8 @@ pub fn selection_card(
                         } else if ui.button("View its bus").clicked() {
                             commands.push(Command::View(car.id));
                         }
-                        if !tap.locked && ui.button("Remove tap").clicked() {
-                            commands.push(Command::Untap(car.id));
+                        if !tap.locked {
+                            commands.extend(notes.remove_button(ui, latest, car.id, false));
                         }
                     });
                 }
@@ -189,6 +206,7 @@ pub fn tap_manager(
     commands: &mut Vec<Command>,
 ) {
     let mut open = notes.show_manager;
+    let mut editing = None;
     egui::Window::new("Taps").open(&mut open).default_width(420.0).show(ctx, |ui| {
         let more = if can_tap { " Click a car in the world to tap another." } else { "" };
         ui.label(format!("{} of {MAX_TAPS} taps in use.{more}", latest.taps.len()));
@@ -196,10 +214,11 @@ pub fn tap_manager(
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             for tap in &latest.taps {
                 let Some(car) = latest.view(tap.id) else { continue };
-                let Some(note) = notes.notes.get_mut(&tap.id) else { continue };
+                let Some(mut note) = notes.notes.get(&tap.id).cloned() else { continue };
+                let mut edits = Vec::new();
                 let active = latest.active == Some(tap.id);
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut note.name).desired_width(90.0));
+                    edits.push(ui.add(egui::TextEdit::singleline(&mut note.name).desired_width(90.0)));
                     if tap.anonymous {
                         ui.weak("some sedan");
                     } else {
@@ -209,16 +228,28 @@ pub fn tap_manager(
                     if active {
                         ui.colored_label(MINE, "viewing");
                     }
+                    for mate in latest.teammates().filter(|c| c.viewing == Some(tap.id)) {
+                        ui.colored_label(DIM, format!("{} is viewing", mate.name));
+                    }
                 });
                 if !tap.anonymous {
                     ui.colored_label(DIM, format!("{} · {:.0} km/h", car.place, car.speed_kph));
                 }
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut note.note)
-                            .hint_text("notes…")
-                            .desired_width(ui.available_width() - 190.0),
+                    edits.push(
+                        ui.add(
+                            egui::TextEdit::singleline(&mut note.note)
+                                .hint_text("notes…")
+                                .desired_width((ui.available_width() - 210.0).max(60.0)),
+                        ),
                     );
+                    if edits.iter().any(|e| e.changed()) {
+                        notes.notes.insert(tap.id, note.clone());
+                        commands.push(Command::NoteTap(tap.id, note.clone()));
+                    }
+                    if edits.iter().any(|e| e.has_focus()) {
+                        editing = Some(tap.id);
+                    }
                     if ui.add_enabled(!active, egui::Button::new("View")).clicked() {
                         commands.push(Command::View(tap.id));
                     }
@@ -226,14 +257,12 @@ pub fn tap_manager(
                     if follow.on_hover_text("Point the camera at this car").clicked() {
                         focus.selected = Some(tap.id);
                     }
-                    let remove = ui.add_enabled(!tap.locked, egui::Button::new("Remove"));
-                    if remove.on_disabled_hover_text("This mission's tap stays on its car").clicked() {
-                        commands.push(Command::Untap(tap.id));
-                    }
+                    commands.extend(notes.remove_button(ui, latest, tap.id, tap.locked));
                 });
                 ui.separator();
             }
         });
     });
     notes.show_manager = open;
+    notes.editing = editing;
 }

@@ -391,8 +391,7 @@ pub(super) fn signal_view(ui: &mut Ui, latest: &Latest, capture: &Capture, state
             state.editor = game.progress.signals[i].clone();
         }
         if let Some(i) = delete {
-            game.progress.signals.remove(i);
-            game.save();
+            game.forget_signal(game.progress.signals[i].clone());
         }
     });
 }
@@ -714,7 +713,7 @@ fn build_from_draft(d: &TxDraft, capture: &Capture) -> Result<TxJob, String> {
         None
     };
     let period = Duration::from_secs_f64((d.period_ms / 1000.0).max(0.001));
-    Ok(TxJob { frame, period, next_due: SimTime::ZERO, counter, checksum, auth, sent: 0 })
+    Ok(TxJob { frame, period, next_due: SimTime::ZERO, counter, checksum, auth, sent: 0, serial: 0 })
 }
 
 /// A key as the UDS tab shows it, with or without the 3 bytes before it in the answer.
@@ -948,7 +947,7 @@ pub(super) fn transmit_view(
         if !latest.tx_jobs.is_empty() {
             ui.separator();
             ui.strong("Sending now");
-            for (i, job) in latest.tx_jobs.iter().enumerate() {
+            for job in &latest.tx_jobs {
                 ui.horizontal(|ui| {
                     ui.colored_label(attacker(), RichText::new(job.id.to_string()).monospace());
                     ui.label(format!("every {:.0} ms", job.period.as_secs_f64() * 1000.0));
@@ -963,7 +962,7 @@ pub(super) fn transmit_view(
                         ui.small("+MAC");
                     }
                     if ui.small_button("Stop").clicked() {
-                        cmds.push(TxCommand::Stop(i));
+                        cmds.push(TxCommand::Stop(job.serial));
                     }
                 });
             }

@@ -60,6 +60,8 @@ pub struct TxJob {
     /// Needs a counter.
     pub auth: Option<AutoAuth>,
     pub sent: u64,
+    /// Tells it from the others on its bus. [`Transmitter::start`] chooses it.
+    pub serial: u32,
 }
 
 impl TxJob {
@@ -97,6 +99,7 @@ pub struct Replay {
 /// A read-only view of a running job, for the UI.
 #[derive(Clone, Copy, Debug)]
 pub struct TxJobView {
+    pub serial: u32,
     pub id: can_core::CanId,
     pub period: Duration,
     pub sent: u64,
@@ -105,8 +108,7 @@ pub struct TxJobView {
     pub has_mac: bool,
 }
 
-/// Everything the player is sending on one bus. Owned by the sim thread; the UI edits it
-/// through the shared lock.
+/// Everything the player is sending on one bus. Owned by the sim thread.
 #[derive(Default)]
 pub struct Transmitter {
     /// Frames to inject on the next step and then forget (one-shot sends).
@@ -116,6 +118,8 @@ pub struct Transmitter {
     /// The next freshness value of each ID sent with a MAC. The receivers have
     /// moved on that far, even if the real sender hasn't.
     freshness: HashMap<CanId, u64>,
+    /// The number of the last job started.
+    last_serial: u32,
     /// Diagnostic requests and their answers.
     pub tester: Tester,
 }
@@ -191,7 +195,14 @@ impl Transmitter {
         self.catch_up(&mut job);
         job.next_due = now;
         job.sent = 0;
+        self.last_serial += 1;
+        job.serial = self.last_serial;
         self.jobs.push(job);
+    }
+
+    /// Ends a periodic job, if it's still running.
+    pub fn stop(&mut self, serial: u32) {
+        self.jobs.retain(|j| j.serial != serial);
     }
 
     /// Begins replaying `frames` (offsets relative to the first) now.
@@ -205,6 +216,7 @@ impl Transmitter {
         self.jobs
             .iter()
             .map(|j| TxJobView {
+                serial: j.serial,
                 id: j.frame.id(),
                 period: j.period,
                 sent: j.sent,
@@ -247,6 +259,7 @@ mod tests {
             checksum: Some(spec),
             auth: None,
             sent: 0,
+            serial: 0,
         };
         let f0 = job.finalize();
         let f1 = job.finalize();
@@ -314,6 +327,7 @@ mod tests {
                 checksum: Some(checksum),
                 auth: Some(AutoAuth { spec, key }),
                 sent: 0,
+                serial: 0,
             };
             let now = world.now();
             world.active_full_mut().unwrap().viewed_tx_mut().start(job, now);
@@ -339,6 +353,7 @@ mod tests {
                 checksum: None,
                 auth: None,
                 sent: 0,
+                serial: 0,
             },
             now,
         );
@@ -399,6 +414,7 @@ mod tests {
                 checksum: Some(real),
                 auth: None,
                 sent: 0,
+                serial: 0,
             },
             now,
         );

@@ -145,8 +145,14 @@ fn main() -> AppExit {
         notice,
     };
 
-    App::new()
-        .insert_resource(settings)
+    // The player first: the bridges follow the first client.
+    let (link, shortcut) = (sim.connect("You"), devtools::Shortcut(sim.backdoor()));
+    let teammate = devtools::Teammate::asked_for(&sim);
+    let mut app = App::new();
+    if let Some(teammate) = teammate {
+        app.insert_resource(teammate);
+    }
+    app.insert_resource(settings)
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -160,8 +166,8 @@ fn main() -> AppExit {
                 .set(AssetPlugin { file_path: audio::assets_dir(), ..default() }),
         )
         .add_plugins(EguiPlugin::default())
-        .insert_resource(devtools::Shortcut(sim.backdoor()))
-        .insert_resource(sync::Sim(Box::new(sim)))
+        .insert_resource(shortcut)
+        .insert_resource(sync::Sim(Box::new(link)))
         .insert_resource(sync::NetRes(net))
         .add_plugins((
             sync::SyncPlugin,

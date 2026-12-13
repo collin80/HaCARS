@@ -1,9 +1,14 @@
 //! What goes between a session and whoever plays it.
 //!
+//! A session can have several clients: one person on two computers, or a team that
+//! plays as one. They share the world, the mission and the save. Each has its own
+//! view, and its own copy of the traffic.
+//!
 //! The player's side sends [`Command`]s and gets an [`Update`] for each frame it
 //! draws. Nothing else crosses, so the two needn't share a computer. An update
 //! must not give away an answer the player is still looking for.
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
@@ -11,14 +16,18 @@ use can_bridge::BridgeStats;
 use can_core::{BusEvent, BusId, CanFrame, SimTime};
 use vehicle_sim::DriverInput;
 
-use crate::mission::progress::PlayerSignal;
+use crate::mission::progress::{PlayerSignal, Progress};
 use crate::session::{Failure, MissionState, SimControl};
 use crate::sim::scenario::MissionCar;
 use crate::sim::tester::{Exchange, Target};
 use crate::sim::transmit::{TxJob, TxJobView};
 use crate::sim::world::{CarId, CarSnapshot, CarView};
 
-/// The player's end of the connection to a session.
+/// Tells the clients of a session apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ClientId(pub u32);
+
+/// A client's end of the connection to a session.
 pub trait Link: Send + Sync {
     fn send(&self, command: Command);
 
@@ -26,14 +35,16 @@ pub trait Link: Send + Sync {
     fn update(&self) -> Update;
 }
 
-/// Everything a player can ask of a session.
+/// Everything a client can ask of its session.
 #[derive(Clone, Debug)]
 pub enum Command {
     /// Leave what's being played for something else.
     Start(Start),
     Time(TimeCommand),
-    /// The controls of the car the player sits in.
+    /// The controls of the car the player sits in. Whoever comes first gets the seat.
     Drive(DriverInput),
+    /// Let somebody else drive.
+    LeaveSeat,
     /// Tap a car, and show its bus.
     Tap(CarId),
     Untap(CarId),
@@ -53,6 +64,16 @@ pub enum Command {
     },
     /// Reveal an objective's next hint.
     Hint(usize),
+    /// Keep a signal in the save. It replaces one with the same name and make.
+    KeepSignal(PlayerSignal),
+    ForgetSignal(PlayerSignal),
+    /// What the player decided in the story.
+    Decide {
+        choice: String,
+        option: String,
+    },
+    /// Rename a tap, or write something about it.
+    NoteTap(CarId, TapNote),
 }
 
 /// What to play next, in which city.
@@ -63,6 +84,8 @@ pub struct Start {
     pub seed: u64,
     /// Cars around besides the player's.
     pub traffic: usize,
+    /// The save it's played with. The session keeps it up to date.
+    pub progress: Progress,
     pub play: Play,
 }
 
@@ -71,14 +94,8 @@ pub enum Play {
     /// Nothing is tapped: the city behind the title screen.
     Nothing,
     /// Every tool and any car, with no objectives.
-    Sandbox {
-        car: MissionCar,
-        makes_seed: u64,
-    },
-    Mission {
-        id: String,
-        makes_seed: u64,
-    },
+    Sandbox(MissionCar),
+    Mission(String),
 }
 
 /// A change to the time controls.
@@ -98,7 +115,8 @@ pub enum TimeCommand {
 pub enum TxCommand {
     SendOnce(Box<TxJob>),
     Start(Box<TxJob>),
-    Stop(usize),
+    /// The periodic job with this number.
+    Stop(u32),
     StopAll,
     Replay(Vec<(Duration, CanFrame)>),
     Diag(DiagCommand),
@@ -144,12 +162,42 @@ pub enum News {
     /// The mission is done.
     Finished,
     Failed(Failure),
-    /// A hint was revealed.
-    Hint,
-    /// This signal is right, with the make it's true for.
-    Signal(PlayerSignal),
-    /// Something couldn't be done.
+    /// Something this client asked for couldn't be done.
     Refused(String),
+    /// What somebody else in the team did.
+    Teammate(String),
+}
+
+/// Somebody connected to the session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClientInfo {
+    pub id: ClientId,
+    pub name: String,
+    /// The tapped car they're looking at.
+    pub viewing: Option<CarId>,
+}
+
+/// The seat of a car that a player can drive.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seat {
+    /// Whoever sits in it.
+    pub driver: Option<ClientId>,
+    pub input: DriverInput,
+}
+
+/// The name of a tap, and what the player wrote about it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TapNote {
+    pub name: String,
+    pub note: String,
+}
+
+/// What a team writes together.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notebook {
+    /// The save.
+    pub progress: Progress,
+    pub taps: BTreeMap<CarId, TapNote>,
 }
 
 /// A tapped car, as the tap manager lists it.
@@ -168,11 +216,18 @@ pub enum BridgeStatus {
     Unavailable { iface: String, error: String },
 }
 
-/// Everything a player gets to know.
+/// Everything a client gets to know.
 #[derive(Clone, Debug)]
 pub struct Update {
     /// Counts the [`Start`]s, so that one game isn't mistaken for the next.
     pub run: u32,
+    /// Which of the clients this is for.
+    pub you: ClientId,
+    pub clients: Vec<ClientInfo>,
+    /// `None` if there's no car for the player to drive.
+    pub seat: Option<Seat>,
+    /// Only when it has changed, and something is being played.
+    pub notebook: Option<Box<Notebook>>,
     /// The tapped car being viewed (all zeros if there's none).
     pub car: CarSnapshot,
     /// Every car in the world, for drawing.
@@ -197,7 +252,7 @@ pub struct Update {
     pub keeping_alive: Option<Target>,
     /// The traffic on every tapped bus since the last update.
     pub events: Vec<(CarId, BusEvent)>,
-    /// Frames lost because nobody took them, in total.
+    /// Frames this client lost because it didn't take them in time, in total.
     pub events_dropped: u64,
     pub news: Vec<News>,
 }
