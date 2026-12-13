@@ -381,6 +381,10 @@ hacars/
   - Screenshots in the README (`docs/images/`).
   - **Open:** one run in 95 didn't exit after its window had closed, and was stopped after 30 seconds. It was while a release build was filling the memory. It never happened again, not in 45 runs with every core busy, so the cause is unknown. If it returns, take a stack sample (`sample <pid>` on macOS) before killing it.
   - **Still to do by a person:** one full run on a fresh save (with step 1), and a frame rate from an older laptop.
+- **2026-12-12: M7: a live engine sound**, instead of the two loops.
+  - Stretching a loop to follow the revs also moved the resonances of the exhaust, and the two loops sounded like two engines. `engine_sound.rs` now makes every sample from the revs and the throttle: pulses, one a firing, through resonances that stay where they are. No two cylinders are quite alike, idling is uneven, and load makes the sound sharper as well as louder.
+  - It's a custom Bevy audio source that never ends, so it's played `ONCE`. `LOOP` would try to record it to the end first.
+  - The ignored test `engine_wav` writes a pull to the redline and back to a file, for tuning it by ear.
 
 ## 7. Risks & Mitigations
 

@@ -4,17 +4,18 @@
 //! It must be the car **on camera**, never the viewed tap: in the fleet missions
 //! which tap belongs to which car is the question.
 //!
-//! The sounds are files in `assets/sounds/`, made by `scripts/make-sounds.py`.
-//! The game works without them, and without a sound device.
+//! The engine is made live (see `engine_sound.rs`). The other sounds are files in
+//! `assets/sounds/`, made by `scripts/make-sounds.py`. The game works without them, and without a sound device.
 
 use std::collections::HashMap;
 use std::path::Path;
 
-use bevy::audio::Volume;
+use bevy::audio::{AddAudioSource, Volume};
 use bevy::prelude::*;
 use vehicle_sim::dynamics::VehicleParams;
 
 use crate::camera::{Focus, MainCamera};
+use crate::engine_sound::{Controls, EngineSound};
 use crate::game::Game;
 use crate::scene::world;
 use crate::settings::Settings;
@@ -76,26 +77,11 @@ impl Cue {
 /// The sounds that never stop, only get louder and quieter.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum Hum {
-    EngineLow,
-    EngineHigh,
+    Engine,
     Road,
 }
 
-impl Hum {
-    const ALL: [Self; 3] = [Self::EngineLow, Self::EngineHigh, Self::Road];
-
-    fn file(self) -> &'static str {
-        match self {
-            Self::EngineLow => "sounds/engine_low.wav",
-            Self::EngineHigh => "sounds/engine_high.wav",
-            Self::Road => "sounds/road.wav",
-        }
-    }
-}
-
-/// The engine speeds the two loops were made at.
-const LOW_RPM: f32 = 1000.0;
-const HIGH_RPM: f32 = 3500.0;
+const ROAD: &str = "sounds/road.wav";
 
 /// What there is to hear of a car.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,14 +93,11 @@ struct Heard {
 }
 
 impl Heard {
-    /// How loud a loop is, 0 to 1, and how fast it plays.
+    /// How loud a hum is, 0 to 1, and how fast it plays.
     fn mix(self, hum: Hum) -> (f32, f32) {
-        // From one loop to the other, without a dip in between.
-        let high = ((self.rpm - 1400.0) / 1800.0).clamp(0.0, 1.0);
-        let effort = 0.30 + 0.45 * self.throttle + 0.10 * (self.rpm / 6000.0).min(1.0);
         match hum {
-            Hum::EngineLow => (effort * (1.0 - high).sqrt(), self.rpm / LOW_RPM),
-            Hum::EngineHigh => (effort * 0.7 * high.sqrt(), self.rpm / HIGH_RPM),
+            // Its synth does the rest, from the revs and the throttle.
+            Hum::Engine => (0.65, 1.0),
             Hum::Road => {
                 let fast = (self.speed_kph / 110.0).clamp(0.0, 1.0);
                 (0.7 * fast.powf(1.3), 0.7 + 0.6 * fast)
@@ -170,6 +153,10 @@ fn master(settings: &Settings) -> f32 {
 #[derive(Resource)]
 struct Sounds(HashMap<Cue, Handle<AudioSource>>);
 
+/// Tells the engine's synth what the car on camera is doing.
+#[derive(Resource)]
+struct Engine(Controls);
+
 /// What was last heard of the car on camera.
 #[derive(Default)]
 struct Ear {
@@ -188,6 +175,7 @@ impl Plugin for AudioPlugin {
         if std::env::var_os("HACARS_SHOTS").is_some() && std::env::var_os("HACARS_SOUND").is_none() {
             return;
         }
+        app.add_audio_source::<EngineSound>();
         app.add_systems(Startup, load).add_systems(Update, (hear_car.in_set(FrameSet::Apply), play_cues).chain());
     }
 }
@@ -201,12 +189,16 @@ pub fn assets_dir() -> String {
     }
 }
 
-fn load(mut commands: Commands, server: Res<AssetServer>) {
+fn load(mut commands: Commands, server: Res<AssetServer>, mut engines: ResMut<Assets<EngineSound>>) {
     commands.insert_resource(Sounds(Cue::ALL.into_iter().map(|c| (c, server.load(c.file()))).collect()));
-    for hum in Hum::ALL {
-        let quiet = PlaybackSettings::LOOP.with_volume(Volume::SILENT);
-        commands.spawn((hum, AudioPlayer::new(server.load(hum.file())), quiet));
-    }
+    let road = PlaybackSettings::LOOP.with_volume(Volume::SILENT);
+    commands.spawn((Hum::Road, AudioPlayer::new(server.load(ROAD)), road));
+
+    let controls = Controls::new(VehicleParams::default().idle_rpm as f32, 0.0);
+    // Not `LOOP`: it never ends by itself.
+    let engine = PlaybackSettings::ONCE.with_volume(Volume::SILENT);
+    commands.spawn((Hum::Engine, AudioPlayer(engines.add(EngineSound(controls.clone()))), engine));
+    commands.insert_resource(Engine(controls));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -215,6 +207,7 @@ fn hear_car(
     latest: Res<Latest>,
     focus: Res<Focus>,
     settings: Res<Settings>,
+    engine: Res<Engine>,
     camera: Single<&Transform, With<MainCamera>>,
     mut ear: Local<Ear>,
     mut game: ResMut<Game>,
@@ -233,6 +226,9 @@ fn hear_car(
         }
         EngineView::Pulling(accel) => ear.gearbox.hear(c.speed_kph, accel, dt),
     });
+    if let Some(heard) = heard {
+        engine.0.set(heard.rpm, heard.throttle);
+    }
     let near = car.map_or(0.0, |c| nearness(world(c.x, c.y, 0.0).distance(camera.translation)));
 
     if let Some(car) = car {
@@ -288,7 +284,7 @@ mod tests {
 
     #[test]
     fn every_sound_has_a_file() {
-        for file in Cue::ALL.map(Cue::file).into_iter().chain(Hum::ALL.map(Hum::file)) {
+        for file in Cue::ALL.map(Cue::file).into_iter().chain([ROAD]) {
             let data = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(file)).expect(file);
             assert_eq!((&data[..4], &data[8..12]), (&b"RIFF"[..], &b"WAVE"[..]), "{file}");
         }
@@ -322,17 +318,10 @@ mod tests {
     }
 
     #[test]
-    fn revs_raise_the_pitch_and_never_fall_silent() {
-        let mut last = 0.0;
-        for rpm in (750..=6500).step_by(50) {
-            let heard = Heard { rpm: rpm as f32, throttle: 0.0, speed_kph: 0.0 };
-            let ((low, low_speed), (high, high_speed)) = (heard.mix(Hum::EngineLow), heard.mix(Hum::EngineHigh));
-            assert!(low + high > 0.2, "silent at {rpm}");
-            assert!((0.1..=4.0).contains(&low_speed) || low == 0.0);
-            assert!(low_speed > last && (low_speed * LOW_RPM - high_speed * HIGH_RPM).abs() < 1.0);
-            last = low_speed;
-            assert_eq!(heard.mix(Hum::Road).0, 0.0, "it's standing still");
-        }
+    fn a_standing_car_has_no_tyre_noise() {
+        let heard = Heard { rpm: 750.0, throttle: 0.0, speed_kph: 0.0 };
+        assert_eq!(heard.mix(Hum::Road).0, 0.0);
+        assert!(heard.mix(Hum::Engine).0 > 0.0);
     }
 
     #[test]

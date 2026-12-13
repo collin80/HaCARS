@@ -11,6 +11,7 @@ mod car_view;
 mod controls;
 mod daylight;
 mod devtools;
+mod engine_sound;
 mod game;
 mod mission;
 mod scene;

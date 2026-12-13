@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Makes the game's sounds, crates/hacars/assets/sounds/*.wav, from nothing.
 
+The engine isn't one of them: the game makes it live (engine_sound.rs).
+
 Needs only Python. The same script always makes the same files. They're in
 git, so run this only after changing it.
 """
@@ -42,32 +44,6 @@ def highpass_loop(samples, hz):
     return [s - low for s, low in zip(samples, lowpass_loop(samples, hz))]
 
 
-def engine(name, rpm, cycles, modes, noise, peak):
-    """A four-cylinder engine at `rpm`, as a loop of whole engine cycles.
-
-    Every firing is a thump that rings in the exhaust. `modes` are what rings:
-    frequency, loudness, and seconds to fade.
-    """
-    rng = random.Random(4)
-    n = round(cycles * 120 / rpm * RATE)  # two turns to a cycle
-    out = [0.0] * n
-    cylinders = [1.0, 0.86, 0.95, 0.80]  # no two sound quite the same
-    length = round(0.16 * RATE)
-    for i in range(cycles * 4):
-        start = i * n / (cycles * 4)
-        loud = cylinders[i % 4] * rng.uniform(0.92, 1.08)
-        first = math.ceil(start)
-        for j in range(length):
-            t = (first + j - start) / RATE
-            thump = sum(a * math.sin(2 * math.pi * f * t) * math.exp(-t / d) for f, a, d in modes)
-            hiss = noise * rng.uniform(-1, 1) * math.exp(-t / 0.008)
-            out[(first + j) % n] += loud * (thump + hiss)
-    # Small speakers can't play the lowest part. It would only use up the loudness.
-    out = highpass_loop(highpass_loop(lowpass_loop(out, 2600), 130), 130)
-    mean = sum(out) / n
-    save(name, [math.tanh(1.2 * (s - mean)) for s in out], peak)
-
-
 def road():
     """Tyres on asphalt: a low rumble with some hiss."""
     rng = random.Random(7)
@@ -102,9 +78,6 @@ def tune(name, notes, seconds, peak, overtones=(1.0, 0.25, 0.08)):
 
 
 OUT.mkdir(parents=True, exist_ok=True)
-# The rpm here must match LOW_RPM and HIGH_RPM in crates/hacars/src/audio.rs.
-engine("engine_low", 1000, 16, [(66, 0.6, 0.030), (135, 1.0, 0.024), (250, 0.9, 0.016), (520, 0.4, 0.008)], 0.18, 0.7)
-engine("engine_high", 3500, 56, [(118, 0.9, 0.018), (236, 0.9, 0.013), (480, 0.5, 0.008), (950, 0.25, 0.005)], 0.22, 0.6)
 road()
 knock("indicator_on", 0.06, [(1900, 1.0, 0.005), (3100, 0.5, 0.003), (420, 0.5, 0.012)], 0.5, 0.6)
 knock("indicator_off", 0.06, [(1350, 1.0, 0.006), (2300, 0.4, 0.003), (330, 0.5, 0.012)], 0.4, 0.5)
