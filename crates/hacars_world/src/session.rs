@@ -737,10 +737,16 @@ impl Session {
                 Some(verdict) => verdict,
                 None => return,
             },
-            (Check::FindSignal(names), Answer::Signal(signal)) => {
+            (check, Answer::Signal(signal)) if check.wants_signal() => {
                 let Some(layout) = self.subject().map(|f| f.vehicle.layout()) else { return };
-                let wanted: Vec<_> = names.iter().filter_map(|n| semantic(n)).collect();
-                let verdict = grade::grade_signal(layout, &wanted, &signal);
+                let verdict = match check {
+                    Check::PlaceSignal(name) => grade::grade_placement(layout, &name, &signal),
+                    Check::FindSignal(names) => {
+                        let wanted: Vec<_> = names.iter().filter_map(|n| semantic(n)).collect();
+                        grade::grade_signal(layout, &wanted, &signal)
+                    }
+                    _ => return,
+                };
                 if verdict == Verdict::Correct {
                     let signal = PlayerSignal { make: layout.make.clone(), ..signal };
                     self.write(|n| n.progress.remember_signal(signal));
@@ -839,11 +845,14 @@ impl Session {
 
     fn truths(&self) -> Vec<String> {
         let (Some(mission), Some(car)) = (self.definition(), self.subject()) else { return Vec::new() };
-        let asked = mission.objectives.iter().filter_map(|o| match &o.check {
-            Check::FindSignal(names) => Some(names),
-            _ => None,
+        let layout = car.vehicle.layout();
+        let found = mission.objectives.iter().flat_map(|o| match &o.check {
+            Check::FindSignal(names) => {
+                names.iter().filter_map(|n| semantic(n)).filter_map(|s| layout.find(s)).collect()
+            }
+            Check::PlaceSignal(name) => layout.find_named(name).into_iter().collect(),
+            _ => Vec::new(),
         });
-        let found = asked.flatten().filter_map(|n| semantic(n)).filter_map(|s| car.vehicle.layout().find(s));
         found.map(|(msg, def)| grade::describe(msg, def)).collect()
     }
 
@@ -1212,6 +1221,28 @@ mod tests {
         let state = session.mission.as_ref().unwrap();
         assert!(state.finished && !state.truths.is_empty());
         assert_eq!(news(&session).last(), Some(&News::Finished));
+    }
+
+    /// Signals the player is told about are answered from the editor like those they find.
+    #[test]
+    fn placed_signals_are_graded_and_kept() {
+        let mut session = playing("a1-start-bits");
+        let build = |start_bit| PlayerSignal {
+            id: "6B0".into(),
+            name: "Build".into(),
+            start_bit,
+            length: 16,
+            big_endian: true,
+            ..Default::default()
+        };
+        session.answer(ME, 1, Answer::Signal(build(16)));
+        assert!(session.mission.as_ref().unwrap().feedback[1].is_some());
+        assert!(session.notebook.progress.signals.is_empty());
+        session.answer(ME, 1, Answer::Signal(build(23)));
+        assert!(session.mission.as_ref().unwrap().done[1]);
+        assert_eq!(session.notebook.progress.signals.len(), 1);
+        session.solve();
+        assert_eq!(session.mission.as_ref().unwrap().truths.len(), 2);
     }
 
     #[test]

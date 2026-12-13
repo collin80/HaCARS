@@ -127,10 +127,20 @@ pub fn grade_reading(
 /// Grades a player-defined signal against the real ones that would answer
 /// the objective. The feedback says which part is wrong, never the answer.
 pub fn grade_signal(layout: &VehicleLayout, accepted: &[Semantic], answer: &PlayerSignal) -> Verdict {
+    let candidates: Vec<_> = accepted.iter().filter_map(|&s| layout.find(s)).collect();
+    grade_against(&candidates, answer)
+}
+
+/// The same for the one signal with this name.
+pub fn grade_placement(layout: &VehicleLayout, name: &str, answer: &PlayerSignal) -> Verdict {
+    let candidates: Vec<_> = layout.find_named(name).into_iter().collect();
+    grade_against(&candidates, answer)
+}
+
+fn grade_against(candidates: &[(&MessageSpec, &SignalDef)], answer: &PlayerSignal) -> Verdict {
     let Some(id) = answer.can_id() else {
         return Verdict::Wrong("Set the signal's message ID first.".into());
     };
-    let candidates: Vec<(&MessageSpec, &SignalDef)> = accepted.iter().filter_map(|&s| layout.find(s)).collect();
     let Some(&(_, truth)) = candidates.iter().find(|(m, _)| m.def.id == id) else {
         return Verdict::Wrong(format!("The signal you're after isn't in ID {id}. Find the right message first."));
     };
@@ -145,9 +155,18 @@ pub fn grade_signal(layout: &VehicleLayout, accepted: &[Semantic], answer: &Play
         let mut b = real.clone();
         a.sort_unstable();
         b.sort_unstable();
+        let same_order = def.byte_order == truth.byte_order;
+        let same_byte = def.start_bit / 8 == truth.start_bit / 8;
+        let ends = [def.start_bit % 8, truth.start_bit % 8];
         let overlap = mine.iter().filter(|p| real.contains(p)).count();
         let msg = if a == b {
             "You've got the right bits, but in the wrong order. Try the other byte order."
+        } else if !same_order && (def.start_bit, def.length) == (truth.start_bit, truth.length) {
+            "The start bit and the length fit, but not with this byte order. Try the other one."
+        } else if same_order && same_byte && def.length == truth.length && ends == [0, 7] {
+            "Right byte, wrong end of it. A big-endian signal starts at its most significant bit, on the left."
+        } else if same_order && same_byte && def.length == truth.length && ends == [7, 0] {
+            "Right byte, wrong end of it. A little-endian signal starts at its least significant bit, on the right."
         } else if overlap == real.len() {
             "Your field is too long: it includes bits that belong to something else."
         } else if overlap == mine.len() {
@@ -282,6 +301,24 @@ mod tests {
         wrong(grade_signal(&l, &speed, &sig(0x1A4, 7, 16, true, false, 0.01, 5.0)), "offset");
         wrong(grade_signal(&l, &speed, &sig(0x0C4, 7, 16, true, false, 0.01, 0.0)), "isn't in ID 0C4");
         wrong(grade_signal(&l, &speed, &sig(0x1A4, 40, 8, false, false, 0.01, 0.0)), "wrong bits");
+    }
+
+    /// The two mistakes everybody makes with start bits.
+    #[test]
+    fn start_bit_feedback() {
+        let l = kestrel_sparrow();
+        let big = |start, big| grade_placement(&l, "INF_Build", &sig(0x6B0, start, 16, big, false, 1.0, 0.0));
+        assert_eq!(big(23, true), Verdict::Correct);
+        wrong(big(16, true), "on the left");
+        wrong(big(23, false), "not with this byte order");
+        wrong(big(16, false), "wrong order");
+        let little = |start, big| grade_placement(&l, "ENG_AuxStatus", &sig(0x12E, start, 16, big, false, 1.0, 0.0));
+        assert_eq!(little(16, false), Verdict::Correct);
+        wrong(little(23, false), "on the right");
+        wrong(little(16, true), "not with this byte order");
+        wrong(little(23, true), "wrong order");
+        // The other message has a constant in the same place.
+        wrong(grade_placement(&l, "INF_Build", &sig(0x12E, 23, 16, true, false, 1.0, 0.0)), "isn't in ID 12E");
     }
 
     #[test]

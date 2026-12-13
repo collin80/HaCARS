@@ -1,8 +1,9 @@
-//! Interactive widgets for the Act 0 primer lessons.
+//! Interactive widgets for the lessons: the Act 0 primer, and "Start bits" in Act 1.
 
 use bevy_egui::egui::{self, Align2, Color32, FontId, Pos2, RichText, Sense, Stroke, Ui, Vec2};
-use can_core::CanId;
+use can_core::{ByteOrder, CanId, SignalDef};
 
+use super::tools::{BitCells, byte_order_choice, span};
 use super::{DIM, HOT, MINE, NORMAL};
 use crate::mission::data::Lesson;
 use crate::sync::{Capture, Latest};
@@ -18,11 +19,25 @@ pub(super) struct LessonState {
     offset: f64,
     /// The frame-anatomy widget's ID.
     frame_id: Option<CanId>,
+    /// The signal in the layout widget.
+    start_bit: u16,
+    length: u8,
+    big_endian: bool,
 }
 
 impl Default for LessonState {
     fn default() -> Self {
-        Self { byte: 0, pair: [0x12, 0x34], raw: 3000, scale: 0.25, offset: 0.0, frame_id: None }
+        Self {
+            byte: 0,
+            pair: [0x12, 0x34],
+            raw: 3000,
+            scale: 0.25,
+            offset: 0.0,
+            frame_id: None,
+            start_bit: 8,
+            length: 16,
+            big_endian: false,
+        }
     }
 }
 
@@ -33,6 +48,7 @@ pub(super) fn show(ui: &mut Ui, lesson: Lesson, state: &mut LessonState, capture
         Lesson::Frame => frame(ui, state, capture),
         Lesson::ByteOrder => byte_order(ui, state),
         Lesson::ScaleOffset => scale_offset(ui, state),
+        Lesson::SignalLayout => signal_layout(ui, state),
     }
 }
 
@@ -192,4 +208,63 @@ fn scale_offset(ui: &mut Ui, state: &mut LessonState) {
     ui.label(RichText::new(format!("= {value}")).monospace().size(16.0).color(MINE));
     let low = (state.raw & 0xFF) as u8;
     ui.small(format!("Low byte 0x{low:02X}: {low} unsigned, {} signed (two's complement)", low as i8));
+}
+
+/// The bytes of the layout widget, which looks like the Bits tab.
+const SAMPLE: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+
+/// A made-up frame's bits. The player marks a signal in it the way they do in the Bits tab,
+/// and sees in which order its bits are read.
+fn signal_layout(ui: &mut Ui, state: &mut LessonState) {
+    ui.horizontal_wrapped(|ui| byte_order_choice(ui, &mut state.start_bit, state.length, &mut state.big_endian));
+    let order = if state.big_endian { ByteOrder::BigEndian } else { ByteOrder::LittleEndian };
+    let def = SignalDef::new("example", state.start_bit, state.length, order);
+    // From the least significant bit to the most.
+    let bits: Vec<u16> = def.bit_positions().collect();
+
+    let mut cells = BitCells::default();
+    egui::Grid::new("layout").spacing([3.0, 3.0]).show(ui, |ui| {
+        for (byte, value) in SAMPLE.iter().enumerate() {
+            ui.small(format!("byte {byte}"));
+            for bit in (0..8).rev() {
+                let pos = (byte * 8 + bit) as u16;
+                let (rect, _) = cells.add(ui, pos);
+                let rank = bits.iter().position(|&b| b == pos);
+                let fill = rank.map_or(Color32::from_gray(32), |rank| {
+                    let share = (rank + 1) as f32 / bits.len() as f32;
+                    super::tap::lerp(Color32::from_rgb(45, 50, 60), Color32::from_rgb(40, 105, 150), share)
+                });
+                let p = ui.painter();
+                p.rect_filled(rect, 3.0, fill);
+                if pos == state.start_bit {
+                    p.rect_stroke(rect, 3.0, Stroke::new(2.0, HOT), egui::StrokeKind::Inside);
+                }
+                let color = if rank.is_some() { NORMAL } else { DIM };
+                let middle = rect.center() - Vec2::new(4.0, 2.0);
+                p.text(middle, Align2::CENTER_CENTER, pos, FontId::monospace(14.0), color);
+                let mark = match rank {
+                    _ if bits.len() == 1 => "",
+                    Some(0) => "L",
+                    Some(rank) if rank + 1 == bits.len() => "M",
+                    _ => "",
+                };
+                let corner = rect.right_bottom() - Vec2::new(3.0, 1.0);
+                p.text(corner, Align2::RIGHT_BOTTOM, mark, FontId::proportional(10.0), MINE);
+            }
+            ui.monospace(format!("  {value:02X}"));
+            ui.end_row();
+        }
+    });
+    if let Some((from, to)) = cells.marked(ui) {
+        (state.start_bit, state.length) = span(from, to, state.big_endian);
+    }
+
+    if let Some(raw) = def.extract_raw(&SAMPLE) {
+        let text = format!("start bit {}, length {}: 0x{raw:X} = {raw}", state.start_bit, state.length);
+        ui.label(RichText::new(text).monospace().size(14.0).color(MINE));
+    }
+    let drag = if state.big_endian { "M to L" } else { "L to M" };
+    ui.small(format!(
+        "Press on a bit and drag, from {drag}. The start bit has a yellow frame. The brighter a bit, the more it's worth."
+    ));
 }

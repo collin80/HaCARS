@@ -8,7 +8,7 @@ See [`docs/PLAN.md`](docs/PLAN.md) for the full design.
 | | |
 |---|---|
 | ![Plotting a signal next to the radar gun's speed](docs/images/plot.png) | ![The generated city from above, with six tapped cars](docs/images/city.png) |
-| ![Talking to an ECU over UDS](docs/images/diagnostics.png) | 32 missions take you from "what is a CAN bus?" to forging signed messages and then closing the hole. The tools work like `candump`, `cansniffer` and SavvyCAN, and on Linux the real ones can join in. |
+| ![Talking to an ECU over UDS](docs/images/diagnostics.png) | 34 missions take you from "what is a CAN bus?" to forging signed messages and then closing the hole. The tools work like `candump`, `cansniffer` and SavvyCAN, and on Linux the real ones can join in. |
 
 ## Status
 
@@ -77,7 +77,7 @@ The **tap panel**'s tools unlock as you go:
 | ID view | `cansniffer` | One row per ID; bytes coloured by how recently they changed. Click an ID to select it, or a byte to start a signal there |
 | Raw log | `candump` | Every frame; freeze, filter; frames from real tools in cyan |
 | Diff | SavvyCAN notch | Record a baseline, do one thing, see only the bits that behaved differently (counters hidden) |
-| Bits | SavvyCAN bit view | One ID as a bit grid; flips glow; click and shift-click to place your signal |
+| Bits | SavvyCAN bit view | One ID as a bit grid; flips glow; drag across bits to mark your signal |
 | Signals | a DBC editor | Define a signal (bits, byte order, sign, scale, offset); live decoded value; submit it as an answer; your own database, exportable as DBC |
 | Plot | SavvyCAN graphing | Your signal over time next to a known quantity (radar speed, your steering, pedals) |
 | Transmit | `cansend` / `cangen` / `canplayer` | Send a frame once or repeating; a frame builder that encodes a signal value into the bits; auto counter and auto checksum to get past a receiver's checks, and an auto MAC once you have the car's key; replay a capture |

@@ -480,6 +480,13 @@ hacars/
   - **Still to do by a person:** build it and click through: tap two cars, select each, take the wheel of each, and select an untapped one.
 - **2026-12-13: faces.** Story lines have a small round picture of who says them, everywhere the story is shown (`ui/faces.rs`). The unsigned messages have a hooded figure; the narrator sits at a microphone, and Kestrel's statements have its emblem. `scripts/make-faces.sh` makes the 256-pixel pictures from the large ones, which the game doesn't load. Sergeant Brandt's first name is now Jennifer (only `STORY.md` has it).
 - **2026-12-13: music during the game.** Four tracks in random order, quietly, in missions and the sandbox (`play_music` in `audio.rs`). Each is played once before any comes again, and never twice in a row. They're brought to the same loudness, about 10 dB below the title screen's song with the default settings. Settings has "Game music" next to "Title music". The tracks are from Pixabay (`CREDITS.md`). **Still to do by a person:** listen to the balance with the engine.
+- **2026-12-13: "Start bits", a mission before *Speedometer*.** Players found *Speedometer* too big a step: it was the first signal longer than a bit, and which end of it is the start bit was only explained in its debrief.
+  - `a1-start-bits` explains the numbering of bits and the start bit of both byte orders, with a widget to try them (`Lesson::SignalLayout`). Then the player defines two of the Sparrow's constants, one in each order. They're told the bytes and the value, so only the placement is asked for. *Speedometer* keeps finding the bytes, the plot and the scale.
+  - `Check::PlaceSignal` asks for a signal by its name in the layout, because constants have no `Semantic`.
+  - Grading tells the two usual mistakes apart: the wrong end of the right byte, and the right start bit with the other byte order. This helps in every mission that asks for a signal.
+  - Signals are marked in the Bits tab by dragging from the start bit to the other end, and the widget works the same way. The tab has the byte order and shows the raw value. Switching the order keeps the same bits and moves the start bit, so trying both is one click.
+  - `HACARS_INPUT` can `drag`.
+  - Players who haven't finished Act 1 find its later missions locked until they've done this one, as with *Honk*. Finished missions stay open.
 
 ---
 

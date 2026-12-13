@@ -11,7 +11,8 @@ use bevy_egui::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense
 use can_core::auth::complete_freshness;
 use can_core::log::parse_frame;
 use can_core::{
-    AuthSpec, CanFrame, CanId, ChecksumAlgorithm, ChecksumGuess, ChecksumSpec, CounterGuess, MacKey, SignalDef, SimTime,
+    AuthSpec, ByteOrder, CanFrame, CanId, ChecksumAlgorithm, ChecksumGuess, ChecksumSpec, CounterGuess, MacKey,
+    SignalDef, SimTime,
 };
 use hacars_world::link::{Answer, TxCommand};
 use vehicle_sim::RejectReason;
@@ -20,7 +21,7 @@ use super::diag::parse_hex;
 use super::tap::lerp;
 use super::{DIM, HOT, MINE, NORMAL, PlotRef, Tab, UiState, attacker, bad, good, warn};
 use crate::game::Game;
-use crate::mission::data::{Check, Tool};
+use crate::mission::data::Tool;
 use crate::mission::progress::{KESTREL, PlayerSignal, Progress};
 use crate::sim::traffic::{DiffHit, DiffPhase};
 use crate::sim::transmit::{AutoAuth, AutoCounter, TxJob};
@@ -128,14 +129,75 @@ pub(super) fn diff_view(ui: &mut Ui, capture: &mut Capture, state: &mut UiState,
 // ---------------------------------------------------------------------------
 // Bit view
 
+/// Where a bit comes in the order a signal runs through the frame: up the bit numbers in
+/// little-endian, and down each byte from its bit 7 in big-endian. It's its own inverse.
+fn place(bit: u16, big_endian: bool) -> u16 {
+    if big_endian { bit ^ 7 } else { bit }
+}
+
+/// The start bit and length of a signal with its ends at these two bits, whichever comes first.
+pub(super) fn span(from: u16, to: u16, big_endian: bool) -> (u16, u8) {
+    let (from, to) = (place(from, big_endian), place(to, big_endian));
+    // No signal is longer than 64 bits. The end it was begun at stays.
+    let to = to.clamp(from.saturating_sub(63), from + 63);
+    (place(from.min(to), big_endian), (from.abs_diff(to) + 1) as u8)
+}
+
+/// The start bit that keeps a signal on the same bits when its byte order becomes
+/// `big_endian`. `None` if no signal of that order covers them, or it doesn't exist.
+fn start_after_switch(start: u16, length: u8, big_endian: bool) -> Option<u16> {
+    let order = if big_endian { ByteOrder::LittleEndian } else { ByteOrder::BigEndian };
+    let def = SignalDef::new("x", start, length, order);
+    if !def.fits(64) {
+        return None;
+    }
+    let first = def.bit_positions().map(|b| place(b, big_endian)).min()?;
+    let last = def.bit_positions().map(|b| place(b, big_endian)).max()?;
+    (last - first + 1 == u16::from(length)).then(|| place(first, big_endian))
+}
+
+/// Lets the player pick the byte order. The signal stays on the same bits if it can, so
+/// its start bit moves to the other end.
+pub(super) fn byte_order_choice(ui: &mut Ui, start: &mut u16, length: u8, big_endian: &mut bool) {
+    let before = *big_endian;
+    ui.radio_value(big_endian, false, "Little-endian (Intel)");
+    ui.radio_value(big_endian, true, "Big-endian (Motorola)");
+    if *big_endian != before {
+        *start = start_after_switch(*start, length, *big_endian).unwrap_or(*start);
+    }
+}
+
+/// The cells of a grid of bits, for marking a signal by dragging from one end to the other.
+#[derive(Default)]
+pub(super) struct BitCells {
+    cells: Vec<(Rect, u16)>,
+    from: Option<u16>,
+}
+
+impl BitCells {
+    /// Makes room for the cell of `bit`.
+    pub fn add(&mut self, ui: &mut Ui, bit: u16) -> (Rect, egui::Response) {
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(34.0, 28.0), Sense::click_and_drag());
+        if response.is_pointer_button_down_on() || response.clicked() || response.drag_stopped() {
+            self.from = Some(bit);
+        }
+        self.cells.push((rect, bit));
+        (rect, response)
+    }
+
+    /// The bit the mouse button went down on, and the one nearest to the pointer now.
+    pub fn marked(&self, ui: &Ui) -> Option<(u16, u16)> {
+        let from = self.from?;
+        let at = ui.input(|i| i.pointer.interact_pos())?;
+        let distance = |r: &Rect| r.distance_sq_to_pos(at);
+        let nearest = self.cells.iter().min_by(|(a, _), (b, _)| distance(a).total_cmp(&distance(b)))?;
+        Some((from, nearest.1))
+    }
+}
+
 /// The editor's signal for display, if it decodes.
 fn editor_bits(editor: &PlayerSignal) -> Vec<u16> {
     editor.to_def().map(|d| d.bit_positions().collect()).unwrap_or_default()
-}
-
-/// Big-endian length that puts the signal's LSB at `lsb`, if any.
-fn big_endian_length_to(start: u16, lsb: u16) -> Option<u8> {
-    (1..=64u8).find(|&len| SignalDef::big_endian("x", start, len).bit_positions().next() == Some(lsb))
 }
 
 pub(super) fn bit_view(ui: &mut Ui, now: SimTime, capture: &Capture, state: &mut UiState) {
@@ -148,11 +210,31 @@ pub(super) fn bit_view(ui: &mut Ui, now: SimTime, capture: &Capture, state: &mut
         ui.weak(format!("ID {id} hasn't been seen yet."));
         return;
     };
-    ui.small(
-        "Each row is a byte, bit 7 on the left. Bits glow when they flip. Click a bit to start your signal there; \
-         shift-click to set its other end. Outlined bits are in your signal: L marks its least significant bit, \
-         M its most significant.",
-    );
+    let e = &mut state.editor;
+    ui.horizontal_wrapped(|ui| byte_order_choice(ui, &mut e.start_bit, e.length, &mut e.big_endian));
+    let drag = if e.big_endian {
+        "Press on the most significant bit (M) and drag to the least significant (L)."
+    } else {
+        "Press on the least significant bit (L) and drag to the most significant (M)."
+    };
+    ui.label(format!("To mark your signal: {drag}"));
+    ui.small("Each row is a byte, bit 7 on the left. Bits glow when they flip. Shift-click moves the signal's end.");
+    ui.horizontal_wrapped(|ui| {
+        match decode_live(&state.editor, capture) {
+            Ok((raw, ..)) => {
+                let e = &state.editor;
+                let text = format!("start bit {}, length {}: raw 0x{raw:X} = {raw}", e.start_bit, e.length);
+                ui.label(RichText::new(text).monospace().size(15.0).color(MINE));
+            }
+            Err(why) => {
+                ui.colored_label(warn(), why);
+            }
+        }
+        let next = ui.small_button("Open Signals");
+        if next.on_hover_text("Name this signal, scale it and submit it there").clicked() {
+            state.tab = Tab::Signals;
+        }
+    });
     ui.add_space(4.0);
 
     let data = stats.last.data();
@@ -160,6 +242,7 @@ pub(super) fn bit_view(ui: &mut Ui, now: SimTime, capture: &Capture, state: &mut
     let (lsb, msb) = (selected.first().copied(), selected.last().copied());
     let shift = ui.input(|i| i.modifiers.shift);
     let mut clicked = None;
+    let mut cells = BitCells::default();
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         egui::Grid::new("bits").spacing([3.0, 3.0]).show(ui, |ui| {
             ui.small("byte");
@@ -174,7 +257,7 @@ pub(super) fn bit_view(ui: &mut Ui, now: SimTime, capture: &Capture, state: &mut
                     let pos = byte * 8 + bit;
                     let value = (b >> bit) & 1;
                     let flips = stats.bit_flips.get(pos).copied().unwrap_or(0);
-                    let (rect, response) = ui.allocate_exact_size(Vec2::new(34.0, 28.0), Sense::click());
+                    let (rect, response) = cells.add(ui, pos as u16);
                     let bg = match stats.bit_age(pos, now).map(|a| a.as_secs_f32()) {
                         Some(a) if a < 1.5 => lerp(Color32::from_rgb(150, 120, 20), Color32::from_gray(55), a / 1.5),
                         _ if flips > 0 => Color32::from_gray(55),
@@ -223,22 +306,13 @@ pub(super) fn bit_view(ui: &mut Ui, now: SimTime, capture: &Capture, state: &mut
         });
     });
 
-    if let Some(pos) = clicked {
-        let e = &mut state.editor;
-        if shift {
-            if e.big_endian {
-                if let Some(len) = big_endian_length_to(e.start_bit, pos) {
-                    e.length = len;
-                }
-            } else {
-                let (lo, hi) = (e.start_bit.min(pos), e.start_bit.max(pos));
-                e.start_bit = lo;
-                e.length = (hi - lo + 1).min(64) as u8;
-            }
-        } else {
-            e.start_bit = pos;
-            e.length = 1;
+    let e = &mut state.editor;
+    if shift {
+        if let Some(pos) = clicked {
+            (e.start_bit, e.length) = span(e.start_bit, pos, e.big_endian);
         }
+    } else if let Some((from, to)) = cells.marked(ui) {
+        (e.start_bit, e.length) = span(from, to, e.big_endian);
     }
 }
 
@@ -285,8 +359,7 @@ pub(super) fn signal_view(ui: &mut Ui, latest: &Latest, capture: &Capture, state
             ui.end_row();
             ui.label("Byte order");
             ui.horizontal(|ui| {
-                ui.radio_value(&mut e.big_endian, false, "Little-endian (Intel)");
-                ui.radio_value(&mut e.big_endian, true, "Big-endian (Motorola)");
+                byte_order_choice(ui, &mut e.start_bit, e.length, &mut e.big_endian);
             });
             ui.end_row();
             ui.label("Signed");
@@ -325,8 +398,7 @@ pub(super) fn signal_view(ui: &mut Ui, latest: &Latest, capture: &Capture, state
         ui.horizontal(|ui| {
             let target = game.active.as_ref().and_then(|a| {
                 let m = game.campaign.mission(&a.state.id)?.1;
-                (0..m.objectives.len())
-                    .find(|&i| !a.state.done[i] && matches!(m.objectives[i].check, Check::FindSignal(_)))
+                (0..m.objectives.len()).find(|&i| !a.state.done[i] && m.objectives[i].check.wants_signal())
             });
             if let Some(i) = target
                 && ui
@@ -346,7 +418,7 @@ pub(super) fn signal_view(ui: &mut Ui, latest: &Latest, capture: &Capture, state
         });
         if let Some(a) = &game.active {
             for (i, fb) in a.state.feedback.iter().enumerate() {
-                let is_signal = game.mission().is_some_and(|m| matches!(m.objectives[i].check, Check::FindSignal(_)));
+                let is_signal = game.mission().is_some_and(|m| m.objectives[i].check.wants_signal());
                 if let (true, Some(fb)) = (is_signal, fb) {
                     ui.colored_label(bad(), fb);
                 }
@@ -1237,11 +1309,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn big_endian_shift_click_length() {
-        // Speed: MSB at bit 7, LSB at bit 8 (byte 1, bit 0) → 16 bits.
-        assert_eq!(big_endian_length_to(7, 8), Some(16));
-        assert_eq!(big_endian_length_to(7, 0), Some(8));
-        assert_eq!(big_endian_length_to(7, 7), Some(1));
+    fn signals_are_marked_from_end_to_end() {
+        // Bytes 2 and 3: little-endian from the right of one row to the left of the next...
+        assert_eq!(span(16, 31, false), (16, 16));
+        // ...and big-endian from the left of one to the right of the next.
+        assert_eq!(span(23, 24, true), (23, 16));
+        // Begun at the other end, it's the same signal.
+        assert_eq!((span(31, 16, false), span(24, 23, true)), ((16, 16), (23, 16)));
+        assert_eq!((span(19, 19, false), span(19, 19, true)), ((19, 1), (19, 1)));
+        // Dragged the way of the other order, it isn't what was meant, and looks it.
+        assert_eq!(span(16, 31, true), (16, 2));
+        assert_eq!(span(0, 500, false), (0, 64));
+        assert_eq!(span(500, 0, false), (437, 64));
+        for (from, to) in [(7, 8), (3, 40), (500, 2)] {
+            let (start, length) = span(from, to, true);
+            assert_eq!(SignalDef::big_endian("x", start, length).bit_positions().count(), usize::from(length));
+            assert!(SignalDef::big_endian("x", start, length).bit_positions().any(|b| b == from));
+        }
+    }
+
+    #[test]
+    fn switching_the_order_keeps_the_bits() {
+        assert_eq!(start_after_switch(16, 16, true), Some(23));
+        assert_eq!(start_after_switch(23, 16, false), Some(16));
+        assert_eq!(start_after_switch(36, 3, true), Some(38), "within a byte");
+        assert_eq!(start_after_switch(19, 1, true), Some(19));
+        // No big-endian signal covers these, such as when the start bit was typed first.
+        assert_eq!(start_after_switch(23, 16, true), None);
+        assert_eq!(start_after_switch(4, 12, true), None);
+        assert_eq!(start_after_switch(511, 16, true), None);
     }
 
     #[test]

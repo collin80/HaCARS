@@ -48,6 +48,12 @@
         real_world: Some("python3 -c \"print(int.from_bytes(bytes([0x01, 0xF4]), 'big'))\"     # 500"),
     ),
     (
+        id: "signal-layout",
+        title: "Start bits",
+        body: "Bits are numbered through the frame: bit n is bit (n mod 8) of byte (n ÷ 8), and byte n begins at bit n × 8. The start bit is one end of the signal, and the byte order says which:\n\n• Little-endian: the least significant bit. From there the numbers go up.\n• Big-endian: the most significant bit. From there the signal runs down to bit 0 of its byte, and goes on at bit 7 of the next byte.\n\nFor whole bytes, with the first at n: n × 8 for little-endian, n × 8 + 7 for big-endian. So a 16-bit signal in bytes 2 and 3 starts at bit 16 or at bit 23.",
+        real_world: Some("SG_ Little : 16|16@1+ (1,0) [0|65535] \"\" Vector__XXX\nSG_ Big    : 23|16@0+ (1,0) [0|65535] \"\" Vector__XXX\n# @1 is little-endian, @0 is big-endian"),
+    ),
+    (
         id: "scale-offset",
         title: "Scale and offset",
         body: "value = raw × scale + offset. Scale sets the step size (0.25 rpm, 0.01 km/h); offset moves the zero point (−40 for temperatures, so raw 0 means −40 °C). To find a scale, compare a raw value with the real value you know: real ÷ raw.",

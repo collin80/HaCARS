@@ -91,6 +91,7 @@ The red Sparrow is the Range's training car. Light and friendly, one line per mi
 |---|---|
 | First tap | Day one in the car. John: do one thing, see what moves. Afterwards: the Codex is "your predecessor's work. Solid notes. Use them." |
 | Lights on | One switch, one bit. Write it down. |
+| Start bits | Paperwork before the first drive: the right bytes, started at the wrong end, give a wrong speed. |
 | Speedometer | First drive. The radar gun is the only thing here that can't be lied to. |
 | Revs | John warns about lookalikes: cause and effect. |
 | Which way? | Short. John isn't in; he left a note. |

@@ -84,6 +84,8 @@ pub enum Lesson {
     ByteOrder,
     /// Raw value → physical value.
     ScaleOffset,
+    /// Which bits a signal covers, for a start bit, a length and a byte order.
+    SignalLayout,
 }
 
 /// Something observable the player makes the car do, by injecting frames. The
@@ -154,6 +156,9 @@ pub enum Check {
     /// Define a signal in the signal editor that matches one of these
     /// (by [`Semantic`] name) exactly: same bits, order, sign, scale and offset.
     FindSignal(Vec<String>),
+    /// The same for a signal the player is told about, by its name in the car's layout. It
+    /// needn't mean anything, so it can be a constant, whose value shows that it's right.
+    PlaceSignal(String),
     /// Type the current value of a signal, read off the bus.
     ReadValue { signal: String, tolerance: f64 },
     /// Type a number (decimal, or hex with `0x`).
@@ -184,6 +189,13 @@ pub enum Check {
     KeyReadRefused,
     /// Install a software update in one of the car's ECUs.
     InstallUpdate,
+}
+
+impl Check {
+    /// Whether it's answered from the signal editor.
+    pub fn wants_signal(&self) -> bool {
+        matches!(self, Self::FindSignal(_) | Self::PlaceSignal(_))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -384,6 +384,11 @@ impl VehicleLayout {
         self.messages.iter().find_map(|m| m.find(semantic).map(|s| (m, s)))
     }
 
+    /// The message and signal with this name, whatever it's for.
+    pub fn find_named(&self, name: &str) -> Option<(&MessageSpec, &SignalDef)> {
+        self.messages.iter().find_map(|m| m.def.signals.iter().find(|s| s.name == name).map(|s| (m, s)))
+    }
+
     pub fn validate(&self) -> Result<(), LayoutError> {
         self.signal_db().validate()?;
         for ecu in EcuKind::ALL {

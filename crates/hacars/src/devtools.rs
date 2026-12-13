@@ -37,7 +37,8 @@
 //! - `HACARS_WHEEL=1` (sandbox, with `HACARS_TAP`) then takes the wheel of the car in the console;
 //! - `HACARS_INPUT="4,click,0.05,0.9;5,press,ArrowUp;9,release,ArrowUp"` does what a person
 //!   would, through the same messages as the real keyboard and mouse (`click` takes shares of
-//!   the window's width and height, and `hold` is one without letting go);
+//!   the window's width and height, `hold` is one without letting go, and
+//!   `drag,0.1,0.5,0.2,0.5` goes from one place to another);
 //! - `HACARS_TEAMMATE=1` connects a second client, Ann. After 3 s she takes the driver's
 //!   seat (or looks at the first tap) and doubles the speed.
 //! - `HACARS_ORBIT="2.4,0.25,7"` aims the orbit camera (yaw, pitch, distance).
@@ -137,6 +138,13 @@ fn parse_input(spec: &str) -> Option<VecDeque<(f32, Deed)>> {
                 if deed == "click" {
                     deeds.push_back((at + 0.2, Deed::Button(ButtonState::Released)));
                 }
+            }
+            ["drag", x, y, to_x, to_y] => {
+                let point = |x: &str, y: &str| Some(Deed::Point(Vec2::new(x.parse().ok()?, y.parse().ok()?)));
+                deeds.push_back((at, point(x, y)?));
+                deeds.push_back((at + 0.1, Deed::Button(ButtonState::Pressed)));
+                deeds.push_back((at + 0.2, point(to_x, to_y)?));
+                deeds.push_back((at + 0.3, Deed::Button(ButtonState::Released)));
             }
             _ => return None,
         }

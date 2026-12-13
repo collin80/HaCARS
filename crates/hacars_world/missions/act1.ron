@@ -70,6 +70,68 @@ The switch is only a request; the BCM decides. On real cars that difference matt
 Your signal is saved in your signal database (the Signals tab). Export it as a DBC file, the format real tools use.",
         ),
         (
+            id: "a1-start-bits",
+            title: "Start bits",
+            scenario: Parked,
+            lesson: Some(SignalLayout),
+            codex: ["signal-layout", "byte-order"],
+            intro: [
+                (speaker: John, text: "Before the first drive, some paperwork. Half the wrong speeds I've seen were the right bytes, started at the wrong end."),
+            ],
+            briefing: "A light is one bit. Most values are longer, and then a definition has to say where the signal starts, how long it is and which byte order it uses.
+
+Bits are numbered through the whole frame: byte 0 has bits 0 to 7, byte 1 has bits 8 to 15, and so on. Byte n begins at bit n × 8. In each row below, the highest number is on the left.
+
+The byte order decides which end of the signal is called the start, and which way it runs:
+
+• Little-endian: it starts at the least significant bit (L). For whole bytes, drag from the right end of the first row to the left end of the last.
+• Big-endian: it starts at the most significant bit (M). For whole bytes, drag from the left end of the first row to the right end of the last.
+
+Try both below: press on the start bit and drag to the other end. The start bit and the length follow from that.
+
+Then do it for real. In the Bits tab, pick the message and the byte order, and drag across the signal's bits. Two numbers on this car never change, so you can see right there when you have them. Then open the Signals tab, give the signal a name of its own and submit it.",
+            objectives: [
+                (
+                    prompt: "Bytes 2 and 3 of message 12E are a little-endian status word. It always reads 8000. Define it and submit it.",
+                    check: PlaceSignal("ENG_AuxStatus"),
+                    hints: [
+                        "Pick 12E in the Bits tab. Little-endian starts at the least significant bit, at the right end of the first byte's row.",
+                        "Press on the right end of row 2 and drag to the left end of row 3.",
+                        "Little-endian, from bit 16 to bit 31: start bit 16, length 16. In the Signals tab: not signed, scale 1, offset 0.",
+                    ],
+                ),
+                (
+                    prompt: "Bytes 2 and 3 of message 6B0 are the radio's build number, big-endian. It always reads 11793. Define it and submit it.",
+                    check: PlaceSignal("INF_Build"),
+                    hints: [
+                        "Pick 6B0 and big-endian. It's the same two bytes, but now the start is the most significant bit, at the left end of the first byte's row.",
+                        "Press on the left end of row 2 and drag to the right end of row 3.",
+                        "Big-endian, from bit 23 to bit 24: start bit 23, length 16. In the Signals tab: not signed, scale 1, offset 0.",
+                    ],
+                ),
+                (
+                    prompt: "Suppose a 16-bit big-endian signal fills bytes 4 and 5. What's its start bit?",
+                    check: Number(answer: 39.0, tolerance: 0.0),
+                    hints: [
+                        "Only the first byte matters for the start bit: byte 4.",
+                        "Its row goes from bit 4 × 8 on the right to 7 more on the left. Big-endian starts on the left.",
+                        "4 × 8 + 7.",
+                    ],
+                ),
+            ],
+            debrief: "For a signal made of whole bytes, with its first byte at n:
+
+• little-endian: the start bit is n × 8
+• big-endian: the start bit is n × 8 + 7
+
+This is how DBC files do it, so every tool that reads them, from cantools to commercial ones, follows the same rule.
+
+When you switch the byte order here, the same bytes stay marked and the start bit moves to the other end. That makes it easy to try both. Not every tool does that for you: if a value makes no sense elsewhere, check the start bit first.",
+            outro: [
+                (speaker: John, text: "Good. From now on, when a number looks wrong, check the ends first. Then blame the car."),
+            ],
+        ),
+        (
             id: "a1-speed",
             title: "Speedometer",
             scenario: Driving,
@@ -78,7 +140,7 @@ Your signal is saved in your signal database (the Signals tab). Export it as a D
             intro: [
                 (speaker: John, text: "First drive. The autopilot has the wheel, so you can watch. The radar gun is the one instrument here that doesn't take the car's word for it."),
             ],
-            briefing: "Now the car drives itself around the city. Find its speed. Vehicle speed is usually a 16-bit number, and the radar gun on screen tells you the true speed to compare against.
+            briefing: "Now the car drives itself around the city. Find its speed. Vehicle speed is usually a 16-bit number in two whole bytes, like the ones you've just defined, and the radar gun on screen tells you the true speed to compare against.
 
 The Plot tab draws the signal you're editing over time, next to the radar gun's speed. When your line has the same shape as the radar's, you've found the right bits; then adjust the scale until the numbers match.
 
@@ -96,7 +158,7 @@ Tip: slow time down with [ or pause with Space whenever you need to.",
             ],
             debrief: "Speed is bytes 0–1 of 1A4, big-endian, × 0.01 km/h.
 
-In big-endian (Motorola) order the first byte is the most significant. DBC files name a big-endian signal by its most significant bit, which sits at bit 7 of the first byte: that's why the start bit is 7 and not 0. Every tool that reads DBC files, from cantools to commercial ones, follows this convention, so it's worth getting used to.",
+The first byte is byte 0 and the order is big-endian, so the start bit is 0 × 8 + 7 = 7. The rest was new: nobody told you which bytes to look at. You found them because they moved with the car, and the radar gun gave you the scale.",
         ),
         (
             id: "a1-revs",

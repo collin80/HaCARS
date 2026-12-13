@@ -139,9 +139,12 @@ pub(super) fn mission_card(
                             }
                         });
                     }
-                    Check::FindSignal(_) => {
+                    Check::FindSignal(_) | Check::PlaceSignal(_) => {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label("Build it in the Signals tab, then submit it there.");
+                            ui.label("Mark its bits in the Bits tab, then submit it in the Signals tab.");
+                            if ui.small_button("Open Bits").clicked() {
+                                actions.push(Action::OpenTab(Tab::Bits));
+                            }
                             if ui.small_button("Open Signals").clicked() {
                                 actions.push(Action::OpenTab(Tab::Signals));
                             }
