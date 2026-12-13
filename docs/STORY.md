@@ -29,7 +29,7 @@ She *was* right. What she's doing about it is still wrong, and people get hurt. 
 | **You** | The new analyst. Never named, never given a gender or lines of dialogue. | – |
 | **John Solberg** (he) | Runs the Range. Your mentor. | Short sentences, dry humour. Asks questions instead of giving answers. Goes quiet when the past comes up. |
 | **Anton Reyes** (he) | Operations manager at **Tramline**, a ride-share company with a fleet of Kestrels. The client. | Busy and skeptical. Talks in costs and cars off the road. Honest once he's convinced. |
-| **Sergeant Odile Brandt** (she) | City police, vehicle crime. | Polite and exact. Not technical, and says so. Asks the question everyone else avoided. |
+| **Sergeant Jennifer Brandt** (she) | City police, vehicle crime. | Polite and exact. Not technical, and says so. Asks the question everyone else avoided. |
 | **Hilda Achterberg** (she) | Your predecessor. Unknown until the end of Act 4; until then "the other tester". | Writes like a lab report: numbered points, no threats, no exclamation marks. |
 
 **John's secret** is the emotional centre: he signed the paper that closed Hilda's report. He suspects Hilda from the end of Act 3 and doesn't tell you until Act 4 is over.
@@ -156,7 +156,7 @@ A short real-world note (permission, law, where to report) is in the Codex as *W
 
 ## 9. Writing rules
 
-**Format.** Each mission has an optional `intro` and `outro`, lists of lines such as `(speaker: John, text: "...")`. They're shown above the briefing and below the debrief, visibly separate from them. The speakers are the `Speaker` enum in `mission/data.rs`: `John`, `Anton`, `Brandt`, `Kestrel`, `Unsigned` (the messages from the other tester) and `Narrator` (no name shown). Hilda gets her own when she makes contact in Act 5.
+**Format.** Each mission has an optional `intro` and `outro`, lists of lines such as `(speaker: John, text: "...")`. They're shown above the briefing and below the debrief, visibly separate from them. The speakers are the `Speaker` enum in `mission/data.rs`: `John`, `Anton`, `Brandt`, `Kestrel`, `Unsigned` (the messages from the other tester) and `Narrator` (no name shown). Hilda gets her own when she makes contact in Act 5. People are shown with a face (`ui/faces.rs`); `Unsigned` has a hooded figure, so that nothing says who it is, and `Kestrel` and `Narrator` have none.
 
 - **Length:** at most 60 words for an intro and 40 for an outro. The incident, *The getaway* and the ends of Acts 4 and 5 may use double.
 - **Skippable:** a player who ignores every story line can still finish every mission. Facts needed to solve one stay in the briefing.

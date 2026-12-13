@@ -473,6 +473,8 @@ hacars/
   - `Seat` says which car it's in, and `net::VERSION` is 3.
   - **Fixed after the first try by a person ("usually the controls do nothing").** The on-screen pedals and the horn let go after 0.8 s or a small move of the mouse, in the missions too: a button that only senses clicks isn't held any longer than a click. Tab left the keyboard with the Menu button. Taking over in the first seconds left the car in Park. And the camera could be on another car than the one taken.
   - `HACARS_INPUT` (`devtools.rs`) plays key presses and clicks, which is how these were found.
+- **2026-12-13: faces.** Story lines have a small round picture of who says them, everywhere the story is shown (`ui/faces.rs`). The unsigned messages have a hooded figure; the narrator and Kestrel's statements have none. `scripts/make-faces.sh` makes the 256-pixel pictures from the large ones, which the game doesn't load. Sergeant Brandt's first name is now Jennifer (only `STORY.md` has it).
+- **2026-12-13: music during the game.** Four tracks in random order, quietly, in missions and the sandbox (`play_music` in `audio.rs`). Each is played once before any comes again, and never twice in a row. They're brought to the same loudness, about 10 dB below the title screen's song with the default settings. Settings has "Game music" next to "Title music". The tracks are from Pixabay (`CREDITS.md`). **Still to do by a person:** listen to the balance with the engine.
 
 ---
 

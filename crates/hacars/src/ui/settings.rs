@@ -54,7 +54,9 @@ pub(super) fn settings_window(
                     });
                     ui.end_row();
 
-                    for (label, level) in [("Volume", &mut s.volume), ("Title music", &mut s.music)] {
+                    for (label, level) in
+                        [("Volume", &mut s.volume), ("Title music", &mut s.music), ("Game music", &mut s.game_music)]
+                    {
                         ui.label(label);
                         ui.horizontal(|ui| {
                             let mut percent = *level * 100.0;

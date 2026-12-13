@@ -3,6 +3,7 @@
 
 use bevy_egui::egui::{self, RichText, Ui};
 
+use super::faces;
 use super::palette::{good, warn};
 use super::title::Page;
 use crate::game::{Game, Start};
@@ -19,10 +20,10 @@ pub(super) fn story(ui: &mut Ui, progress: &Progress, lines: &[StoryLine]) {
                 ui.add_space(4.0);
             }
             match line.speaker.name() {
-                Some(name) => {
+                Some(name) => faces::beside(ui, line.speaker, |ui| {
                     ui.colored_label(warn(), RichText::new(name).strong());
                     ui.label(&line.text);
-                }
+                }),
                 None => {
                     ui.label(RichText::new(&line.text).italics());
                 }

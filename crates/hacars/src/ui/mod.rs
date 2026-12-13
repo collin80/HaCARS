@@ -10,12 +10,13 @@
 //! - **Over the 3-D view**: the HUD, the selected car's card (`fleet.rs`), and
 //!   the driver's seat in parked missions.
 //! - **Windows**: mission list, debrief, Codex (`mission.rs`), settings (`settings.rs`),
-//!   the story so far and the ending (`story.rs`).
+//!   the story so far and the ending (`story.rs`, with the faces from `faces.rs`).
 //!
 //! The title screen and the pause menu are in `title.rs`.
 
 mod badge;
 mod diag;
+mod faces;
 pub mod fleet;
 mod lessons;
 mod mission;
@@ -60,8 +61,8 @@ impl Plugin for UiPlugin {
         app.add_plugins(FrameTimeDiagnosticsPlugin::default())
             .insert_resource(UiState::default())
             .insert_resource(fleet::TapNotes::default())
-            .add_systems(Startup, (spawn_ui_camera, badge::load))
-            .add_systems(Update, badge::prepare)
+            .add_systems(Startup, (spawn_ui_camera, badge::load, faces::load))
+            .add_systems(Update, (badge::prepare, faces::prepare))
             .add_systems(EguiPrimaryContextPass, draw_ui);
     }
 }

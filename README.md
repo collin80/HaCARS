@@ -86,7 +86,7 @@ The **tap panel**'s tools unlock as you go:
 
 **Story** keeps what people have told you in the missions, in case you want to read it again. Near the end it also asks you something, and people remember the answer.
 
-**Settings** has the text size, graphics quality, volume, title music, colour-blind friendly colours, the time of day in the sandbox, and a progress reset that keeps a backup.
+**Settings** has the text size, graphics quality, volume, title music, the quiet music during the game, colour-blind friendly colours, the time of day in the sandbox, and a progress reset that keeps a backup.
 
 **Title screen.** **New game** starts the campaign with a save of its own: its name, its city, your progress, your signals and the other makes on the road. You choose a mission from its list, and only then get to the car. **Continue** goes on with the mission you were at. The **Sandbox** has every tool and no missions; choose the car, city, traffic and time of day, and whether to use the makes and signals of one of your saves. `--car`, `--city`, `--traffic` and `--seed` skip the title screen and start the sandbox, with the makes of the save last played.
 

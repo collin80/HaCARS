@@ -37,7 +37,7 @@ pub fn prepare(mut badge: ResMut<Badge>, mut images: ResMut<Assets<Image>>, mut 
 
 /// The picture with copies of half its size, a quarter and so on (mipmaps). It's several
 /// times larger than it's shown, and would flicker and look rough without them.
-fn with_smaller_copies(image: &Image) -> Option<Image> {
+pub(super) fn with_smaller_copies(image: &Image) -> Option<Image> {
     let format = image.texture_descriptor.format;
     if !matches!(format, TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm) {
         return None;

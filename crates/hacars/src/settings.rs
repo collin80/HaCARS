@@ -67,6 +67,8 @@ pub struct Settings {
     pub volume: f32,
     /// The title screen's song, 0 to 1, on top of the volume.
     pub music: f32,
+    /// The music during the game, likewise.
+    pub game_music: f32,
     /// Status colours that don't need red and green told apart.
     pub colour_blind: bool,
     /// The player's car in the sandbox.
@@ -90,6 +92,7 @@ impl Default for Settings {
             quality: Quality::default(),
             volume: 0.7,
             music: 0.8,
+            game_music: 0.6,
             colour_blind: false,
             car: MissionCar::default(),
             time: TimeOfDay::default(),
@@ -127,6 +130,8 @@ impl Settings {
         self.text_scale = if self.text_scale.is_finite() { self.text_scale.clamp(min, max) } else { 1.0 };
         self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, 1.0) } else { Self::default().volume };
         self.music = if self.music.is_finite() { self.music.clamp(0.0, 1.0) } else { Self::default().music };
+        self.game_music =
+            if self.game_music.is_finite() { self.game_music.clamp(0.0, 1.0) } else { Self::default().game_music };
         self.traffic = self.traffic.min(MAX_TRAFFIC);
         self
     }

@@ -1,5 +1,5 @@
 //! What the player hears: the car on camera (engine, tyres, indicators, horn) and the
-//! console (clicks, right and wrong answers).
+//! console (clicks, right and wrong answers), with quiet music behind it.
 //!
 //! It must be the car **on camera**, never the viewed tap: in the fleet missions
 //! which tap belongs to which car is the question.
@@ -9,10 +9,12 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::audio::{AddAudioSource, Volume};
 use bevy::prelude::*;
 use vehicle_sim::dynamics::VehicleParams;
+use vehicle_sim::rng::SimRng;
 
 use crate::camera::{Focus, MainCamera};
 use crate::engine_sound::{Controls, EngineSound};
@@ -78,39 +80,94 @@ impl Cue {
 const SONG: &str = "sounds/Two_Magic_Wires.mp3";
 /// The song is mastered far louder than the other sounds are made.
 const SONG_LOUDNESS: f32 = 0.6;
+/// What plays during the game, and how loud. They're mastered up to 7 dB apart; with these
+/// they're equally loud (-20 LUFS), and well below the title screen's song.
+const TRACKS: [(&str, f32); 4] = [
+    ("sounds/99instrumentals-acoustic-guitar-648253.mp3", 0.62),
+    ("sounds/ebunny-celtic-dream-guitar-loop-647116.mp3", 0.72),
+    ("sounds/musicdream-emotional-dramatic-chamber-strings-648291.mp3", 0.50),
+    ("sounds/osynthw-80s-vice-synthwave-647709.mp3", 0.31),
+];
 /// How long it takes to fade in or out.
 const FADE_SECS: f32 = 1.2;
 
+/// The music, and the order the game's tracks are played in.
 #[derive(Resource)]
-struct Song(Handle<AudioSource>);
+struct Music {
+    song: Handle<AudioSource>,
+    tracks: [Handle<AudioSource>; TRACKS.len()],
+    order: Shuffle,
+}
 
-/// The song while it plays, and how far it has faded in.
-#[derive(Component, Default)]
-struct Playing(f32);
+/// Plays all the tracks in a random order, then all of them in another.
+struct Shuffle {
+    rng: SimRng,
+    left: Vec<usize>,
+    last: Option<usize>,
+}
 
-/// Plays the song on the title screen, again and again, and fades it out when it's left.
+impl Shuffle {
+    fn new(seed: u64) -> Self {
+        Self { rng: SimRng::new(seed), left: Vec::new(), last: None }
+    }
+
+    /// The next track, never the one that has just been played.
+    fn next(&mut self) -> usize {
+        if self.left.is_empty() {
+            self.left = (0..TRACKS.len()).collect();
+        }
+        let choices: Vec<usize> = (0..self.left.len()).filter(|&i| Some(self.left[i]) != self.last).collect();
+        let pick = choices[self.rng.below(choices.len() as u64) as usize];
+        let track = self.left.swap_remove(pick);
+        self.last = Some(track);
+        track
+    }
+}
+
+/// A piece of music while it plays.
+#[derive(Component)]
+struct Playing {
+    /// The title screen's song, not one of the game's tracks.
+    title: bool,
+    loudness: f32,
+    /// How far it has faded in.
+    faded: f32,
+}
+
+/// Plays the song on the title screen, again and again, and the tracks during the game.
+/// What doesn't belong where the player is now fades out.
 ///
 /// Not with `PlaybackSettings::LOOP`: that keeps all of it decoded in memory.
-fn play_song(
+fn play_music(
     mut commands: Commands,
     time: Res<Time<Real>>,
     game: Res<Game>,
     settings: Res<Settings>,
-    song: Res<Song>,
+    mut music: ResMut<Music>,
     mut playing: Query<(Entity, &mut Playing, Option<&mut AudioSink>)>,
 ) {
-    if game.at_title && playing.is_empty() {
+    let title = game.at_title;
+    // One that has ended is gone, and then the next begins.
+    if !playing.iter().any(|(_, p, _)| p.title == title) {
+        let (source, loudness) = if title {
+            (music.song.clone(), SONG_LOUDNESS)
+        } else {
+            let track = music.order.next();
+            (music.tracks[track].clone(), TRACKS[track].1)
+        };
         let quiet = PlaybackSettings::DESPAWN.with_volume(Volume::SILENT);
-        commands.spawn((Playing::default(), AudioPlayer::new(song.0.clone()), quiet));
+        commands.spawn((Playing { title, loudness, faded: 0.0 }, AudioPlayer::new(source), quiet));
     }
-    for (entity, mut faded, sink) in &mut playing {
+    for (entity, mut piece, sink) in &mut playing {
+        let wanted = piece.title == title;
         let step = time.delta_secs() / FADE_SECS;
-        faded.0 = (faded.0 + if game.at_title { step } else { -step }).clamp(0.0, 1.0);
-        if !game.at_title && faded.0 == 0.0 {
+        piece.faded = (piece.faded + if wanted { step } else { -step }).clamp(0.0, 1.0);
+        if !wanted && piece.faded == 0.0 {
             commands.entity(entity).despawn();
         } else if let Some(mut sink) = sink {
-            let volume = SONG_LOUDNESS * settings.music * settings.music * master(&settings);
-            sink.set_volume(Volume::Linear(faded.0 * volume));
+            let slider = if piece.title { settings.music } else { settings.game_music };
+            let volume = piece.loudness * slider * slider * master(&settings);
+            sink.set_volume(Volume::Linear(piece.faded * volume));
         }
     }
 }
@@ -334,7 +391,7 @@ impl Plugin for AudioPlugin {
         app.add_audio_source::<EngineSound>();
         app.add_systems(Startup, load).add_systems(
             Update,
-            ((hear_car.in_set(FrameSet::Apply), play_cues).chain(), hear_horn.in_set(FrameSet::Apply), play_song),
+            ((hear_car.in_set(FrameSet::Apply), play_cues).chain(), hear_horn.in_set(FrameSet::Apply), play_music),
         );
     }
 }
@@ -351,7 +408,13 @@ pub fn assets_dir() -> String {
 fn load(mut commands: Commands, server: Res<AssetServer>, mut engines: ResMut<Assets<EngineSound>>) {
     commands.insert_resource(Sounds(Cue::ALL.into_iter().map(|c| (c, server.load(c.file()))).collect()));
     commands.insert_resource(Horns(BODIES.map(|b| server.load(horn_file(b)))));
-    commands.insert_resource(Song(server.load(SONG)));
+    // The order has nothing to do with the world, so it may differ every time.
+    let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_nanos() as u64);
+    commands.insert_resource(Music {
+        song: server.load(SONG),
+        tracks: TRACKS.map(|(file, _)| server.load(file)),
+        order: Shuffle::new(seed),
+    });
     let road = PlaybackSettings::LOOP.with_volume(Volume::SILENT);
     commands.spawn((Hum::Road, AudioPlayer::new(server.load(ROAD)), road));
 
@@ -473,11 +536,30 @@ mod tests {
     }
 
     #[test]
-    fn the_song_can_be_decoded() {
+    fn the_music_can_be_decoded() {
         use bevy::audio::Decodable;
-        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(SONG);
-        let song = AudioSource { bytes: std::fs::read(file).unwrap().into() };
-        assert!(song.decoder().skip(44_100 * 2 * 5).take(44_100).any(|s| s.abs() > 0.05));
+        for file in TRACKS.map(|(file, _)| file).into_iter().chain([SONG]) {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(file);
+            let music = AudioSource { bytes: std::fs::read(path).expect(file).into() };
+            assert!(music.decoder().skip(44_100 * 2 * 5).take(44_100 * 2).any(|s| s.abs() > 0.02), "{file}");
+        }
+    }
+
+    #[test]
+    fn tracks_are_shuffled() {
+        let mut orders = std::collections::HashSet::new();
+        for seed in 0..50 {
+            let mut shuffle = Shuffle::new(seed);
+            let played: Vec<usize> = (0..TRACKS.len() * 5).map(|_| shuffle.next()).collect();
+            assert!(played.windows(2).all(|w| w[0] != w[1]), "twice in a row: {played:?}");
+            for round in played.chunks(TRACKS.len()) {
+                let mut round = round.to_vec();
+                round.sort_unstable();
+                assert_eq!(round, (0..TRACKS.len()).collect::<Vec<_>>(), "each once before any again");
+            }
+            orders.insert(played);
+        }
+        assert!(orders.len() > 40);
     }
 
     /// A tapped car must sound like an untapped one that drives the same way.

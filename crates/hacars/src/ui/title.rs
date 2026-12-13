@@ -428,8 +428,12 @@ fn credits(ui: &mut Ui, height: f32) {
             });
         }
         ui.add_space(8.0);
-        ui.strong("Music and picture");
-        ui.label("The song \"Two Magic Wires\" and the badge were generated with Google Gemini.");
+        ui.strong("Music and pictures");
+        ui.label("The song \"Two Magic Wires\", the badge and the faces were generated with Google Gemini.");
+        ui.label(
+            "During the game: \"Acoustic Guitar\" by 99instrumentals, \"Celtic Dream Guitar Loop\" by ebunny, \
+             \"Emotional Dramatic Chamber Strings\" by musicdream and \"80s Vice Synthwave\" by osynthw, all from Pixabay.",
+        );
         ui.add_space(8.0);
         ui.strong("Sounds");
         ui.label("Made for HaCARs by a script, or by the game while it runs. CC0.");
