@@ -10,6 +10,8 @@ HaCARs is an educational 3D game (Rust, Bevy 0.20, egui) about reverse engineeri
 cargo run -p hacars                            # the game (-- --no-bridge to skip SocketCAN, -- --city 7 --traffic 60)
 cargo run -p hacars_cli -- -f log -d 60        # headless: one car's traffic in candump format
 cargo run -p hacars_server                     # worlds for games on other computers (hacars --connect localhost)
+cargo run --release -p hacars_server -- --measure   # how many teams this computer can serve
+scripts/install-server.sh pi@pi.local          # cross-build for a Pi and install it as a service
 
 cargo test --workspace
 cargo test -p hacars_world act4                # tests whose path contains "act4"

@@ -4,8 +4,10 @@
 
 use std::net::TcpListener;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use hacars_world::net::PORT;
+use hacars_world::net::load::{Load, measure};
 use hacars_world::net::server::{Config, Server};
 
 const HELP: &str = "\
@@ -21,6 +23,8 @@ OPTIONS:
         --clients <N>     How many can be connected at once (default 32)
         --teams <N>       How many teams there can be, each with a world of its own
                           (default 8)
+        --measure         Don't serve anybody. Find out how many teams this computer can
+                          take, with clients of its own. It takes a few minutes
     -h, --help            Show this help
 
 Players connect with `hacars --connect <this computer>`, or with \"Join a server\" in
@@ -34,10 +38,11 @@ struct Args {
     listen: Option<String>,
     port: u16,
     config: Config,
+    measure: bool,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
-    let mut args = Args { listen: None, port: PORT, config: Config { log: true, ..Config::default() } };
+    let mut args = Args { listen: None, port: PORT, config: Config { log: true, ..Config::default() }, measure: false };
     fn number<T: std::str::FromStr>(flag: &str, v: Option<String>) -> Result<T, String> {
         let v = v.ok_or(format!("{flag} needs a value"))?;
         v.parse().map_err(|_| format!("invalid {flag} value {v:?}"))
@@ -49,6 +54,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
             "--port" => args.port = number("--port", it.next())?,
             "--clients" => args.config.max_clients = number("--clients", it.next())?,
             "--teams" => args.config.max_teams = number("--teams", it.next())?,
+            "--measure" => args.measure = true,
             other => return Err(format!("unknown argument {other:?} (try --help)")),
         }
     }
@@ -63,6 +69,51 @@ fn listen(args: &Args) -> std::io::Result<TcpListener> {
     }
 }
 
+/// Serves more and more teams until it's too much, and prints how each went.
+fn report() -> std::io::Result<()> {
+    const MOST_TEAMS: usize = 64;
+    let cores = std::thread::available_parallelism()?;
+    println!("This computer has {cores} processor cores. \"Worlds\" and \"network\" say how many of them the");
+    println!("server keeps busy. The clients it's tested with need some as well, so it can do a little more.");
+    let usual = Load { teams: 1, clients: 2, taps: 3, speed: 1.0 };
+    let heavy = Load { teams: 1, clients: 4, taps: 6, speed: 4.0 };
+    for (name, load) in [("Usual", usual), ("As heavy as it gets", heavy)] {
+        let Load { clients, taps, speed, .. } = load;
+        println!("\n{name}: {clients} players in a team, {taps} tapped cars, speed {speed}x");
+        println!("teams   worlds  network   speed  updates/s  longest wait     MB/s");
+        let mut best = 0;
+        let doubling = std::iter::successors(Some(1), |n| Some(n * 2)).take_while(|&n| n <= MOST_TEAMS);
+        for teams in doubling {
+            let m = match measure(Load { teams, ..load }, Duration::from_secs(10)) {
+                Ok(m) => m,
+                Err(e) => {
+                    println!("{teams:5}  broke down: {e}");
+                    break;
+                }
+            };
+            let (worlds, network) =
+                m.cores.map_or(("?".into(), "?".into()), |(w, n)| (format!("{w:.2}"), format!("{n:.2}")));
+            println!(
+                "{teams:5}  {worlds:>7}  {network:>7}  {:5.0}%  {:9.1}  {:9} ms  {:7.2}",
+                m.pace * 100.0,
+                m.updates,
+                m.longest_wait.as_millis(),
+                m.bytes / 1e6,
+            );
+            if !m.keeps_up() {
+                break;
+            }
+            best = teams;
+        }
+        match best {
+            0 => println!("That's too much for this computer."),
+            MOST_TEAMS => println!("It kept up with all of them."),
+            _ => println!("It kept up with {best}, but not with {}.", best * 2),
+        }
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(Some(args)) => args,
@@ -75,6 +126,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.measure {
+        return match report() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match listen(&args).and_then(|listener| Server::start(listener, args.config)) {
         Ok(server) => {
             println!("listening on {}", server.addr());
@@ -100,6 +160,7 @@ mod tests {
     fn arguments() {
         let args = parse("--port 99 --teams 2 --listen 127.0.0.1").unwrap().unwrap();
         assert_eq!((args.port, args.config.max_teams, args.listen.as_deref()), (99, 2, Some("127.0.0.1")));
+        assert!(!args.measure && parse("--measure").unwrap().unwrap().measure);
         assert!(parse("--port 99999").is_err() && parse("--nonsense").is_err() && parse("--teams").is_err());
         assert!(parse("--help").unwrap().is_none());
     }

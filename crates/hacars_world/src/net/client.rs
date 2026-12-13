@@ -183,21 +183,21 @@ impl Drop for NetLink {
 }
 
 /// Why we didn't get in.
-enum Failed {
+pub(super) enum Failed {
     /// Trying again may help.
     Network(String),
     Refused(String),
 }
 
 impl Failed {
-    fn into_text(self) -> String {
+    pub(super) fn into_text(self) -> String {
         match self {
             Self::Network(why) | Self::Refused(why) => why,
         }
     }
 }
 
-fn enter(login: &Login, ticket: Option<u64>, seen: u64) -> Result<(u64, BufReader<TcpStream>), Failed> {
+pub(super) fn enter(login: &Login, ticket: Option<u64>, seen: u64) -> Result<(u64, BufReader<TcpStream>), Failed> {
     let server = &login.server;
     let network = |e: io::Error| Failed::Network(format!("Can't reach {server}: {e}"));
     let mut tried = Err(io::Error::other("there's no such computer"));

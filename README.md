@@ -107,6 +107,15 @@ Or choose "Join a server" on the title screen. Whoever names the same team plays
 
 The bridge to real tools is on the player's computer: `candump vcan0` there shows the bus that player is looking at.
 
+**On a Raspberry Pi** with a 64-bit system, the server can run as a service that starts with the Pi. This builds it on your computer, with no cross compiler, and installs it over ssh; run it again to update:
+
+```sh
+scripts/install-server.sh pi@pi.local
+scripts/install-server.sh --measure pi@pi.local   # only find out how many teams this Pi can serve
+```
+
+`hacars_server --measure` does the same on any computer: it serves more and more teams of its own until it can't keep up. The server takes 8 teams and 32 players unless told otherwise (`--teams`, `--clients`). A Raspberry Pi 4 keeps up with that many even if all of them run six taps at 4x speed, and with about 16 teams of two that play as usual; `scripts/hacars-server.service` says how to change that for the service. `journalctl -u hacars-server` shows who comes and goes.
+
 **Use it only on a network you trust.** Nothing is encrypted, there are no passwords, and anyone who can reach the server can join any team. Don't make it reachable from the internet.
 
 ## Headless tools

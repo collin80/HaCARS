@@ -1,0 +1,33 @@
+# The HaCARs server as a systemd service. `scripts/install-server.sh` puts it in place.
+# To give it options, such as more teams: `sudo systemctl edit hacars-server`, with
+#   [Service]
+#   ExecStart=
+#   ExecStart=/usr/local/bin/hacars_server --teams 16 --clients 64
+[Unit]
+Description=HaCARs server
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/hacars_server
+Restart=on-failure
+RestartSec=2
+
+# It only needs a TCP port: no files, no privileges, no user of its own.
+DynamicUser=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+MemoryMax=75%
+
+[Install]
+WantedBy=multi-user.target

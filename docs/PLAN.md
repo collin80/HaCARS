@@ -201,7 +201,7 @@ hacars/
 | **M7** | Story & Polish | Campaign story layered onto missions, audio, day/night, save/load, settings, DBC export | Ready to show other people |
 | **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14) | Release builds on all three platforms |
 | **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Built 2026-12-12* | Everything in the game can be reached without command-line options or a restart |
-| **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Steps 1 to 5 of 6 done* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
+| **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Built; the campaign is still to be played on a Pi* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
 | **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Not scheduled* | A room of people can compete for an afternoon with nobody looking after the server |
 | **M12** | Horn | Every car has a horn, switched by one bit on its bus (§16). *Not scheduled; needs nothing from M8 to M11* | A frame sent by the player honks a car, a van plays *La Cucaracha*, and the Act 2 mission *Honk* can be finished |
 
@@ -435,6 +435,31 @@ hacars/
     - The SocketCAN bridge is the client's. It spreads the frames out again: 10 ms apart on the bus is 8.5 to 11.4 ms apart on vcan0. The server has no bridge yet.
     - `net/check.rs` corrects or refuses what no window of the game would send. A test feeds a session thousands of nonsensical commands, some with a flipped byte.
     - Now limited in the local game as well: a bus queues at most 2000 frames, and 100 periodic jobs can run on it.
+  - **Step 6: the Pi** (2026-12-13), as far as it goes without one.
+    - The server builds for `aarch64-unknown-linux-musl` with Rust's own linker (`.cargo/config.toml`): one static file of 2.4 MB, for any 64-bit ARM Linux. `scripts/install-server.sh` installs it over ssh as a sandboxed systemd service.
+    - `hacars_server --measure` (`net/load.rs`) serves 1, 2, 4... up to 64 teams with clients of its own over real connections, until the worlds or the updates fall behind. Once with a usual load, and once with the heaviest a team can be: 6 taps at 4x.
+    - On four threads of a laptop (i7-13700HX) it kept up with 64 teams of either kind. 64 usual teams took 0.9 cores and 21 MB/s, 64 of the heaviest 2.3 cores and 93 MB/s. The worlds take about six times as much as the network.
+    - Processor time is read from `schedstat`. `stat` counts in 10 ms, and hundreds of threads that do little each came out as nothing.
+    - **On a Raspberry Pi 4** the usual load (2 players, 3 taps, 1x) took, with the test's clients on the same four cores:
+
+      | Teams | Worlds (cores) | Network (cores) | Speed | Updates/s | Longest wait |
+      |---|---|---|---|---|---|
+      | 8 | 0.51 | 0.17 | 100% | 30.2 | 35 ms |
+      | 16 | 1.26 | 0.35 | 100% | 30.2 | 36 ms |
+      | 32 | 1.86 | 1.02 | 100% | 28.4 | 63 ms |
+      | 64 | clients couldn't get in | | | | |
+
+      And the heaviest load (4 players, 6 taps, 4x):
+
+      | Teams | Worlds (cores) | Network (cores) | Speed | Updates/s | Longest wait |
+      |---|---|---|---|---|---|
+      | 4 | 0.61 | 0.22 | 100% | 30.2 | 34 ms |
+      | 8 | 1.69 | 0.69 | 100% | 30.0 | 50 ms |
+      | 16 | 1.24 | 0.76 | 55% | 9.7 | 693 ms |
+
+      So 16 usual teams are comfortable and 32 about the most. Of the heaviest, it's 8 teams with 32 players: exactly the server's default limits, so whatever players do, a Pi 4 keeps up with those. They stay. 8 such teams get 12 MB/s, which is too much for a 100 Mbit/s network or a weak Wi-Fi.
+    - With far too much to do, a world holds its session's lock for long stretches while it catches up, and joining takes longer than the 5 s a client waits. That ended the first report before the heavy load. Now it counts as too much, and the report goes on.
+    - **Still to do by a person:** install the service on the Pi, and play the campaign against it.
   - Still given away, for M11 to deal with: the true state of the tapped car (the radar, plots and sounds use it), and `real_lamps` and `engine`, which tell a tapped car from the others. The mission files with their fixed answers are in the game as well.
 
 ---
@@ -649,7 +674,7 @@ Behind the title: the city with its traffic and a slow camera, with nothing tapp
    - Both sides build the city from its number, so only the cars are sent.
    - Car positions go out about 20 to 30 times a second, and the client smooths between them. Bus events are batched, but every one on a client's tapped buses is sent, each with its simulation time, so the tools see exact timing.
    - A client that loses its connection gets its session back when it returns.
-6. **The Pi.** Build for 64-bit ARM Linux, run as a service, and measure how many sessions, and how many clients, one Pi holds. Untapped cars are cheap. Tapped ones run in 1 ms steps, so they decide it. Measure this early, as M11 depends on it.
+6. *(built and measured)* **The Pi.** Build for 64-bit ARM Linux, run as a service, and measure how many sessions, and how many clients, one Pi holds. Untapped cars are cheap. Tapped ones run in 1 ms steps, so they decide it. Measure this early, as M11 depends on it.
 
 **The SocketCAN bridge belongs to the client** when the two are apart: a player wants `candump vcan0` on their own computer. The server may bridge as well, for real CAN hardware on the Pi.
 

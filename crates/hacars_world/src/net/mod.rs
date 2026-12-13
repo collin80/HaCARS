@@ -10,6 +10,7 @@
 pub mod bridge;
 pub mod check;
 pub mod client;
+pub mod load;
 pub mod server;
 mod smooth;
 
@@ -102,7 +103,15 @@ fn write_message(stream: &mut impl Write, message: &impl Serialize) -> io::Resul
 }
 
 fn read_message<T: DeserializeOwned>(stream: &mut impl Read, limit: u32) -> io::Result<T> {
-    let bad = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
+    parse(&read_bytes(stream, limit)?)
+}
+
+fn bad(why: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+/// A message as it came, without its length.
+fn read_bytes(stream: &mut impl Read, limit: u32) -> io::Result<Vec<u8>> {
     let mut len = [0; 4];
     stream.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len);
@@ -115,7 +124,11 @@ fn read_message<T: DeserializeOwned>(stream: &mut impl Read, limit: u32) -> io::
     if bytes.len() < len as usize {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    postcard::from_bytes(&bytes).map_err(|e| bad(e.to_string()))
+    Ok(bytes)
+}
+
+fn parse<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
+    postcard::from_bytes(bytes).map_err(|e| bad(e.to_string()))
 }
 
 #[cfg(test)]

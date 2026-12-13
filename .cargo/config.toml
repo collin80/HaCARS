@@ -1,0 +1,6 @@
+# The server for a Raspberry Pi (64-bit ARM Linux). It becomes a single static file, and
+# Rust's own linker is enough, so there's no need for a cross compiler:
+#   rustup target add aarch64-unknown-linux-musl
+#   cargo build --release -p hacars_server --target aarch64-unknown-linux-musl
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
