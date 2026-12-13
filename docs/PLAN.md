@@ -199,6 +199,9 @@ hacars/
 | **M6** | Modern Architecture | Act 5: CAN FD gameplay, E2E profiles, authenticated messages, deeper UDS; FD over the bridge | The professional-level content is playable |
 | **M7** | Story & Polish | Campaign story layered onto missions, audio, day/night, save/load, settings, DBC export | Ready to show other people |
 | **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14) | Release builds on all three platforms |
+| **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Not scheduled* | Everything in the game can be reached without command-line options or a restart |
+| **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Not scheduled* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
+| **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Not scheduled* | A room of people can compete for an afternoon with nobody looking after the server |
 
 **M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
 
@@ -547,3 +550,119 @@ Each step can be built and committed on its own.
 - **The player decides whether to tell Brandt that Hilda has made contact.** The answer is kept in the saved progress. It changes later lines, never a puzzle, a hint or which missions open.
 
 **Not in M7:** challenge modes, daily seeds, DBC import and door animations. Packaging is M8. Checking CAN FD over a live vcan is still M6 and needs Linux.
+
+---
+
+## 15. Later: title screen, server, capture the flag (planned 2026-12-12, not scheduled)
+
+M9 needs nothing from the others and can come at any time, even before M8. M11 needs M10. If M9 comes first, "Join a server" is later one more entry on its title screen.
+
+### 15.1 M9: Title screen
+
+| Entry | What it does |
+|---|---|
+| **Continue** | The save last played. Hidden if there is none |
+| **New game** | Asks for a name and starts the campaign with a new save |
+| **Load game** | Lists the saves with their name, missions done and when last played. Also deletes one, after asking |
+| **Sandbox** | Today's free play, with a page to choose the car, city, traffic and time of day first |
+| **Settings** | The window there is now |
+| **Credits** | People, libraries and their licences, and `assets/CREDITS.md` |
+| **Quit** | |
+
+Today the game starts straight in the world, with one save (`progress.ron`). What has to change:
+
+1. **Changing the city without a restart.** The road network and the scene are built once, at startup. They must be torn down and rebuilt. This is the biggest piece, and the rest can be built first.
+2. **Game states.** Title and playing, as a Bevy `States`. Esc in the game opens a pause menu that leads back to the title.
+3. **Several saves.** Each is a file of its own, written through `store.rs`. The old `progress.ron` becomes the first one and isn't deleted. A save keeps its own `makes_seed`, because its signals depend on it. Settings stay shared by all saves.
+4. **Sandbox and saves.** The sandbox has every tool from the start, so it must not unlock anything in a campaign. Signals found there are kept only if its makes are a save's: *open decision 1*.
+5. **Scripts skip the title.** `HACARS_SHOTS`, `HACARS_MISSION` and the command-line options go straight into the world as they do now.
+
+Behind the title: the city with its traffic and a slow camera, with nothing tapped.
+
+### 15.2 M10: Client and server
+
+**What helps already.** `sim/` and `mission/` don't use Bevy. The world has its own thread, and the GUI meets it in few places: `sync.rs` copies out a snapshot and the bus events once per frame, and `ui/mod.rs`, `controls.rs` and `game.rs` send changes back. (`devtools.rs` also reaches in.)
+
+**What's in the way.**
+- All of it is in the `hacars` crate, so a server would have to build Bevy.
+- The GUI changes the world by locking it, not by sending messages.
+- The world has one player at one screen: one viewed tap, one driver, one set of time controls. `World::active` decides what the GUI shows and what the bridge carries, so two people couldn't look at different buses.
+- The client knows the answers. `Game` holds the car's true layout, VIN and network key, and `CarSnapshot` carries the key and the car's true state. Even `CarView` tells which cars are tapped. That's fine on one's own computer, not in a competition.
+
+**Steps.** The game stays playable after each one.
+
+1. **A crate without Bevy** for `sim/`, the mission data and the grading, say `hacars_world`. The story text can stay with it.
+2. **Messages instead of locks.** One `Command` enum for everything a client can ask, and one `Update` with a snapshot and bus events. The GUI uses only these, through a trait with one implementation at first: the thread in the same process. Single player keeps working that way for good, with no server to start.
+3. **The session moves to the world's side:** the active mission, its objectives, grading and hints. The client sends "my answer to objective 2 is 0x1A4" and gets right or wrong. Layout, VIN and key no longer leave it.
+4. **Several people in one session** (decided 2026-12-12). A player can be a team on several computers, so this is designed in from the start. Who has what:
+
+   | Shared by the session | Each client's own |
+   |---|---|
+   | The world, its cars and taps | The viewed tap and bus, the camera |
+   | Transmit jobs and the UDS tester on each bus | Captures, filters, plots and the frame being edited |
+   | The active mission, answers, hints and score | Which windows are open, all settings |
+   | Saved signals and tap notes | Its SocketCAN bridge, which follows its own view |
+   | Pause and speed: anyone may change them, and all see who did | |
+
+   - `World::active` becomes a view for each client, and every command says which car and bus it's for.
+   - Only one person drives at a time. The seat is taken and given up, and is freed if that client disconnects.
+   - When two people change the same thing, the server takes them in the order they arrive, and everyone sees the result. Untapping a car that a teammate is viewing needs a warning.
+   - Someone who joins late gets the session's current state, but captures begin when they join.
+   - This can be built and tested without a network, as two clients in one process.
+5. **The network.** A `hacars_server` program and `hacars --connect host:port`. TCP and plain threads, since a local network is fast enough and nothing may be lost. Messages are serde types in a compact binary format, with a protocol version checked on connecting.
+   - Both sides build the city from its number, so only the cars are sent.
+   - Car positions go out about 20 to 30 times a second, and the client smooths between them. Bus events are batched, but every one on a client's tapped buses is sent, each with its simulation time, so the tools see exact timing.
+   - A client that loses its connection gets its session back when it returns.
+6. **The Pi.** Build for 64-bit ARM Linux, run as a service, and measure how many sessions, and how many clients, one Pi holds. Untapped cars are cheap. Tapped ones run in 1 ms steps, so they decide it. Measure this early, as M11 depends on it.
+
+**The SocketCAN bridge belongs to the client** when the two are apart: a player wants `candump vcan0` on their own computer. The server may bridge as well, for real CAN hardware on the Pi.
+
+**Security.** Meant for a network one trusts. The server must still survive bad input: limits on message size, rate and number of clients, and no panic on nonsense. It isn't encrypted, so it shouldn't be put on the internet. The README must say so.
+
+### 15.3 M11: Capture the flag
+
+**Each player gets a world of their own** on the server (decided 2026-12-12). All get the same seeds, so the puzzles are equal, and nobody can disturb anyone else. A shared world, where players attack each other, comes later (§15.4).
+
+**A player may be a team** (decided 2026-12-12). The game doesn't know the difference: a player has one name, one world and one score. How many people are behind it is up to the organizers of the event, and they may each connect from their own computer (§15.2, step 4). The wait after a wrong answer is the player's, not the computer's, or a big team could guess faster.
+
+**Scoring**, with numbers to tune:
+
+| What | Points |
+|---|---|
+| A challenge solved | 100 to 500, by difficulty, set in its RON file |
+| First to solve it | a bonus of 10% |
+| A hint | costs a share of that challenge's points, more for each level |
+| A wrong answer | no points lost, but a growing wait before the next try |
+| A tie | whoever reached the score first is ahead |
+
+The wait matters: a bus has only a few dozen IDs, so without one, guessing beats decoding.
+
+**Challenges are not the campaign's missions as they are.** The program contains the hand-written cars and the fixed answers in the mission files, so anyone can look them up. Competition challenges use generated makes, from a seed only the server knows and that changes with every event. Generated missions already take their answers from the car's layout. Any `Check` with a fixed answer in its RON needs a version that does the same.
+
+**The server decides everything:** answers, live goals, hints, time and points. It sends a client only what the player may see. For example, it mustn't send which car an anonymous tap is on, or the `real_lamps` and `engine` fields that tell a tapped car from the others. A test should check every message of a whole session for secrets.
+
+**An event** has a name, a join code, a list of challenges, and a start and end time, all in one RON file. A player chooses a name and gets a team code. Whoever has the code can join as that player, from any computer, and nobody else can. The score belongs to the player, so it doesn't matter who disconnects. An event can limit the connections for each player; without a limit in its file, there is none but the server's own. Scores are saved after every change, so a power cut on the Pi loses nothing.
+
+**The leaderboard** shows rank, name, points, challenges solved and the time of the last one. It's a window in the game, and a full-screen view for a projector that needs no player. A plain web page from the server would also do for that, and works on a phone.
+
+**Steps:** points and limits on one's own computer, then events and players on the server, then the leaderboard, then a trial with a few people.
+
+### 15.4 Later still: a shared world
+
+Players in one city, attacking each other's cars and defending their own. It's planned as a feature after M11, with a design of its own to come. What it adds to M10 and M11:
+- **A world with several sessions.** Each has its own taps, transmitters, driver's seat and car.
+- **No time controls.** One clock for everyone, in real time.
+- **Rules for fairness:** which cars may be attacked, what scores for attacker and defender, how a car recovers, and what stops someone from just flooding a bus for the whole event.
+- **Defences that players can set up,** building on Act 5 (authenticated messages, key changes, updates) and the Merlin's intrusion detection.
+
+So that it stays possible, M10 keeps three things apart: a **client** (one computer, with its view), a **session** (a player, with their score and taps) and a **world**. At first each session has a world to itself, with any number of clients.
+
+### 15.5 Open decisions
+
+| # | Question | Proposal |
+|---|---|---|
+| 1 | Does the sandbox share the makes and signals of a save? | Yes, if a save is chosen when starting it. Otherwise it has makes of its own, and its signals can be exported |
+| 2 | Can players pause and change speed in a competition? | Yes. The world is theirs alone, and the event's clock runs on regardless |
+| 3 | Can the campaign be played on a server, and who keeps the save? | Yes. The client that started the session keeps it, so one can go on without the server |
+
+**Keep in mind until then:** no Bevy in `sim/` and `mission/`, no new places where the GUI locks the world, and no more answers in what the GUI gets.
