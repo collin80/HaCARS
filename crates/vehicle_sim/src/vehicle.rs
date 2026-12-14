@@ -222,6 +222,11 @@ impl Vehicle {
         s.engine_rpm = self.params.engine_rpm_at(s.speed_mps, ratios[gear as usize - 1]).max(self.params.idle_rpm);
     }
 
+    /// Something outside changed its speed: it was hit, or is being pushed.
+    pub fn knock(&mut self, speed_mps: f64) {
+        self.state.speed_mps = speed_mps;
+    }
+
     pub fn now(&self) -> SimTime {
         self.now
     }

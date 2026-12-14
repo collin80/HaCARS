@@ -137,7 +137,7 @@ pub(super) fn driver_seat(
                 // (Always there in the sandbox, so that the buttons stay under the mouse.)
                 if sandbox || latest.car.speed_kph > 0.5 {
                     ui.small(if sandbox {
-                        "The car keeps to its lane. Mind the others: they brake for you, but you can drive through them."
+                        "The car keeps to its lane. Mind the others: they brake for you, and if you hit them, you push them."
                     } else {
                         "You're rolling! Brake, then select P."
                     });

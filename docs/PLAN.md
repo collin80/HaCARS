@@ -505,7 +505,15 @@ hacars/
   - The Intelligent Driver Model now minds whichever car ahead holds the driver back most. It was the nearest one, so a moving car in the next lane could hide a standing queue.
   - Drivers get ready to wait for a gap in time for their speed, not only in the last 30 m. No two cars start side by side where lanes are still one.
   - Cities are the same, but the traffic in them drives differently than before.
-  - **Left:** at lights, now and then a car rolls over its line before the box is clear, and touches one that's still crossing (about once in 40 minutes with 45 cars). `junction_stop` stops looking in the last 1.5 m.
+  - At lights, now and then two cars still touched. That's mended below.
+- **2026-12-13: cars are solid.** They used to drive through each other. Now they push, by mass and speed (`sim/bump.rs`).
+  - Cars still follow their lanes as if on rails. A touch makes one `Loose`: a rectangle with mass, momentum and spin, whose tyres roll forwards and grip sideways. Contacts are impulses with a little bounce and friction. There's no damage. Parapets hold cars on the viaducts, and on the ground there's an edge just beyond the pavement.
+  - After a hard hit the driver brakes for two seconds, then steers back to the lane, and is on rails again. Who can't go on backs up. Who has waited 8 s for a car that's in the way creeps on and pushes it aside.
+  - A tapped car's real speed changes with the hit, so its ABS module reports it and everything on the bus follows.
+  - Reversing no longer ends at the start of the lane. A car goes back the way it came.
+  - Traffic mustn't crash by itself, so two old flaws at lights had to go. Who gets a green waits for cars that can't stop any more, and who goes straight on minds a car ahead that turns off. Over 24 cities of each type for five minutes, nobody touched anybody with 45 cars, and one pair did with 110.
+  - Tests ram cars, knock them about at random and drive recklessly. In a sweep of 64 cities with 75 knocks each, everybody got back to their lane and drove on.
+  - **Left:** the steering wheel still doesn't steer, so the player hits only what's on the car's own way. Buildings and lamp posts aren't solid, and crashes make no sound.
 
 ---
 
