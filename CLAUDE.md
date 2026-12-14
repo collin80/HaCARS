@@ -71,6 +71,7 @@ Mission and Codex text is RON in `crates/hacars_world/missions/`, compiled into 
 
 - `Mission::setup` gives a `Setup` (`sim/scenario.rs`), which builds the world. Missions about several cars name a `FleetScene`.
 - An objective's `Check` says how it's answered: graded from what the player types (`mission/grade.rs`), reported as a tap or car (`Answer::Car`), or watched live (`Goal`, in `Session::tick_goals`). The answers come from the mission car's layout.
+- Every act has `praise`, from John at least, shown once when its last open mission is done (`Game::note_act`, `celebrate`).
 - Tests enforce exactly three hints per objective and that some mission unlocks every `Tool`.
 - `mission/act3_tests.rs` and `act4_tests.rs` play missions headlessly the way their hints say, over several seeds. Do the same for new missions: hints must hold for every seed and every generated make.
 - Wrong-answer feedback says what's wrong, never the answer. Check that the HUD, tap list and markers don't give it away either.

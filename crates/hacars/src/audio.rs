@@ -35,13 +35,23 @@ pub enum Cue {
     Wrong,
     /// The whole mission is done.
     Finished,
+    /// And with it, its act.
+    ActDone,
     /// The mission can't be finished any more.
     Failed,
 }
 
 impl Cue {
-    const ALL: [Self; 7] =
-        [Self::Click, Self::IndicatorOn, Self::IndicatorOff, Self::Solved, Self::Wrong, Self::Finished, Self::Failed];
+    const ALL: [Self; 8] = [
+        Self::Click,
+        Self::IndicatorOn,
+        Self::IndicatorOff,
+        Self::Solved,
+        Self::Wrong,
+        Self::Finished,
+        Self::ActDone,
+        Self::Failed,
+    ];
 
     fn file(self) -> &'static str {
         match self {
@@ -51,6 +61,7 @@ impl Cue {
             Self::Solved => "sounds/solved.wav",
             Self::Wrong => "sounds/wrong.wav",
             Self::Finished => "sounds/finished.wav",
+            Self::ActDone => "sounds/act_done.wav",
             Self::Failed => "sounds/failed.wav",
         }
     }

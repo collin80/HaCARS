@@ -6,7 +6,7 @@ use can_core::frame::fd_len_round_up;
 use can_core::{ByteOrder, CanId, MessageDef, SignalDb, SignalDef, ValueType};
 use serde::{Deserialize, Serialize};
 
-use super::data::{Campaign, Choice, ChoiceOption, StoryLine, Tool, When};
+use super::data::{Act, Campaign, Choice, ChoiceOption, StoryLine, Tool, When};
 use crate::sim::cities::{City, CityType};
 
 /// A signal as the player defines it in the signal editor.
@@ -162,6 +162,12 @@ impl Progress {
             When::Chose(option) => self.choices.values().any(|o| o == option),
             When::Undecided(choice) => !self.choices.contains_key(choice),
         }
+    }
+
+    /// The acts in which every mission is done, by number.
+    pub fn finished_acts(&self, campaign: &Campaign) -> BTreeSet<u8> {
+        let done = |a: &&Act| a.missions.iter().all(|m| self.completed.contains(&m.id));
+        campaign.acts.iter().filter(done).map(|a| a.number).collect()
     }
 
     /// The player's answer to `choice`.

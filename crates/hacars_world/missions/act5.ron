@@ -352,6 +352,10 @@ And one thing isn't fixed, so it goes in the report too: the engine's message st
             ],
         ),
     ],
+    praise: [
+        (speaker: Anton, text: "If it ever gets quiet over there, I have a fleet to look after. I pay on time."),
+        (speaker: John, text: "You broke it, you helped fix it, and then you attacked the fix to be sure. Most people stop after the first part. You're the best analyst I've worked with, and you know who the other one was. Look after the place."),
+    ],
     ending: [
         (speaker: Narrator, text: "Kestrel announces the Lanner three weeks late, with IC 1.20 in every car. The older cars get a date too, and a key of their own each."),
         (speaker: Anton, text: "Remote service is back on, one car at a time. I read the report first. All of it."),

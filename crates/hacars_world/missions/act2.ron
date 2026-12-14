@@ -222,4 +222,7 @@ From here, the car's own network starts fighting back: gateways that only forwar
             ],
         ),
     ],
+    praise: [
+        (speaker: John, text: "Before we chase that question: well done. The lights, the dials, the checksums, and then the whole incident, on request. Anton walked in sure it was a faulty cluster, and you changed his mind without an argument. That's harder than the rest of it."),
+    ],
 )

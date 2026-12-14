@@ -204,4 +204,7 @@ You're ready for Act 1.",
             ],
         ),
     ],
+    praise: [
+        (speaker: John, text: "All of it? Most people skip the reading and ask me instead. That was good work, and I've had a quieter day for it."),
+    ],
 )

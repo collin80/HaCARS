@@ -287,4 +287,7 @@ That's Act 1: you can now find and decode signals in live traffic. Next you'll l
             ],
         ),
     ],
+    praise: [
+        (speaker: John, text: "Good work. I mean it. You started with one brake pedal, and now you can read the whole car. And you checked before you believed it. I've known people with ten years in this job who still don't. Take the good chair. You've earned it."),
+    ],
 )

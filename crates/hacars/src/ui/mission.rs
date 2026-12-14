@@ -416,6 +416,7 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
     let hints = game.progress.hints_used.get(&mission.id).copied().unwrap_or(0);
     let truths = active.state.truths.clone();
     let next = game.next_mission();
+    let ends_act = active.ends_act;
     let mut open = true;
     let mut close = false;
     let mut read = None;
@@ -462,6 +463,11 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
             });
             ui.separator();
             ui.horizontal(|ui| {
+                // That comes next, and leads on from there.
+                if let Some(act) = ends_act {
+                    close = ui.button(RichText::new(format!("Finish Act {act}")).strong()).clicked();
+                    return;
+                }
                 if let Some(next) = &next
                     && ui.button(RichText::new("Next mission").strong()).clicked()
                 {

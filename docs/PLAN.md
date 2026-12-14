@@ -525,6 +525,10 @@ hacars/
 - **2026-12-13: the road stands out from the grass.**
   - Asphalt is darker and grass greener, and the ground has textures: grass, asphalt, paving slabs, gravel and fields. `scene/surfaces.rs` draws them when the game starts (512 pixels square, seamless, with mipmaps and anisotropic filtering), so there are still no files.
   - Their meshes have texture coordinates in metres, seen from above, so lanes and junctions join without a seam. The meadow is also tinted in large patches, which hides the repetition.
+- **2026-12-13: finishing an act is celebrated.**
+  - After the debrief of the last mission left in an act comes a window of its own, with a fanfare (`act_done.wav`), how many hints the act took, and what John and others think of the player's work (`Act::praise`). It leads on to the next act, or to the ending.
+  - It comes once, whichever mission was the last to be done, and not when one is played again (`Game::note_act`). The lines stay in the Story window.
+  - The mission files changed, so a server and its games have to be updated together.
 
 ---
 

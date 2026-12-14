@@ -355,6 +355,9 @@ pub struct Act {
     pub title: String,
     pub blurb: String,
     pub missions: Vec<Mission>,
+    /// What people say about the player's work once every mission in the act is done.
+    #[serde(default)]
+    pub praise: Vec<StoryLine>,
     /// What became of everybody, for the act that ends the campaign.
     #[serde(default)]
     pub ending: Vec<StoryLine>,
@@ -423,11 +426,11 @@ impl Campaign {
         self.missions().filter_map(|(_, m)| m.choice.as_ref())
     }
 
-    /// Every story line: intros, outros, replies and the ending.
+    /// Every story line: intros, outros, replies, praise and the ending.
     fn story_lines(&self) -> impl Iterator<Item = &StoryLine> {
         let replies = self.choices().flat_map(|c| &c.options).flat_map(|o| &o.reply);
         let missions = self.missions().flat_map(|(_, m)| m.intro.iter().chain(&m.outro));
-        missions.chain(replies).chain(self.acts.iter().flat_map(|a| &a.ending))
+        missions.chain(replies).chain(self.acts.iter().flat_map(|a| a.praise.iter().chain(&a.ending)))
     }
 
     /// Catches typos in mission files: unknown signals, Codex entries or choices, duplicates.
@@ -549,6 +552,10 @@ mod tests {
                 check(&format!("{}: the reply to {}", m.id, o.id), &o.reply, 40);
             }
         }
+        for a in &c.acts {
+            assert!(a.praise.iter().any(|l| l.speaker == Speaker::John), "act {}: the boss says nothing", a.number);
+            check(&format!("act {}: the praise", a.number), &a.praise, 60);
+        }
         let last = c.acts.last().unwrap();
         assert!(!last.ending.is_empty(), "the campaign needs an ending");
         check("the ending", &last.ending, 150);
@@ -563,7 +570,7 @@ mod tests {
     fn every_version_of_a_line_has_its_counterparts() {
         let c = Campaign::load().unwrap();
         let mut scenes: Vec<&[StoryLine]> = c.missions().flat_map(|(_, m)| [&m.intro[..], &m.outro[..]]).collect();
-        scenes.extend(c.acts.iter().map(|a| &a.ending[..]));
+        scenes.extend(c.acts.iter().flat_map(|a| [&a.praise[..], &a.ending[..]]));
         for choice in c.choices() {
             for lines in &scenes {
                 let count = |when: When| lines.iter().filter(|l| l.when == when).count();

@@ -7,7 +7,7 @@
 //!
 //! Each `;`-separated shot is `seconds,camera,tab,path`, where `camera` is
 //! chase, orbit or overview, and `tab` is ids, log, diff, bits, signals or
-//! plot, or `codex`, `settings`, `story`, `ending` or `menu` (opens that window) or `debrief` (completes the mission).
+//! plot, or `codex`, `settings`, `story`, `ending`, `act` (the end of the mission's act) or `menu` (opens that window) or `debrief` (completes the mission).
 //! `title`, `new`, `missions`, `load`, `sandbox`, `join` and `credits` go to the title screen and that page of it;
 //! `continue` then goes on with the last save, and `elsewhere` starts the sandbox in the next city.
 //! The game exits one second after the last shot.
@@ -343,6 +343,7 @@ enum View {
     Settings,
     Story,
     Ending,
+    Act,
     Menu,
     Title(Page),
     Continue,
@@ -474,6 +475,7 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "settings" => View::Settings,
                     "story" => View::Story,
                     "ending" => View::Ending,
+                    "act" => View::Act,
                     "menu" => View::Menu,
                     "title" => View::Title(Page::Main),
                     "new" => View::Title(Page::NewGame),
@@ -550,6 +552,10 @@ fn take_shots(
             View::Settings => ui.settings.open = true,
             View::Story => game.show_story = true,
             View::Ending => game.show_ending = true,
+            View::Act => {
+                let act = game.active.as_ref().and_then(|a| game.campaign.mission(&a.state.id)).map(|(a, _)| a.number);
+                game.show_act = act;
+            }
             View::Menu => game.show_menu = true,
             View::Title(page) => {
                 if !game.at_title && !game.busy() {

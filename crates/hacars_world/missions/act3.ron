@@ -208,4 +208,8 @@ So far it's been one car at a time. Next, a whole city of them.",
             ],
         ),
     ],
+    praise: [
+        (speaker: Narrator, text: "The next morning there's a fresh coffee on your desk."),
+        (speaker: John, text: "I owed you this last night. A gateway, a locked door, and a detector that was supposed to settle it, and you got past all three. That's the best work this lab has seen in a long time. Drink it while it's hot."),
+    ],
 )

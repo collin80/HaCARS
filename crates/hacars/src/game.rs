@@ -16,7 +16,7 @@ use hacars_world::session::MissionState;
 use vehicle_sim::{DriverInput, GearSelector, TurnStalk};
 
 use crate::audio::Cue;
-use crate::mission::data::{Campaign, Check, Mission, Tool};
+use crate::mission::data::{Act, Campaign, Check, Mission, Tool};
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::online::Online;
 use crate::saves::{self, Slot};
@@ -75,6 +75,7 @@ impl Plugin for GamePlugin {
             show_codex: false,
             show_story: false,
             show_ending: false,
+            show_act: None,
             codex_selected: None,
             notice: self.notice.clone(),
             cues: Vec::new(),
@@ -111,12 +112,19 @@ pub struct ActiveMission {
     /// What the player typed for each objective.
     pub answers: Vec<String>,
     pub show_debrief: bool,
+    /// The act that was finished by finishing this mission, until that has been celebrated.
+    pub ends_act: Option<u8>,
 }
 
 impl ActiveMission {
     fn new(mission: &Mission) -> Self {
         let n = mission.objectives.len();
-        Self { state: MissionState::new(&mission.id, n), answers: vec![String::new(); n], show_debrief: false }
+        Self {
+            state: MissionState::new(&mission.id, n),
+            answers: vec![String::new(); n],
+            show_debrief: false,
+            ends_act: None,
+        }
     }
 }
 
@@ -155,6 +163,8 @@ pub struct Game {
     /// The story so far.
     pub show_story: bool,
     pub show_ending: bool,
+    /// The act whose end is being celebrated.
+    pub show_act: Option<u8>,
     pub codex_selected: Option<String>,
     /// A short message for the player (saves, exports, errors).
     pub notice: Option<String>,
@@ -283,6 +293,33 @@ impl Game {
         self.campaign.missions().last().is_some_and(|(_, m)| self.progress.completed.contains(&m.id))
     }
 
+    /// Remembers that the mission just finished also finished its act. `before` are the
+    /// acts that were finished until then, so playing a mission again isn't celebrated.
+    fn note_act(&mut self, before: &BTreeSet<u8>) {
+        let Some(active) = &mut self.active else { return };
+        let Some((act, _)) = self.campaign.mission(&active.state.id) else { return };
+        if !before.contains(&act.number) && self.progress.finished_acts(&self.campaign).contains(&act.number) {
+            active.ends_act = Some(act.number);
+        }
+    }
+
+    /// Celebrates the end of an act, once the debrief (and the Codex, which can be opened
+    /// from there) has been read.
+    pub fn celebrate(&mut self) {
+        let Some(active) = self.active.as_mut().filter(|a| !a.show_debrief && !self.show_codex) else { return };
+        if let Some(act) = active.ends_act.take() {
+            self.show_act = Some(act);
+            self.cues.push(Cue::ActDone);
+        }
+    }
+
+    /// Where to go on after act `number`: the first mission of the next one that isn't done.
+    pub fn after_act(&self, number: u8) -> Option<(&Act, &Mission)> {
+        let next = self.campaign.acts.iter().find(|a| a.number == number + 1)?;
+        let to_do = next.missions.iter().find(|m| !self.progress.completed.contains(&m.id));
+        Some((next, to_do.or(next.missions.first())?))
+    }
+
     /// Starts the campaign over, unless the old save can't be kept.
     pub fn reset_progress(&mut self, signals: bool) {
         let Some(slot) = self.slot else { return };
@@ -365,7 +402,9 @@ impl Game {
 
     /// The mission after the current one, if it's unlocked.
     pub fn next_mission(&self) -> Option<String> {
-        let current = self.active.as_ref()?.state.id.as_str();
+        // The end of an act comes first, and has its own way on.
+        let active = self.active.as_ref().filter(|a| a.ends_act.is_none())?;
+        let current = active.state.id.as_str();
         let ids: Vec<&str> = self.campaign.missions().map(|(_, m)| m.id.as_str()).collect();
         let next = ids.iter().position(|&id| id == current).and_then(|i| ids.get(i + 1))?;
         self.progress.is_unlocked(&self.campaign, next).then(|| next.to_string())
@@ -382,6 +421,7 @@ fn hear_news(
     mut notes: ResMut<crate::ui::fleet::TapNotes>,
     time: Res<Time<Real>>,
 ) {
+    let acts = game.progress.finished_acts(&game.campaign);
     // On the title screen a save may have been opened or closed since.
     if let Some(notebook) = latest.notebook.take().filter(|_| !game.at_title && !game.reset) {
         game.note_progress(notebook.progress);
@@ -392,7 +432,11 @@ fn hear_news(
     }
     let now = time.elapsed_secs();
     for news in std::mem::take(&mut latest.news) {
+        let finished = news == News::Finished;
         game.hear(news, now);
+        if finished {
+            game.note_act(&acts);
+        }
     }
     game.team_news.take_if(|(_, until)| *until < now);
 }
@@ -623,6 +667,7 @@ pub fn follow(
     *seat = DriverSeat::with(latest.seat.as_ref());
     ui.on_new_mission();
     (game.show_menu, game.show_missions) = (false, false);
+    game.show_act = None;
     game.at_title = latest.play == Play::Nothing;
     game.active = match &latest.play {
         Play::Mission(id) => game.campaign.mission(id).map(|(_, m)| ActiveMission::new(m)),
@@ -683,6 +728,7 @@ mod tests {
             show_codex: false,
             show_story: false,
             show_ending: false,
+            show_act: None,
             codex_selected: None,
             notice: None,
             cues: Vec::new(),
@@ -770,6 +816,31 @@ mod tests {
         game.change_session(true);
         game.adopt(&mine);
         assert_eq!(game.slot, None);
+    }
+
+    /// Once, after the debrief, whichever mission of the act was the last to be done.
+    #[test]
+    fn the_end_of_an_act_is_celebrated() {
+        let mut game = playing("a2-horn");
+        let finish = |game: &mut Game| {
+            let before = game.progress.finished_acts(&game.campaign);
+            game.progress.completed.insert("a2-horn".into());
+            game.hear(News::Finished, 0.0);
+            game.note_act(&before);
+            game.celebrate();
+            assert_eq!(game.show_act, None, "the debrief comes first");
+            game.active.as_mut().unwrap().show_debrief = false;
+            game.celebrate();
+            game.show_act.take()
+        };
+        assert_eq!(finish(&mut game), None, "there's more to do in the act");
+        game.progress.completed = game.campaign.acts[2].missions.iter().map(|m| m.id.clone()).collect();
+        game.progress.completed.remove("a2-horn");
+        assert_eq!(finish(&mut game), Some(2));
+        assert_eq!(game.cues.last(), Some(&Cue::ActDone));
+        assert_eq!(finish(&mut game), None, "playing it again");
+        assert_eq!(game.after_act(2).unwrap().1.id, "a3-segmented");
+        assert!(game.after_act(5).is_none());
     }
 
     #[test]

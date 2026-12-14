@@ -100,13 +100,13 @@ def crash(name, seconds, body, boom, dull, crunch, glass, drive, peak):
     save(name, [math.tanh(drive * s / top) for s in out], peak)
 
 
-def tune(name, notes, seconds, peak, overtones=(1.0, 0.25, 0.08)):
-    """Plucked notes, each with the time it starts."""
+def tune(name, notes, seconds, peak, overtones=(1.0, 0.25, 0.08), ring=0.16):
+    """Plucked notes, each with the time it starts. They die away in about `ring` seconds."""
     out = [0.0] * round(seconds * RATE)
     for start, hz in notes:
         for i in range(round(start * RATE), len(out)):
             t = i / RATE - start
-            fade = min(1.0, t / 0.004) * math.exp(-t / 0.16) * min(1.0, (seconds - i / RATE) / 0.03)
+            fade = min(1.0, t / 0.004) * math.exp(-t / ring) * min(1.0, (seconds - i / RATE) / 0.03)
             out[i] += fade * sum(a * math.sin(2 * math.pi * hz * (k + 1) * t) for k, a in enumerate(overtones))
     save(name, out, peak)
 
@@ -156,6 +156,9 @@ crash("crash", 1.3, [(187, 0.35, 0.10), (311, 0.28, 0.13), (523, 0.20, 0.09), (8
 crash("bump", 0.35, [(142, 0.35, 0.05), (263, 0.2, 0.04)], 1.0, 2600, 0.05, 0, 5.0, 0.9)
 tune("solved", [(0.0, 659.3), (0.09, 987.8)], 0.7, 0.5)
 tune("finished", [(0.0, 523.3), (0.12, 659.3), (0.24, 784.0), (0.36, 1046.5)], 1.3, 0.55)
+# The same four notes as "finished", then up to a chord that's left to ring.
+tune("act_done", [(0.0, 523.3), (0.13, 659.3), (0.26, 784.0), (0.39, 1046.5), (0.62, 784.0), (0.75, 1046.5),
+                  (0.95, 523.3), (0.95, 784.0), (0.97, 1046.5), (0.99, 1318.5), (1.01, 1568.0)], 2.6, 0.6, ring=0.45)
 tune("wrong", [(0.0, 220.0), (0.13, 185.0)], 0.5, 0.5, (1.0, 0.4, 0.2))
 tune("failed", [(0.0, 293.7), (0.18, 233.1), (0.36, 174.6)], 1.1, 0.55, (1.0, 0.4, 0.2))
 horn("horn_hatchback", [520])

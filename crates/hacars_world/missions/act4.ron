@@ -161,4 +161,8 @@ So far a message was believed if it looked right. The next cars want proof of wh
             ],
         ),
     ],
+    praise: [
+        (speaker: Brandt, text: "We have that car because you marked it. It's in my report, in plain words, so that everybody upstairs understands it."),
+        (speaker: John, text: "You'd be right to be angry with me. It doesn't change this: a whole city of cars, and you kept finding the one that mattered. That's first-rate work. I should have said that sooner, too."),
+    ],
 )

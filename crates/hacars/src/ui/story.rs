@@ -1,5 +1,5 @@
 //! The story outside the mission card: its lines, the player's choices, the
-//! window where everything said so far can be read again, and the ending.
+//! window where everything said so far can be read again, the end of an act, and the ending.
 
 use bevy_egui::egui::{self, RichText, Ui};
 
@@ -65,6 +65,7 @@ pub(super) fn choice(ui: &mut Ui, progress: &Progress, choice: &Choice) -> Optio
 
 pub(super) fn windows(ctx: &egui::Context, game: &mut Game) {
     story_window(ctx, game);
+    act_window(ctx, game);
     ending_window(ctx, game);
 }
 
@@ -80,6 +81,7 @@ fn story_window(ctx: &egui::Context, game: &mut Game) {
         let has_story = |m: &crate::mission::data::Mission| !m.intro.is_empty() || !m.outro.is_empty();
         let acts: Vec<_> =
             game.campaign.acts.iter().filter(|a| a.missions.iter().any(|m| told(&m.id) && has_story(m))).collect();
+        let finished = progress.finished_acts(&game.campaign);
         if acts.is_empty() {
             ui.label("What people tell you in the missions is kept here.");
             return;
@@ -106,6 +108,11 @@ fn story_window(ctx: &egui::Context, game: &mut Game) {
                         }
                         ui.add_space(8.0);
                     }
+                    if finished.contains(&act.number) && !act.praise.is_empty() {
+                        ui.strong(format!("Act {} complete", act.number));
+                        story(ui, progress, &act.praise);
+                        ui.add_space(8.0);
+                    }
                 });
             }
             if game.ended() && ui.button("How it ended").clicked() {
@@ -117,6 +124,60 @@ fn story_window(ctx: &egui::Context, game: &mut Game) {
     game.show_ending |= ending;
     if let Some((choice, option)) = decided {
         game.decide(choice, option);
+    }
+}
+
+/// Well done, from the people the player works for.
+fn act_window(ctx: &egui::Context, game: &mut Game) {
+    game.celebrate();
+    let Some(act) = game.show_act.and_then(|n| game.campaign.acts.iter().find(|a| a.number == n)) else { return };
+    let next = game.after_act(act.number).map(|(a, m)| (format!("On to Act {}: {}", a.number, a.title), m.id.clone()));
+    let mut open = true;
+    let (mut start, mut ending, mut missions, mut close) = (None, false, false, false);
+    egui::Window::new(format!("Act {}: {}", act.number, act.title))
+        .id(egui::Id::new("act-complete"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(520.0)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(6.0);
+                let title = format!("Act {} complete", act.number);
+                ui.label(RichText::new(title).size(30.0).strong().color(good()));
+                let hints: u32 = act.missions.iter().filter_map(|m| game.progress.hints_used.get(&m.id)).sum();
+                let hints = match hints {
+                    0 => "without a single hint".to_string(),
+                    1 => "with 1 hint".to_string(),
+                    n => format!("with {n} hints"),
+                };
+                ui.weak(format!("All {} missions done, {hints}", act.missions.len()));
+                ui.add_space(8.0);
+            });
+            story(ui, &game.progress, &act.praise);
+            ui.add_space(6.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                match &next {
+                    Some((label, id)) => {
+                        if ui.button(RichText::new(label).strong()).clicked() {
+                            start = Some(Start::Mission(id.clone()));
+                        }
+                    }
+                    None => ending = ui.button(RichText::new("How it ends").strong()).clicked(),
+                }
+                close = ui.button("Keep exploring").on_hover_text("Stay with this car").clicked();
+                missions = ui.button("Mission list").clicked();
+            });
+        });
+    if !open || close || ending || missions || start.is_some() {
+        game.show_act = None;
+    }
+    game.show_ending |= ending;
+    game.show_missions |= missions;
+    if start.is_some() {
+        game.pending = start;
     }
 }
 
