@@ -301,8 +301,8 @@ const CRASH: &str = "sounds/crash.wav";
 const BUMP: &str = "sounds/bump.wav";
 /// From this change of speed (m/s) on it's a crash, and at this one it's as loud as it gets.
 const CRASH_MPS: f32 = 3.0;
-const LOUDEST_MPS: f32 = 9.0;
-const CRASH_LOUDNESS: f32 = 0.9;
+const LOUDEST_MPS: f32 = 6.0;
+const CRASH_LOUDNESS: f32 = 1.0;
 /// Two cars that hit each other make one sound, and so does a car that bumps along a wall.
 const CRASH_APART_SECS: f32 = 0.12;
 
@@ -356,7 +356,7 @@ fn hear_crashes(
     let cars = latest.cars.iter().map(|c| (c.id, c.knocks, near(c)));
     let Some((strength, near)) = ear.listen(cars, time.delta_secs()) else { return };
     let source = if strength < CRASH_MPS { &crashes.bump } else { &crashes.crash };
-    let force = (strength / LOUDEST_MPS).clamp(0.12, 1.0).sqrt();
+    let force = (strength / LOUDEST_MPS).clamp(0.15, 1.0).sqrt();
     let volume = force * near * CRASH_LOUDNESS * master(&settings);
     if volume < 0.005 {
         return;
@@ -381,7 +381,7 @@ impl Heard {
     fn mix(self, hum: Hum) -> (f32, f32) {
         match hum {
             // Its synth does the rest, from the revs and the throttle.
-            Hum::Engine => (0.65, 1.0),
+            Hum::Engine => (0.28, 1.0),
             Hum::Road => {
                 let fast = (self.speed_kph / 110.0).clamp(0.0, 1.0);
                 (0.7 * fast.powf(1.3), 0.7 + 0.6 * fast)
