@@ -128,10 +128,11 @@ pub struct Lane {
     /// It begins or ends with a move sideways, which drivers signal.
     pub begins_right: bool,
     pub ends_left: bool,
-    /// Lanes with the same beginning or the same end, at an interchange. Whoever is just
-    /// after the one or just before the other is in the way on both.
+    /// Lanes with the same beginning or the same end, where lanes part and join. Whoever is
+    /// within `shared` metres of it is in the way on both.
     pub same_start: Vec<LaneId>,
     pub same_end: Vec<LaneId>,
+    pub shared: f64,
     /// A ramp between two expressways that aren't on the ground.
     pub rise: Option<Rise>,
 }
@@ -242,6 +243,27 @@ pub struct RoadNetwork {
     pub interchange: Option<(f64, f64)>,
     /// Where a mission's car starts a drive.
     pub drive_start: ParkingSpot,
+}
+
+/// How far two lanes are in each other's way where one moves out of the other: an
+/// expressway's right lane, and a ramp of an interchange, which moves faster.
+const SHARED_TAPER: f64 = 38.0;
+const SHARED_RAMP: f64 = 27.0;
+
+/// Two lanes with the same beginning.
+fn part(lanes: &mut [Lane], a: LaneId, b: LaneId, shared: f64) {
+    for (lane, other) in [(a, b), (b, a)] {
+        lanes[lane].same_start.push(other);
+        lanes[lane].shared = shared;
+    }
+}
+
+/// Two lanes with the same end.
+fn join(lanes: &mut [Lane], a: LaneId, b: LaneId, shared: f64) {
+    for (lane, other) in [(a, b), (b, a)] {
+        lanes[lane].same_end.push(other);
+        lanes[lane].shared = shared;
+    }
 }
 
 /// Turn speed for a connector of this radius.
@@ -406,6 +428,7 @@ impl RoadNetwork {
                 ends_left: false,
                 same_start: Vec::new(),
                 same_end: Vec::new(),
+                shared: 0.0,
                 rise: None,
             });
             lanes.len() - 1
@@ -528,6 +551,8 @@ impl RoadNetwork {
             lanes[inner].lane_line_left = false;
             lanes[outer].lane_line_left = true;
             (lanes[outer].right_lane, lanes[outer].begins_right, lanes[outer].ends_left) = (true, true, true);
+            part(&mut lanes, inner, outer, SHARED_TAPER);
+            join(&mut lanes, inner, outer, SHARED_TAPER);
         }
 
         // The expressways across the city, each from a junction straight to another.
@@ -587,6 +612,8 @@ impl RoadNetwork {
                 lanes[entry].next = vec![inner, pieces[0]];
                 lanes[pieces[4]].next = vec![exit];
                 lanes[pieces[4]].yield_to = vec![inner];
+                part(&mut lanes, inner, pieces[0], SHARED_TAPER);
+                join(&mut lanes, inner, pieces[4], SHARED_TAPER);
                 for k in 0..4 {
                     lanes[pieces[k]].next = vec![pieces[k + 1]];
                 }
@@ -606,12 +633,12 @@ impl RoadNetwork {
                     if leaves {
                         lanes[before].next.push(id);
                         lanes[id].begins_right = true;
-                        (lanes[id].same_start, lanes[after].same_start) = (vec![after], vec![id]);
+                        part(&mut lanes, after, id, SHARED_RAMP);
                     } else {
                         lanes[id].next = vec![after];
                         lanes[id].ends_left = true;
                         lanes[id].yield_to = vec![before];
-                        (lanes[id].same_end, lanes[before].same_end) = (vec![before], vec![id]);
+                        join(&mut lanes, before, id, SHARED_RAMP);
                     }
                 }
                 clovers.push((dir, ramp, slips));

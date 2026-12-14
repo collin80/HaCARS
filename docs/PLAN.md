@@ -494,13 +494,18 @@ hacars/
   - Junctions can have stop signs. Cars stop, and then go one at a time, with the turn going round.
   - The type is chosen with the city's number, for a game and for the sandbox, and `--city-type` does it on the command line. Saves without one are harbor cities. The protocol is now version 4.
   - Act 4's getaway and *Who's who* are tested in every type. Two texts no longer name the harbor or a red light.
-  - **Known, and older than this:** in about a third of all cities, two cars sometimes brush past each other where an expressway's lanes merge, or when leaving lights. It's in harbor cities too. Mending it changes how traffic drives everywhere.
+  - Two cars sometimes brushed past each other at the expressways' merges. That was older than this, and is mended below.
   - `HACARS_FOLLOW=Midtown` selects a car on that road.
 - **2026-12-13: an interchange** where the two expressways cross: a cloverleaf with four ramps to the right and four loops to the left, so every way leads to every other but back.
   - The measures are in `cities::clover`. The right lane is cut into five pieces where ramps leave and join. A `Rise` takes a ramp from one deck's height to the other's.
   - Lanes know which others begin or end where they do (`same_start`, `same_end`). Drivers use that to mind cars that are still, or already, half in their lane. Cars from a ramp wait clear of the lane, and have their place once they move over. So nobody brushes past anybody there, also with 110 cars.
-  - That only applies at interchanges. Harbor traffic drives exactly as before. The same idea would mend the old merges, when that's wanted.
+  - That only applies at interchanges. Harbor traffic drives exactly as before.
   - The crossing cities got wider blocks, so their numbers give other cities than in the commit before.
+- **2026-12-13: cars no longer brush past each other on the expressways.** The interchange's rules now hold wherever an expressway's two lanes part and join. Measured over 24 cities of each type for five minutes: with 45 cars there were 46 contacts on expressways, with 110 cars 426, and now none. Mean speeds are the same.
+  - The Intelligent Driver Model now minds whichever car ahead holds the driver back most. It was the nearest one, so a moving car in the next lane could hide a standing queue.
+  - Drivers get ready to wait for a gap in time for their speed, not only in the last 30 m. No two cars start side by side where lanes are still one.
+  - Cities are the same, but the traffic in them drives differently than before.
+  - **Left:** at lights, now and then a car rolls over its line before the box is clear, and touches one that's still crossing (about once in 40 minutes with 45 cars). `junction_stop` stops looking in the last 1.5 m.
 
 ---
 

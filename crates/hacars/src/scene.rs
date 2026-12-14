@@ -454,7 +454,8 @@ fn expressway_lane(net: &RoadNetwork, id: LaneId, deck: bool, [asphalt, white, y
     };
     strip(asphalt, (0.0, len), (HALF_LANE + 0.05, -HALF_LANE - SHOULDER), ROAD_Y);
     // A ramp beside the right lane, between two expressways.
-    if !lane.same_start.is_empty() && !lane.right_lane || !lane.same_end.is_empty() && !lane.right_lane {
+    let ramp = net.roads[lane.road].kind == RoadKind::Ramp;
+    if ramp && !(lane.same_start.is_empty() && lane.same_end.is_empty()) {
         strip(white, (0.0, len), (-HALF_LANE - 0.1, -HALF_LANE - 0.22), MARK_Y);
         return;
     }
@@ -466,7 +467,7 @@ fn expressway_lane(net: &RoadNetwork, id: LaneId, deck: bool, [asphalt, white, y
     } else {
         strip(yellow, (0.0, len), (HALF_LANE - 0.06, HALF_LANE - 0.18), MARK_Y);
     }
-    if !lane.right_lane && net.roads[lane.road].kind == RoadKind::Ramp {
+    if ramp {
         strip(white, (0.0, len), (-HALF_LANE - 0.1, -HALF_LANE - 0.22), MARK_Y);
     }
     if lane.right_lane {

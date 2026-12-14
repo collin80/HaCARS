@@ -482,9 +482,8 @@ fn choose_next(net: &RoadNetwork, lane: LaneId, rng: &mut SimRng, speed: f64, pl
     *next.last().unwrap()
 }
 
-/// How long a car is still in the way on the lane it leaves for a ramp, or already on the
-/// one it joins.
-const SAME_LANE_M: f64 = 27.0;
+/// How hard drivers are ready to brake when there's no gap for them where lanes join.
+const MERGE_DECEL: f64 = 3.0;
 
 /// A car this close to a stop sign's line, and this slow, has stopped there.
 const STOP_LINE_M: f64 = 4.0;
@@ -604,6 +603,17 @@ impl World {
             }
             let s = 10.0 + self.rng.next_f64() * (len - 22.0);
             if placed.iter().any(|&(l, s2)| l == lane && (s2 - s).abs() < 14.0) {
+                continue;
+            }
+            // Nor beside another where two lanes are still, or already, one.
+            let l = self.net.lane(lane);
+            let beside = placed.iter().any(|&(other, s2)| {
+                let o = self.net.lane(other);
+                let (to_end, to_end2) = (len - s, o.path.length() - s2);
+                l.same_start.contains(&other) && s.min(s2) < l.shared && (s - s2).abs() < 14.0
+                    || l.same_end.contains(&other) && to_end.min(to_end2) < l.shared && (to_end - to_end2).abs() < 14.0
+            });
+            if beside {
                 continue;
             }
             placed.push((lane, s));
@@ -1088,12 +1098,17 @@ impl World {
         let v0 = (lane.speed_limit_kph / 3.6 * p.speed).max(1.0);
         let mut plan = Plan { decision: car.decision, ..Plan::default() };
 
-        // The nearest obstacle ahead, as (gap, its speed): a car, or a point
-        // where this driver must stop.
-        let mut obstacle: Option<(f64, f64, &'static str)> = None;
+        // Cars ahead, in this lane or about to be, as how strongly they hold this driver back
+        // (the Intelligent Driver Model's interaction). The strongest counts, which isn't
+        // always the nearest: that one may be moving, and the next one standing.
+        let a_max = p.accel;
+        let (mut interaction, mut held_by) = (0.0, "");
         let mut obstruct = |gap: f64, speed: f64, why: &'static str| {
-            if obstacle.is_none_or(|(g, _, _)| gap < g) {
-                obstacle = Some((gap, speed, why));
+            let dv = v - speed;
+            let s_star = MIN_GAP + (v * p.headway + v * dv / (2.0 * (a_max * COMFORT_DECEL).sqrt())).max(0.0);
+            let strength = (s_star / gap.max(0.05)).powi(2);
+            if strength > interaction {
+                (interaction, held_by) = (strength, why);
             }
         };
         let mut v_target = v0;
@@ -1135,14 +1150,14 @@ impl World {
             // Give way where this lane merges: slot in behind whoever is
             // alongside, follow whoever is ahead on the other lane.
             if !here.yield_to.is_empty() && d_end < 150.0 {
-                for (d_other, v_other) in self.merging_traffic(&here.yield_to, !here.same_end.is_empty(), d_end, v) {
+                for (d_other, v_other) in self.merging_traffic(here, d_end, v) {
                     match d_other {
                         Some(gap) => obstruct(gap, v_other, "merge"),
                         None => {
                             v_target = v_target.min((v_other - 3.0).max(0.0));
-                            // From a ramp, wait where there's still room beside the lane.
-                            let wait_at = if here.same_end.is_empty() { d_end } else { d_end - SAME_LANE_M };
-                            if wait_at < 30.0 {
+                            // Wait where there's still room beside the other lane.
+                            let wait_at = d_end - here.shared;
+                            if wait_at < v * v / (2.0 * MERGE_DECEL) + 10.0 {
                                 stop_at(wait_at, "merge");
                             }
                         }
@@ -1166,17 +1181,8 @@ impl World {
         }
 
         // Intelligent Driver Model.
-        let a_max = p.accel;
+        plan.why = held_by;
         let free = 1.0 - (v / v0).powi(4);
-        let interaction = match obstacle {
-            Some((gap, lead_v, why)) => {
-                plan.why = why;
-                let dv = v - lead_v;
-                let s_star = MIN_GAP + (v * p.headway + v * dv / (2.0 * (a_max * COMFORT_DECEL).sqrt())).max(0.0);
-                (s_star / gap.max(0.05)).powi(2)
-            }
-            None => 0.0,
-        };
         let mut accel = a_max * (free - interaction);
         if v_target < v0 && 2.0 * (v_target - v) < accel {
             accel = 2.0 * (v_target - v);
@@ -1312,6 +1318,7 @@ impl World {
     /// Cars ahead on lanes that begin or end where `lane` does, for as long as they're still,
     /// or already, in the way on it: how far ahead of a car `s` metres along, and their speed.
     fn beside_the_lane(&self, lane: &Lane, s: f64) -> Vec<(f64, f64)> {
+        let net = &*self.net;
         let mut found = Vec::new();
         let mut see = |s2: f64, v: f64| {
             if s2 > s + 0.5 {
@@ -1319,14 +1326,14 @@ impl World {
             }
         };
         for &other in &lane.same_start {
-            for &(s2, k) in self.occupancy[other].iter().filter(|o| o.0 < SAME_LANE_M) {
+            for &(s2, k) in self.occupancy[other].iter().filter(|o| o.0 < net.lane(other).shared) {
                 see(s2, self.cars[k].v);
             }
         }
         // Whoever gives way sees to that in `merging_traffic`.
         for &other in lane.same_end.iter().filter(|_| lane.yield_to.is_empty()) {
-            let length = self.net.lane(other).path.length();
-            for &(s2, k) in self.occupancy[other].iter().filter(|o| length - o.0 < SAME_LANE_M) {
+            let length = net.lane(other).path.length();
+            for &(s2, k) in self.occupancy[other].iter().filter(|o| length - o.0 < net.lane(other).shared) {
                 see(lane.path.length() - (length - s2), self.cars[k].v);
             }
         }
@@ -1337,19 +1344,13 @@ impl World {
     /// from the merge. Each is `(Some(gap), speed)` for a car far enough ahead
     /// to follow, or `(None, speed)` for one alongside or just behind, which
     /// this driver must drop back from and let past.
-    fn merging_traffic(
-        &self,
-        priority: &[LaneId],
-        at_interchange: bool,
-        d_end: f64,
-        v: f64,
-    ) -> Vec<(Option<f64>, f64)> {
+    fn merging_traffic(&self, from: &Lane, d_end: f64, v: f64) -> Vec<(Option<f64>, f64)> {
         let mut found = Vec::new();
-        // At an interchange, whoever comes from a slow ramp minds how fast the others are.
-        let reach = |other: f64| if at_interchange { other * 1.4 + (other - v).max(0.0) * 2.0 } else { v * 1.2 };
+        // Whoever is slow minds how fast the others are.
+        let reach = |other: f64| other * 1.4 + (other - v).max(0.0) * 2.0;
         // Once moving over, it has its place, and only follows who's ahead.
-        let has_place = at_interchange && d_end <= SAME_LANE_M;
-        for &lane in priority {
+        let has_place = d_end <= from.shared;
+        for &lane in &from.yield_to {
             let len = self.net.lane(lane).path.length();
             for &(s, k) in &self.occupancy[lane] {
                 let d = len - s; // its distance to the merge
@@ -1634,29 +1635,38 @@ mod tests {
     /// uses the expressway.
     #[test]
     fn traffic_flows_safely() {
-        flows_safely(1.into(), 4, true);
+        flows_safely(1.into(), 4, 45, true);
     }
 
     #[test]
     fn traffic_flows_safely_in_every_type_of_city() {
-        for kind in [CityType::Suburbs, CityType::Country, CityType::Crossing] {
+        for kind in CityType::ALL {
             for number in 1..9 {
-                flows_safely(City::new(kind, number), number, false);
+                flows_safely(City::new(kind, number), number, 45, false);
             }
         }
         // The interchange is busy, so more of those.
         for number in 9..25 {
-            flows_safely(City::new(CityType::Crossing, number), number, false);
+            flows_safely(City::new(CityType::Crossing, number), number, 45, false);
         }
     }
 
-    /// `strict`: nobody may touch anyone anywhere. In about a third of all cities, of every
-    /// type, two cars brush past each other now and then where an expressway's lanes merge
-    /// or while leaving lights. The others are only held to the stop signs.
-    fn flows_safely(city: City, seed: u64, strict: bool) {
+    /// Where lanes join, a queue builds up. Nobody runs into it, or into each other.
+    #[test]
+    fn expressways_cope_with_heavy_traffic() {
+        for kind in CityType::ALL {
+            for number in 20..25 {
+                flows_safely(City::new(kind, number), number, 110, false);
+            }
+        }
+    }
+
+    /// `strict`: nobody may touch anyone anywhere. Otherwise it's allowed while crossing at
+    /// lights, where now and then somebody rolls over the line before the box is clear.
+    fn flows_safely(city: City, seed: u64, cars: usize, strict: bool) {
         let net = Arc::new(RoadNetwork::new(city));
-        let mut world = World::new(Arc::clone(&net), seed, 45);
-        assert_eq!(world.cars().len(), 45);
+        let mut world = World::new(Arc::clone(&net), seed, cars);
+        assert_eq!(world.cars().len(), cars);
         let start: Vec<f64> = world.cars().iter().map(|c| c.odometer_km).collect();
         let mut out = Vec::new();
         let mut lane_of: BTreeMap<CarId, LaneId> = world.cars().iter().map(|c| (c.id, c.lane)).collect();
@@ -1689,17 +1699,12 @@ mod tests {
                 for (a, va) in views.iter().enumerate() {
                     for vb in &views[a + 1..] {
                         let d = (va.x - vb.x).hypot(va.y - vb.y).hypot(va.z - vb.z);
-                        // The interchange's ramps have been built without that flaw.
-                        let on_ramps = [va.id, vb.id].iter().any(|&id| {
-                            let lane = net.lane(world.car(id).unwrap().lane);
-                            lane.rise.is_some() || !lane.same_start.is_empty() || !lane.same_end.is_empty()
-                        });
-                        let at_stop_sign = [va.id, vb.id].iter().all(|&id| {
+                        let at_lights = [va.id, vb.id].iter().any(|&id| {
                             let lane = net.lane(world.car(id).unwrap().lane).kind;
-                            matches!(lane, LaneKind::Connector { junction, .. } if net.junctions[junction].all_way_stop)
+                            matches!(lane, LaneKind::Connector { junction, .. } if net.junctions[junction].signal.is_some())
                         });
                         assert!(
-                            d > 2.0 || !(strict || at_stop_sign || on_ramps),
+                            d > 2.0 || (at_lights && !strict),
                             "{city:?} t={t:.2}: cars {} and {} collided at {} ({d:.2} m)",
                             va.id,
                             vb.id,
@@ -1712,7 +1717,12 @@ mod tests {
         assert!(out.is_empty(), "no car is tapped, so no bus traffic");
         for (car, km0) in world.cars().iter().zip(start) {
             let moved = (car.odometer_km - km0) * 1000.0;
-            assert!(moved > 400.0, "{city:?}: car {} only moved {moved:.0} m (now {})", car.id, net.describe(car.lane));
+            assert!(
+                moved > if cars > 50 { 200.0 } else { 400.0 },
+                "{city:?}: car {} only moved {moved:.0} m (now {})",
+                car.id,
+                net.describe(car.lane)
+            );
         }
         assert_eq!(red_entries, 0, "law-abiding drivers entered on red");
         let _ = runner_entries;
