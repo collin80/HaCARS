@@ -490,12 +490,17 @@ hacars/
   - Players who haven't finished Act 1 find its later missions locked until they've done this one, as with *Honk*. Finished missions stay open.
 - **2026-12-13: types of city.** The one layout was plain, so there are three more: *Suburbs*, *Country* and *Expressway crossing*. The old one is now *Harbor city*, and every number of it is the same city as before (compared lane by lane for 30 of them).
   - `sim/cities.rs` holds a street plan for each type. Roads can bend, junctions can be off the grid, and an expressway can be a row or a column of it, with only its ends at street level.
-  - The crossing expressways are on viaducts. The traffic still knows no heights: a `Deck` gives the height for a place on the road, and `CarView` carries it to the graphics. They have no ramps between them; one changes over through the city.
+  - The crossing expressways are on viaducts. The traffic still knows no heights: a `Deck` gives the height for a place on the road, and `CarView` carries it to the graphics.
   - Junctions can have stop signs. Cars stop, and then go one at a time, with the turn going round.
   - The type is chosen with the city's number, for a game and for the sandbox, and `--city-type` does it on the command line. Saves without one are harbor cities. The protocol is now version 4.
   - Act 4's getaway and *Who's who* are tested in every type. Two texts no longer name the harbor or a red light.
   - **Known, and older than this:** in about a third of all cities, two cars sometimes brush past each other where an expressway's lanes merge, or when leaving lights. It's in harbor cities too. Mending it changes how traffic drives everywhere.
   - `HACARS_FOLLOW=Midtown` selects a car on that road.
+- **2026-12-13: an interchange** where the two expressways cross: a cloverleaf with four ramps to the right and four loops to the left, so every way leads to every other but back.
+  - The measures are in `cities::clover`. The right lane is cut into five pieces where ramps leave and join. A `Rise` takes a ramp from one deck's height to the other's.
+  - Lanes know which others begin or end where they do (`same_start`, `same_end`). Drivers use that to mind cars that are still, or already, half in their lane. Cars from a ramp wait clear of the lane, and have their place once they move over. So nobody brushes past anybody there, also with 110 cars.
+  - That only applies at interchanges. Harbor traffic drives exactly as before. The same idea would mend the old merges, when that's wanted.
+  - The crossing cities got wider blocks, so their numbers give other cities than in the commit before.
 
 ---
 

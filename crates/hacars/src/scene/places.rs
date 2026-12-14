@@ -2,6 +2,7 @@
 //! one with the crossing expressways are built in `scene.rs` itself.
 
 use super::*;
+use crate::sim::cities::{Deck, clover};
 use crate::sim::roads::JUNCTION_HALF;
 
 /// What these places have and a city doesn't: one mesh for each colour.
@@ -322,10 +323,140 @@ fn steeple(city: &mut CityParts, base: Vec3) {
     city.glaze(base, (15.0, 8.0), (1.0, 5.0), Facade::Punched);
 }
 
+/// Half the width of an expressway's deck, and how thick any deck is.
+const HALF: f64 = LANE_WIDTH * 2.0 + SHOULDER;
+const THICK: f64 = 1.1;
+/// How much wider it is at an interchange, on each side.
+const WIDER: f64 = 4.6;
+
+/// Half the width of `deck`, `d` metres along it.
+fn half_width(net: &RoadNetwork, deck: &Deck, d: f64) -> f64 {
+    let Some((x, y)) = net.interchange else { return HALF };
+    let from_middle = (d - deck.distance(x, y)).abs();
+    HALF + WIDER * ((clover::REACH + 15.0 - from_middle) / 15.0).clamp(0.0, 1.0)
+}
+
+/// How much further right the edge of the deck is here than usual.
+pub fn wider(net: &RoadNetwork, lane: &Lane, at: &Pose2) -> f64 {
+    let deck = net.roads[lane.road].deck.as_ref();
+    deck.map_or(0.0, |deck| half_width(net, deck, deck.distance(at.x, at.y)) - HALF)
+}
+
+/// Whether a place is taken by the ramps of an interchange.
+pub fn at_interchange(net: &RoadNetwork, x: f64, y: f64) -> bool {
+    net.interchange.is_some_and(|(cx, cy)| {
+        let (dx, dy) = ((x - cx).abs(), (y - cy).abs());
+        dx.max(dy) < clover::TURN_AT && dx + dy < clover::CORNER + clover::BESIDE + 22.0
+    })
+}
+
+/// Points along the ramps between expressways, with their height.
+fn ramp_points(net: &RoadNetwork) -> Vec<(f64, f64, f64)> {
+    let ramps = net.lanes.iter().enumerate().filter(|(_, l)| l.rise.is_some());
+    ramps
+        .flat_map(|(id, lane)| lane.path.sample(2.0).into_iter().map(move |(s, p)| (p.x, p.y, net.elevation(id, s).0)))
+        .collect()
+}
+
+fn close_to(points: &[(f64, f64, f64)], (x, y, z): (f64, f64, f64), near: f64) -> bool {
+    points.iter().any(|&(px, py, pz)| (px - x).hypot(py - y) < near && (pz - z).abs() < 3.0)
+}
+
+pub fn near_a_ramp(net: &RoadNetwork, at: (f64, f64, f64), near: f64) -> bool {
+    close_to(&ramp_points(net), at, near)
+}
+
+/// Whether a place at this height is on the deck of one of the expressways.
+fn on_a_viaduct(net: &RoadNetwork, at: &Pose2, z: f64) -> bool {
+    net.roads.iter().filter(|r| r.kind == RoadKind::Expressway).filter_map(|r| r.deck.as_ref()).any(|deck| {
+        let d = deck.distance(at.x, at.y);
+        let side = (at.x - deck.from.0) * deck.along.1 - (at.y - deck.from.1) * deck.along.0;
+        side.abs() < half_width(net, deck, d) + 0.2 && (deck.height(d) - z).abs() < 3.0
+    })
+}
+
+/// The surface and the markings of a ramp between two expressways.
+pub fn ramp(net: &RoadNetwork, id: LaneId, asphalt: &mut MeshParts, white: &mut MeshParts, yellow: &mut MeshParts) {
+    let path = &net.lanes[id].path;
+    let n = (path.length() / 2.0).ceil() as usize;
+    for (parts, (a, b), up) in [
+        (asphalt, (HALF_LANE + 0.05, -HALF_LANE - SHOULDER), ROAD_Y),
+        (white, (-HALF_LANE - 0.1, -HALF_LANE - 0.22), MARK_Y),
+        (yellow, (HALF_LANE - 0.06, HALF_LANE - 0.18), MARK_Y),
+    ] {
+        let edge = |k: usize| {
+            let s = path.length() * k as f64 / n as f64;
+            let (p, z) = (path.pose_at(s), net.elevation(id, s).0 as f32 + up);
+            let (l, r) = (p.shifted(a), p.shifted(b));
+            (world(l.x, l.y, z), world(r.x, r.y, z))
+        };
+        for k in 0..n {
+            let ((l0, r0), (l1, r1)) = (edge(k), edge(k + 1));
+            let below = (l0 + r1) / 2.0 - Vec3::Y;
+            parts.tri(l0, r0, r1, below);
+            parts.tri(l0, r1, l1, below);
+        }
+    }
+}
+
+/// What carries the ramps: slabs, parapets and pillars.
+fn ramp_decks(net: &RoadNetwork, concrete: &mut MeshParts) {
+    let (left, right) = (HALF_LANE + 0.6, -HALF_LANE - SHOULDER);
+    for (id, lane) in net.lanes.iter().enumerate().filter(|(_, l)| l.rise.is_some()) {
+        let path = &lane.path;
+        let n = (path.length() / 3.0).ceil() as usize;
+        let section = |k: usize| {
+            let s = path.length() * k as f64 / n as f64;
+            (path.pose_at(s), net.elevation(id, s).0)
+        };
+        for k in 0..n {
+            let ((p, z0), (q, z1)) = (section(k), section(k + 1));
+            let at = |p: &Pose2, off: f64, z: f64| {
+                let e = p.shifted(off);
+                world(e.x, e.y, z as f32)
+            };
+            let free = |off: f64| !on_a_viaduct(net, &p.shifted(off), z0) && !on_a_viaduct(net, &q.shifted(off), z1);
+            let middle = (at(&p, 0.0, z0 - THICK / 2.0) + at(&q, 0.0, z1 - THICK / 2.0)) / 2.0;
+            if free(left) || free(right) {
+                let (a, b) = (at(&p, left, z0 - THICK), at(&p, right, z0 - THICK));
+                let (c, d) = (at(&q, right, z1 - THICK), at(&q, left, z1 - THICK));
+                concrete.tri(a, b, c, middle);
+                concrete.tri(a, c, d, middle);
+            }
+            for (edge, out) in [(left, 0.3), (right, -0.3)] {
+                if !free(edge) {
+                    continue;
+                }
+                let post = (at(&p, edge + out / 2.0, z0) + at(&q, edge + out / 2.0, z1)) / 2.0;
+                let mut wall = |a: (f64, f64), b: (f64, f64)| {
+                    let (a0, b0) = (at(&p, a.0, z0 + a.1), at(&p, b.0, z0 + b.1));
+                    let (a1, b1) = (at(&q, a.0, z1 + a.1), at(&q, b.0, z1 + b.1));
+                    concrete.tri(a0, b0, b1, post);
+                    concrete.tri(a0, b1, a1, post);
+                };
+                wall((edge + out, -THICK), (edge + out, 0.85));
+                wall((edge, 0.0), (edge, 0.85));
+                wall((edge, 0.85), (edge + out, 0.85));
+            }
+        }
+        let others = RoadIndex::of(net, |other| !std::ptr::eq(other, lane));
+        let mut s = 14.0;
+        while s < path.length() - 10.0 {
+            let p = path.pose_at(s);
+            if others.clearance(p.x, p.y) > 0.8 {
+                concrete.prism(world(p.x, p.y, 0.0), 0.75, 0.75, (net.elevation(id, s).0 - THICK) as f32, 8);
+                s += 22.0;
+            } else {
+                s += 3.0;
+            }
+        }
+    }
+}
+
 /// The viaducts: deck, parapets and pillars. The lanes on top are drawn with all the others.
 pub fn viaducts(net: &RoadNetwork, concrete: &mut MeshParts, dark: &mut MeshParts) {
-    const HALF: f64 = LANE_WIDTH * 2.0 + SHOULDER;
-    const THICK: f64 = 1.1;
+    let ramps = ramp_points(net);
+    ramp_decks(net, concrete);
     for road in &net.roads {
         let Some(deck) = road.deck.as_ref().filter(|_| road.kind == RoadKind::Expressway) else { continue };
         let side = (deck.along.1, -deck.along.0);
@@ -335,6 +466,7 @@ pub fn viaducts(net: &RoadNetwork, concrete: &mut MeshParts, dark: &mut MeshPart
         };
         let step = 4.0;
         let n = ((deck.length() - JUNCTION_HALF) / step) as usize;
+        let half = |d: f64| half_width(net, deck, d);
         for k in 0..n {
             let (d0, d1) = (JUNCTION_HALF + k as f64 * step, JUNCTION_HALF + (k + 1) as f64 * step);
             let (h0, h1) = (deck.height(d0), deck.height(d1));
@@ -345,20 +477,24 @@ pub fn viaducts(net: &RoadNetwork, concrete: &mut MeshParts, dark: &mut MeshPart
                 parts.tri(a, b, c, inside);
                 parts.tri(a, c, d, inside);
             };
-            quad(dark, [at(d0, -HALF, h0), at(d0, HALF, h0), at(d1, HALF, h1), at(d1, -HALF, h1)], inside);
+            let (w0, w1) = (half(d0), half(d1));
+            quad(dark, [at(d0, -w0, h0), at(d0, w0, h0), at(d1, w1, h1), at(d1, -w1, h1)], inside);
             let (f0, f1) = (foot(h0).min(foot(h1)), foot(h1).min(foot(h0)));
             if f0 > 0.0 {
                 let below = inside + Vec3::Y * 0.2;
-                quad(concrete, [at(d0, -HALF, f0), at(d0, HALF, f0), at(d1, HALF, f1), at(d1, -HALF, f1)], below);
+                quad(concrete, [at(d0, -w0, f0), at(d0, w0, f0), at(d1, w1, f1), at(d1, -w1, f1)], below);
             }
             let wall = if h0.max(h1) > 0.6 { 0.85 } else { 0.0 };
             for s in [-1.0, 1.0] {
-                let (inner, outer) = (s * HALF, s * (HALF + 0.35));
-                let post = (at(d0, (inner + outer) / 2.0, h0) + at(d1, (inner + outer) / 2.0, h1)) / 2.0;
+                let (i0, i1, o0, o1) = (s * w0, s * w1, s * (w0 + 0.35), s * (w1 + 0.35));
+                let post = (at(d0, (i0 + o0) / 2.0, h0) + at(d1, (i1 + o1) / 2.0, h1)) / 2.0;
+                // Open where a ramp goes across the edge.
+                let mouth = close_to(&ramps, (f64::from(post.x), f64::from(-post.z), (h0 + h1) / 2.0), 4.4);
+                let wall = if mouth { 0.0 } else { wall };
                 let (t0, t1) = (h0 + wall, h1 + wall);
-                quad(concrete, [at(d0, outer, f0), at(d1, outer, f1), at(d1, outer, t1), at(d0, outer, t0)], post);
-                quad(concrete, [at(d0, inner, f0), at(d1, inner, f1), at(d1, inner, t1), at(d0, inner, t0)], post);
-                quad(concrete, [at(d0, inner, t0), at(d1, inner, t1), at(d1, outer, t1), at(d0, outer, t0)], post);
+                quad(concrete, [at(d0, o0, f0), at(d1, o1, f1), at(d1, o1, t1), at(d0, o0, t0)], post);
+                quad(concrete, [at(d0, i0, f0), at(d1, i1, f1), at(d1, i1, t1), at(d0, i0, t0)], post);
+                quad(concrete, [at(d0, i0, t0), at(d1, i1, t1), at(d1, o1, t1), at(d0, o0, t0)], post);
             }
         }
         // Pillars, wherever no other road is in the way.
@@ -388,9 +524,11 @@ pub fn viaducts(net: &RoadNetwork, concrete: &mut MeshParts, dark: &mut MeshPart
 
 /// Whether there's a deck above (or at) this place, too low for a lamp post below it.
 pub fn under_a_deck(net: &RoadNetwork, x: f64, y: f64) -> bool {
-    net.roads.iter().filter_map(|r| r.deck.as_ref()).any(|deck| {
-        let d = deck.distance(x, y);
-        let side = (x - deck.from.0) * deck.along.1 - (y - deck.from.1) * deck.along.0;
-        (0.0..deck.length()).contains(&d) && side.abs() < LANE_WIDTH * 2.0 + SHOULDER + 2.0
-    })
+    let below_a_ramp = ramp_points(net).iter().any(|&(px, py, _)| (px - x).hypot(py - y) < 6.0);
+    below_a_ramp
+        || net.roads.iter().filter_map(|r| r.deck.as_ref()).any(|deck| {
+            let d = deck.distance(x, y);
+            let side = (x - deck.from.0) * deck.along.1 - (y - deck.from.1) * deck.along.0;
+            (0.0..deck.length()).contains(&d) && side.abs() < half_width(net, deck, d) + 2.0
+        })
 }

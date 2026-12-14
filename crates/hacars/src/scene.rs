@@ -117,9 +117,9 @@ impl MeshParts {
 
     /// Lifts everything added since `first` onto the deck of `lane`'s road.
     fn lift(&mut self, first: usize, net: &RoadNetwork, lane: LaneId) {
+        let Some(deck) = &net.roads[net.lanes[lane].road].deck else { return };
         for p in &mut self.positions[first..] {
-            let at = Pose2::new(f64::from(p[0]), f64::from(-p[2]), 0.0);
-            p[1] += net.elevation(lane, &at).0 as f32;
+            p[1] += deck.height(deck.distance(f64::from(p[0]), f64::from(-p[2]))) as f32;
         }
     }
 
@@ -441,7 +441,8 @@ const VERGE: f64 = 0.4;
 
 /// One lane of an expressway or a ramp. On a deck its markings need more pieces, to follow
 /// the slope.
-fn expressway_lane(net: &RoadNetwork, lane: &Lane, deck: bool, [asphalt, white, yellow]: [&mut MeshParts; 3]) {
+fn expressway_lane(net: &RoadNetwork, id: LaneId, deck: bool, [asphalt, white, yellow]: [&mut MeshParts; 3]) {
+    let lane = &net.lanes[id];
     let p = &lane.path;
     let len = p.length();
     let strip = |parts: &mut MeshParts, (s0, s1): (f64, f64), across: (f64, f64), height: f32| {
@@ -452,16 +453,29 @@ fn expressway_lane(net: &RoadNetwork, lane: &Lane, deck: bool, [asphalt, white, 
         }
     };
     strip(asphalt, (0.0, len), (HALF_LANE + 0.05, -HALF_LANE - SHOULDER), ROAD_Y);
+    // A ramp beside the right lane, between two expressways.
+    if !lane.same_start.is_empty() && !lane.right_lane || !lane.same_end.is_empty() && !lane.right_lane {
+        strip(white, (0.0, len), (-HALF_LANE - 0.1, -HALF_LANE - 0.22), MARK_Y);
+        return;
+    }
+    // Markings stop where lanes part and join.
+    let begins = if lane.begins_right { 62.0 } else { 0.0 };
+    let ends = if lane.ends_left { 62.0 } else { 0.0 };
     if lane.lane_line_left {
-        white.dashes(p, (62.0, len - 62.0), (HALF_LANE + 0.06, HALF_LANE - 0.06), 3.0, 9.0);
+        white.dashes(p, (begins, len - ends), (HALF_LANE + 0.06, HALF_LANE - 0.06), 3.0, 9.0);
     } else {
         strip(yellow, (0.0, len), (HALF_LANE - 0.06, HALF_LANE - 0.18), MARK_Y);
     }
-    if lane.yield_to.is_empty() && net.roads[lane.road].kind == RoadKind::Ramp {
+    if !lane.right_lane && net.roads[lane.road].kind == RoadKind::Ramp {
         strip(white, (0.0, len), (-HALF_LANE - 0.1, -HALF_LANE - 0.22), MARK_Y);
     }
-    if !lane.yield_to.is_empty() {
-        strip(white, (60.0, len - 60.0), (-HALF_LANE - 0.1, -HALF_LANE - 0.22), MARK_Y);
+    if lane.right_lane {
+        let mouth = |same: &[LaneId]| if same.is_empty() { 0.0 } else { 45.0 };
+        let from = if lane.begins_right { 60.0 } else { mouth(&lane.same_start) };
+        let to = len - if lane.ends_left { 60.0 } else { mouth(&lane.same_end) };
+        if to > from {
+            strip(white, (from, to), (-HALF_LANE - 0.1, -HALF_LANE - 0.22), MARK_Y);
+        }
     }
 }
 
@@ -489,9 +503,13 @@ fn spawn_roads(
             continue;
         }
         let p = &lane.path;
+        if lane.rise.is_some() {
+            places::ramp(net, id, &mut asphalt, &mut white, &mut yellow);
+            continue;
+        }
         if net.roads[lane.road].deck.is_some() {
             let first = [asphalt.positions.len(), white.positions.len(), yellow.positions.len()];
-            expressway_lane(net, lane, true, [&mut asphalt, &mut white, &mut yellow]);
+            expressway_lane(net, id, true, [&mut asphalt, &mut white, &mut yellow]);
             for (parts, first) in [&mut asphalt, &mut white, &mut yellow].into_iter().zip(first) {
                 parts.lift(first, net, id);
             }
@@ -517,7 +535,7 @@ fn spawn_roads(
                 white.dashes(p, (1.0, len - 1.0), (-HALF_LANE + 0.06, -HALF_LANE - 0.06), 5.0, 1.0);
             }
             RoadKind::Expressway | RoadKind::Ramp => {
-                expressway_lane(net, lane, false, [&mut asphalt, &mut white, &mut yellow]);
+                expressway_lane(net, id, false, [&mut asphalt, &mut white, &mut yellow]);
             }
             RoadKind::Country => {}
         }
@@ -967,7 +985,11 @@ fn fill_blocks(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
             let d = 8.0 + rng.next_f64() * 8.0;
             let footprint = w.max(d) * 0.71;
             let clear = index.clearance(jx, jy) - footprint;
-            let inside = jx > gx0 - 40.0 && jx < gx1 + 40.0 && jy > gy0 - 5.0 && jy < gy1 + 40.0;
+            let inside = !places::at_interchange(net, jx, jy)
+                && jx > gx0 - 40.0
+                && jx < gx1 + 40.0
+                && jy > gy0 - 5.0
+                && jy < gy1 + 40.0;
             let downtown = ((jx - cx) / (gx1 - gx0)).abs() < 0.3 && ((jy - cy) / (gy1 - gy0)).abs() < 0.35;
             let roll = rng.next_f64();
             if clear > 1.0 && inside && roll < if downtown { 0.9 } else { 0.7 } {
@@ -1041,17 +1063,24 @@ fn spawn_city(
         let (offset, every) = match (lane.kind, net.roads[lane.road].kind) {
             (LaneKind::Connector { .. }, _) => continue,
             (_, RoadKind::Street | RoadKind::Avenue) => (-(STREET_HALF_WIDTH - HALF_LANE + 0.7), 38.0),
-            (_, RoadKind::Expressway) if !lane.yield_to.is_empty() => (-(HALF_LANE + SHOULDER + 0.8), 45.0),
+            (_, RoadKind::Expressway) if lane.right_lane => (-(HALF_LANE + SHOULDER + 0.8), 45.0),
             _ => continue,
         };
         let len = lane.path.length();
         let mut s = 12.0;
         while s < len - 8.0 {
             let p: Pose2 = lane.path.pose_at(s);
+            // Beyond the lanes beside this one, if there are any.
+            let offset = offset - places::wider(net, lane, &p);
             let foot = p.shifted(offset);
+            let s_here = s;
             s += every;
-            let high = net.elevation(id, &p).0 as f32;
-            if net.roads[lane.road].deck.is_none() && places::under_a_deck(net, foot.x, foot.y) {
+            let high = net.elevation(id, s_here).0 as f32;
+            let blocked = match &net.roads[lane.road].deck {
+                None => places::under_a_deck(net, foot.x, foot.y),
+                Some(_) => places::near_a_ramp(net, (foot.x, foot.y, f64::from(high)), 4.5),
+            };
+            if blocked {
                 continue;
             }
             let base = world(foot.x, foot.y, high);

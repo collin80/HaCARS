@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use vehicle_sim::rng::SimRng;
 
+use super::geom::{Path, Pose2};
 use super::roads::{JUNCTION_HALF, RoadKind};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -41,7 +42,9 @@ impl CityType {
             Self::Harbor => "A dense grid with traffic lights, and an expressway along the waterfront.",
             Self::Suburbs => "Wide blocks and bending streets, mostly houses, with stop signs and few lights.",
             Self::Country => "Long winding roads between fields and woods, a village, and an expressway.",
-            Self::Crossing => "Two expressways on viaducts cross above the city, and a third follows the harbor.",
+            Self::Crossing => {
+                "Two expressways on viaducts meet in a cloverleaf above the city. A third follows the harbor."
+            }
         }
     }
 
@@ -237,7 +240,8 @@ impl Plan {
         plan
     }
 
-    /// The middle row and the middle column are expressways. Only their ends are junctions:
+    /// The middle row and the middle column are expressways, with an interchange where they
+    /// cross. Its blocks are wide enough for that. Only the expressways' ends are junctions:
     /// in between, the streets pass below.
     fn crossing(rng: &mut SimRng) -> Self {
         let (west, east) = (2 + rng.below(2) as usize, 2 + rng.below(2) as usize);
@@ -246,8 +250,8 @@ impl Plan {
         // The outermost blocks are long, so that the expressways can climb.
         let gaps = move |middle: usize, last: usize| {
             move |k: usize| match k {
-                _ if k == 0 || k == last => (165.0, 185.0),
-                _ if k + 1 == middle || k == middle => (135.0, 150.0),
+                _ if k == 0 || k == last => (186.0, 200.0),
+                _ if k + 1 == middle || k == middle => (172.0, 185.0),
                 _ => (115.0, 145.0),
             }
         };
@@ -415,6 +419,10 @@ impl Deck {
         (x - self.from.0) * self.along.0 + (y - self.from.1) * self.along.1
     }
 
+    pub fn height_at(&self, at: &Pose2) -> f64 {
+        self.height(self.distance(at.x, at.y))
+    }
+
     /// The height `d` metres along.
     pub fn height(&self, d: f64) -> f64 {
         let k = self.knots.partition_point(|&(at, _)| at <= d);
@@ -423,4 +431,65 @@ impl Deck {
         let t = (d - d0) / (d1 - d0);
         h0 + (h1 - h0) * t * t * (3.0 - 2.0 * t)
     }
+}
+
+/// How high a ramp between two expressways is along its length. It begins on one deck and
+/// ends on the other. As long as it's on them it has their height.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rise {
+    from: Deck,
+    to: Deck,
+    /// Where it leaves the first deck and where it reaches the second, with the height and
+    /// the slope there.
+    ends: [(f64, f64, f64); 2],
+}
+
+impl Rise {
+    pub(super) fn new(path: &Path, from: &Deck, to: &Deck, shared: f64) -> Self {
+        let end = |deck: &Deck, s: f64| {
+            let height = |s: f64| deck.height_at(&path.pose_at(s));
+            (s, height(s), (height(s + 0.5) - height(s - 0.5)))
+        };
+        let ends = [end(from, shared), end(to, path.length() - shared)];
+        Self { from: from.clone(), to: to.clone(), ends }
+    }
+
+    pub fn height(&self, path: &Path, s: f64) -> f64 {
+        let [(s0, h0, m0), (s1, h1, m1)] = self.ends;
+        if s <= s0 {
+            return self.from.height_at(&path.pose_at(s));
+        }
+        if s >= s1 {
+            return self.to.height_at(&path.pose_at(s));
+        }
+        // The smooth curve with these heights and slopes at its ends.
+        let (len, t) = (s1 - s0, (s - s0) / (s1 - s0));
+        let (t2, t3) = (t * t, t * t * t);
+        h0 * (2.0 * t3 - 3.0 * t2 + 1.0)
+            + m0 * len * (t3 - 2.0 * t2 + t)
+            + h1 * (3.0 * t2 - 2.0 * t3)
+            + m1 * len * (t3 - t2)
+    }
+}
+
+/// The measures of an interchange: a cloverleaf. Distances along an expressway are from the
+/// point where the two cross.
+pub mod clover {
+    /// The radius of the loops, which are for turning left.
+    pub const LOOP: f64 = 33.0;
+    /// The radius of the bends of the ramps for turning right, which go round the loops.
+    pub const BEND: f64 = 60.0;
+    /// From the middle of an expressway to the middle of the lane beside its right lane.
+    pub const BESIDE: f64 = 9.0;
+    /// Where a loop begins or ends.
+    pub const LOOP_AT: f64 = BESIDE + LOOP;
+    /// Where the line of a right-turn ramp would meet the lane beside the expressway.
+    pub const CORNER: f64 = BESIDE + 2.0 * LOOP + std::f64::consts::SQRT_2 * (LOOP + 8.0);
+    /// Where such a ramp begins or ends: earlier by the tangent of its bend.
+    pub const TURN_AT: f64 = CORNER + BEND * 0.414_213_562_373_095_1;
+    /// How long the moves are between the right lane and the one beside it.
+    pub const LOOP_TAPER: f64 = 37.0;
+    pub const TURN_TAPER: f64 = 45.0;
+    /// How far an expressway's deck is wide enough for the lanes beside it.
+    pub const REACH: f64 = TURN_AT + TURN_TAPER;
 }

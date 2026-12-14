@@ -17,7 +17,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use vehicle_sim::rng::SimRng;
 
-use super::cities::{City, CityType, Deck, Lights, Plan};
+use super::cities::{City, CityType, Deck, Lights, Plan, Rise, clover};
 use super::geom::{Path, Pose2, heading_delta};
 
 pub type LaneId = usize;
@@ -123,6 +123,17 @@ pub struct Lane {
     pub approach: Option<(JunctionId, usize)>,
     /// Draw a lane line along this lane's left edge (between same-direction lanes).
     pub lane_line_left: bool,
+    /// The right lane of an expressway, or a piece of it.
+    pub right_lane: bool,
+    /// It begins or ends with a move sideways, which drivers signal.
+    pub begins_right: bool,
+    pub ends_left: bool,
+    /// Lanes with the same beginning or the same end, at an interchange. Whoever is just
+    /// after the one or just before the other is in the way on both.
+    pub same_start: Vec<LaneId>,
+    pub same_end: Vec<LaneId>,
+    /// A ramp between two expressways that aren't on the ground.
+    pub rise: Option<Rise>,
 }
 
 impl Lane {
@@ -227,6 +238,8 @@ pub struct RoadNetwork {
     pub expressway_y: f64,
     /// Where a mission's parked car waits: on Market Avenue, mid-block.
     pub parking: ParkingSpot,
+    /// Where two expressways cross, with ramps between them.
+    pub interchange: Option<(f64, f64)>,
     /// Where a mission's car starts a drive.
     pub drive_start: ParkingSpot,
 }
@@ -298,6 +311,10 @@ impl RoadNetwork {
                 Road { name: format!("{name} Expressway"), kind: RoadKind::Expressway, deck: Some(deck.clone()) };
             roads.push(Road { name: format!("{name} Ramp"), kind: RoadKind::Ramp, deck: Some(deck) });
             across.push((line, row, road, ramp));
+        }
+        let between = roads.len();
+        if !across.is_empty() {
+            roads.push(Road::new("Interchange Ramp", RoadKind::Ramp));
         }
         let limit = |road: usize| match roads[road].kind {
             RoadKind::Street => 50.0,
@@ -384,6 +401,12 @@ impl RoadNetwork {
                 yield_to: Vec::new(),
                 approach: None,
                 lane_line_left: false,
+                right_lane: false,
+                begins_right: false,
+                ends_left: false,
+                same_start: Vec::new(),
+                same_end: Vec::new(),
+                rise: None,
             });
             lanes.len() - 1
         };
@@ -504,9 +527,11 @@ impl RoadNetwork {
             lanes[outer].yield_to = vec![inner];
             lanes[inner].lane_line_left = false;
             lanes[outer].lane_line_left = true;
+            (lanes[outer].right_lane, lanes[outer].begins_right, lanes[outer].ends_left) = (true, true, true);
         }
 
         // The expressways across the city, each from a junction straight to another.
+        let mut clovers: Vec<(Dir, usize, [LaneId; 4])> = Vec::new();
         for &(line, row, road, ramp) in &across {
             let ends = if row { [jid(0, line), jid(nx - 1, line)] } else { [jid(line, 0), jid(line, ny - 1)] };
             let d = if row { Dir::East } else { Dir::North };
@@ -521,21 +546,111 @@ impl RoadNetwork {
                 let entry = add(&mut lanes, p, LaneKind::Road, ramp, limit(ramp));
                 let p = Path::builder(at).straight(whole - on - off).build();
                 let inner = add(&mut lanes, p, LaneKind::Road, road, limit(road));
-                let p = Path::builder(at)
-                    .s_curve(taper, -LANE_WIDTH)
-                    .straight(whole - on - off - 2.0 * taper)
+                let exit = {
+                    let p = Path::builder(lanes[inner].path.end()).straight_to(end.x, end.y).build();
+                    add(&mut lanes, p, LaneKind::Road, ramp, limit(ramp))
+                };
+                lanes[inner].next = vec![exit];
+                // The right lane is in five pieces, because at the interchange ramps leave and
+                // join it: to the right, from the loop, into the loop, from the right.
+                let middle = if row { plan.columns.iter() } else { plan.rows.iter() }
+                    .find(|l| l.expressway())
+                    .map(|l| if row { (l.at - start.x).abs() } else { (l.at - start.y).abs() })
+                    .expect("there are two, and they cross");
+                let beside = clover::BESIDE - 1.5 * LANE_WIDTH;
+                let on_outer = |s: f64| {
+                    let (fx, fy) = start.forward();
+                    Pose2::new(start.x + fx * s, start.y + fy * s, start.heading).shifted(-LANE_WIDTH)
+                };
+                let slow = 70.0;
+                let joints = [
+                    middle - clover::REACH,
+                    middle - clover::LOOP_AT + clover::LOOP_TAPER,
+                    middle + clover::LOOP_AT - clover::LOOP_TAPER,
+                    middle + clover::REACH,
+                ];
+                let first = Path::builder(at).s_curve(taper, -LANE_WIDTH).straight(joints[0] - on - taper).build();
+                let mut pieces = vec![add(&mut lanes, first, LaneKind::Road, road, limit(road))];
+                for pair in joints.windows(2) {
+                    let p = Path::builder(on_outer(pair[0])).straight(pair[1] - pair[0]).build();
+                    pieces.push(add(&mut lanes, p, LaneKind::Road, road, slow));
+                }
+                let p = Path::builder(on_outer(joints[3]))
+                    .straight(whole - off - taper - joints[3])
                     .s_curve(taper, LANE_WIDTH)
                     .build();
-                let outer = add(&mut lanes, p, LaneKind::Road, road, limit(road));
-                let p = Path::builder(lanes[inner].path.end()).straight_to(end.x, end.y).build();
-                let exit = add(&mut lanes, p, LaneKind::Road, ramp, limit(ramp));
-                lanes[entry].next = vec![inner, outer];
-                lanes[inner].next = vec![exit];
-                lanes[outer].next = vec![exit];
-                lanes[outer].yield_to = vec![inner];
-                lanes[outer].lane_line_left = true;
+                pieces.push(add(&mut lanes, p, LaneKind::Road, road, limit(road)));
+                for &piece in &pieces {
+                    (lanes[piece].right_lane, lanes[piece].lane_line_left) = (true, true);
+                }
+                (lanes[pieces[0]].begins_right, lanes[pieces[4]].ends_left) = (true, true);
+                lanes[entry].next = vec![inner, pieces[0]];
+                lanes[pieces[4]].next = vec![exit];
+                lanes[pieces[4]].yield_to = vec![inner];
+                for k in 0..4 {
+                    lanes[pieces[k]].next = vec![pieces[k + 1]];
+                }
+                let mut slips = [0; 4];
+                for (k, slip) in slips.iter_mut().enumerate() {
+                    let (length, speed) =
+                        if k == 0 || k == 3 { (clover::TURN_TAPER, 60.0) } else { (clover::LOOP_TAPER, 50.0) };
+                    let leaves = k % 2 == 0;
+                    let p = if leaves {
+                        Path::builder(on_outer(joints[k])).s_curve(length, -beside).build()
+                    } else {
+                        Path::builder(on_outer(joints[k] - length).shifted(-beside)).s_curve(length, beside).build()
+                    };
+                    let id = add(&mut lanes, p, LaneKind::Road, ramp, speed);
+                    *slip = id;
+                    let (before, after) = (pieces[k], pieces[k + 1]);
+                    if leaves {
+                        lanes[before].next.push(id);
+                        lanes[id].begins_right = true;
+                        (lanes[id].same_start, lanes[after].same_start) = (vec![after], vec![id]);
+                    } else {
+                        lanes[id].next = vec![after];
+                        lanes[id].ends_left = true;
+                        lanes[id].yield_to = vec![before];
+                        (lanes[id].same_end, lanes[before].same_end) = (vec![before], vec![id]);
+                    }
+                }
+                clovers.push((dir, ramp, slips));
                 out_lane[from][arm_index(dir)] = Some(entry);
                 in_lane[to][arm_index(opposite(dir))] = Some(exit);
+            }
+        }
+
+        // The ramps between them. Each way has one to the right, and a loop that turns right
+        // by three quarters to go left.
+        let mut interchange = None;
+        if !clovers.is_empty() {
+            let at = |lines: &[super::cities::Line]| lines.iter().find(|l| l.expressway()).map_or(0.0, |l| l.at);
+            interchange = Some((at(&plan.columns), at(&plan.rows)));
+        }
+        for &(dir, ramp, [off_right, _, off_loop, _]) in &clovers {
+            for &(to, to_ramp, [_, on_loop, _, on_right]) in &clovers {
+                let delta = heading_delta(dir.heading(), to.heading());
+                if delta.abs() < 0.1 || delta.abs() > 3.0 {
+                    continue;
+                }
+                let (from, onto, shared) =
+                    if delta < 0.0 { (off_right, on_right, 32.0) } else { (off_loop, on_loop, 24.0) };
+                let p = Path::builder(lanes[from].path.end());
+                let p = if delta < 0.0 {
+                    let straight = std::f64::consts::SQRT_2 * (clover::CORNER - clover::BESIDE)
+                        - 2.0 * (clover::TURN_AT - clover::CORNER);
+                    p.arc(clover::BEND, -FRAC_PI_2 / 2.0).straight(straight).arc(clover::BEND, -FRAC_PI_2 / 2.0)
+                } else {
+                    p.arc(clover::LOOP, -3.0 * FRAC_PI_2)
+                };
+                let p = p.build();
+                let speed = p.min_radius().map_or(60.0, turn_speed_kph);
+                let deck = |ramp: usize| roads[ramp].deck.as_ref().expect("both are on viaducts");
+                let rise = Rise::new(&p, deck(ramp), deck(to_ramp), shared);
+                let id = add(&mut lanes, p, LaneKind::Road, between, speed);
+                lanes[id].rise = Some(rise);
+                lanes[id].next = vec![onto];
+                lanes[from].next = vec![id];
             }
         }
 
@@ -602,15 +717,18 @@ impl RoadNetwork {
             xs().fold(f64::NEG_INFINITY, f64::max),
             ys().fold(f64::NEG_INFINITY, f64::max),
         );
-        Self { kind, lanes, junctions, roads, grid, expressway_y: ye, parking, drive_start }
+        Self { kind, lanes, junctions, roads, grid, expressway_y: ye, parking, interchange, drive_start }
     }
 
-    /// The height of a place on a lane, and how steeply the lane climbs there.
-    pub fn elevation(&self, lane: LaneId, at: &Pose2) -> (f64, f64) {
-        let Some(deck) = &self.roads[self.lanes[lane].road].deck else { return (0.0, 0.0) };
-        if self.lanes[lane].is_connector() {
-            return (0.0, 0.0);
+    /// The height of a lane `s` metres along it, and how steeply it climbs there.
+    pub fn elevation(&self, lane: LaneId, s: f64) -> (f64, f64) {
+        let l = &self.lanes[lane];
+        if let Some(rise) = &l.rise {
+            let height = |s: f64| rise.height(&l.path, s);
+            return (height(s), (height(s + 1.0) - height(s - 1.0)) / 2.0);
         }
+        let Some(deck) = self.roads[l.road].deck.as_ref().filter(|_| !l.is_connector()) else { return (0.0, 0.0) };
+        let at = l.path.pose_at(s);
         let (d, (fx, fy)) = (deck.distance(at.x, at.y), at.forward());
         let slope = (deck.height(d + 1.0) - deck.height(d - 1.0)) / 2.0;
         (deck.height(d), slope * (fx * deck.along.0 + fy * deck.along.1))
@@ -772,7 +890,7 @@ mod tests {
             for (id, lane) in net.lanes.iter().enumerate().filter(|(_, l)| !l.is_connector()) {
                 for (s, p) in lane.path.sample(6.0) {
                     if s > 12.0 && s < lane.path.length() - 12.0 {
-                        points.push((id, lane.road, p, net.elevation(id, &p).0));
+                        points.push((id, lane.road, p, net.elevation(id, s).0));
                     }
                 }
             }
@@ -802,19 +920,60 @@ mod tests {
             let mut highest = 0.0f64;
             for (id, lane) in net.lanes.iter().enumerate().filter(|(_, l)| !l.is_connector()) {
                 let r = lane.path.min_radius().unwrap_or(f64::INFINITY);
-                assert!(r > 35.0 && lane.speed_limit_kph >= 40.0, "{seed}: {} bends with {r:.0} m", net.describe(id));
-                for (_, p) in lane.path.sample(2.0) {
-                    let (z, slope) = net.elevation(id, &p);
+                let ramp = net.roads[lane.road].kind == RoadKind::Ramp;
+                let (tightest, slowest) = if ramp { (32.0, 35.0) } else { (35.0, 40.0) };
+                assert!(
+                    r > tightest && lane.speed_limit_kph >= slowest,
+                    "{seed}: {} bends with {r:.0} m",
+                    net.describe(id)
+                );
+                for (s, _) in lane.path.sample(2.0) {
+                    let (z, slope) = net.elevation(id, s);
                     highest = highest.max(z);
                     assert!(slope.abs() < 0.11, "{seed}: {} climbs {slope:.3}", net.describe(id));
                 }
-                for end in [lane.path.start(), lane.path.end()] {
-                    if lane.approach.is_some() && end == lane.path.end() {
-                        assert_eq!(net.elevation(id, &end).0, 0.0, "{seed}: junctions are on the ground");
-                    }
+                let length = lane.path.length();
+                for &next in &lane.next {
+                    let (a, b) = (net.elevation(id, length), net.elevation(next, 0.0));
+                    assert!(
+                        (a.0 - b.0).abs() < 0.01,
+                        "{seed}: a step from {} to {}",
+                        net.describe(id),
+                        net.describe(next)
+                    );
+                }
+                if lane.approach.is_some() {
+                    assert_eq!(net.elevation(id, length).0, 0.0, "{seed}: junctions are on the ground");
                 }
             }
             assert_eq!(highest > 12.0, net.kind == CityType::Crossing, "{seed}: {highest}");
+        }
+    }
+
+    /// From each of the four ways one can get to each of the others but back.
+    #[test]
+    fn the_interchange_joins_every_way_to_every_other() {
+        for number in 0..30 {
+            let net = RoadNetwork::new(City::new(CityType::Crossing, number));
+            let (cx, cy) = net.interchange.unwrap();
+            let ramps: Vec<&Lane> = net.lanes.iter().filter(|l| l.rise.is_some()).collect();
+            assert_eq!(ramps.len(), 8);
+            let mut ways = BTreeSet::new();
+            for ramp in ramps {
+                let round = |h: f64| (h / FRAC_PI_2).round() as i64 & 3;
+                let (from, to) = (round(ramp.path.start().heading), round(ramp.path.end().heading));
+                assert_eq!((to - from) & 1, 1, "{number}");
+                ways.insert((from, to));
+                // Its ends are beside the expressways, near the crossing.
+                for p in [ramp.path.start(), ramp.path.end()] {
+                    let (dx, dy) = ((p.x - cx).abs(), (p.y - cy).abs());
+                    assert!(
+                        (dx.min(dy) - clover::BESIDE).abs() < 0.01 && dx.max(dy) < clover::REACH,
+                        "{number}: {p:?}"
+                    );
+                }
+            }
+            assert_eq!(ways.len(), 8, "{number}");
         }
     }
 
