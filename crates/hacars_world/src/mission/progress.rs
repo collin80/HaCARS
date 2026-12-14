@@ -7,6 +7,7 @@ use can_core::{ByteOrder, CanId, MessageDef, SignalDb, SignalDef, ValueType};
 use serde::{Deserialize, Serialize};
 
 use super::data::{Campaign, Choice, ChoiceOption, StoryLine, Tool, When};
+use crate::sim::cities::{City, CityType};
 
 /// A signal as the player defines it in the signal editor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,6 +96,9 @@ pub struct Progress {
     /// The generated city the campaign happens in.
     #[serde(default)]
     pub city: Option<u64>,
+    /// Which type of city that is.
+    #[serde(default)]
+    pub city_type: CityType,
     /// When it was last opened, in seconds since 1970.
     #[serde(default)]
     pub played: u64,
@@ -105,8 +109,13 @@ pub struct Progress {
 
 impl Progress {
     /// A new save, with makes nobody else has.
-    pub fn fresh(name: &str, city: Option<u64>) -> Self {
-        Self { name: name.into(), city, ..Default::default() }.with_makes()
+    pub fn fresh(name: &str, city: Option<City>) -> Self {
+        let (number, city_type) = (city.map(|c| c.number), city.map_or(CityType::default(), |c| c.kind));
+        Self { name: name.into(), city: number, city_type, ..Default::default() }.with_makes()
+    }
+
+    pub fn city(&self) -> Option<City> {
+        self.city.map(|number| City::new(self.city_type, number))
     }
 
     /// Chooses the makes, unless that has been done.
@@ -140,6 +149,7 @@ impl Progress {
             makes_seed: self.makes_seed,
             name: std::mem::take(&mut self.name),
             city: self.city,
+            city_type: self.city_type,
             played: self.played,
             ..Default::default()
         };
@@ -296,11 +306,19 @@ mod tests {
             welcomed: true,
             name: "Mine".into(),
             city: Some(7),
+            city_type: CityType::Country,
             played: 5,
             mission: Some("a1-first-tap".into()),
         };
         let mut p = full.clone();
-        let empty = Progress { makes_seed: 77, name: "Mine".into(), city: Some(7), played: 5, ..Default::default() };
+        let empty = Progress {
+            makes_seed: 77,
+            name: "Mine".into(),
+            city: Some(7),
+            city_type: CityType::Country,
+            played: 5,
+            ..Default::default()
+        };
         p.reset(false);
         assert_eq!(p, Progress { signals: full.signals.clone(), ..empty.clone() });
         p.reset(true);

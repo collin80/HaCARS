@@ -10,6 +10,7 @@ use crate::mission::data::TimeOfDay;
 use crate::mission::progress::Progress;
 use crate::saves::{self, Slot};
 use crate::settings::{MAX_TRAFFIC, Settings};
+use crate::sim::cities::{City, CityType};
 use crate::sim::scenario::MissionCar;
 use crate::sync::Latest;
 use hacars_world::link::LinkStatus;
@@ -38,7 +39,7 @@ pub struct TitleState {
     stale: bool,
     /// The new game's name and city.
     name: String,
-    city: u64,
+    city: City,
     /// The save the player has pressed "Delete" on and hasn't decided yet.
     deleting: Option<u32>,
     /// The save whose makes and signals the sandbox uses.
@@ -54,7 +55,7 @@ impl Default for TitleState {
             list: Vec::new(),
             stale: true,
             name: String::new(),
-            city: 1,
+            city: City::default(),
             deleting: None,
             source: None,
             ending: false,
@@ -265,8 +266,7 @@ fn new_game(ui: &mut Ui, game: &mut Game, title: &mut TitleState) {
         go = name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.end_row();
         ui.label("City");
-        ui.add(DragValue::new(&mut title.city).speed(0.1))
-            .on_hover_text("Every number is another city. The missions are the same in all of them.");
+        city_choice(ui, &mut title.city.kind, &mut title.city.number);
         ui.end_row();
     });
     ui.weak("Your progress, your signals and the other makes of car belong to this game.");
@@ -276,6 +276,23 @@ fn new_game(ui: &mut Ui, game: &mut Game, title: &mut TitleState) {
         let save = Progress::fresh(if name.is_empty() { &usual } else { name }, Some(title.city));
         game.open(Slot::Save(number), save, Start::Title(Page::Missions));
     }
+}
+
+/// Lets the player pick a type of city, and which one of that type.
+fn city_choice(ui: &mut Ui, kind: &mut CityType, number: &mut u64) {
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            ComboBox::from_id_salt("city type").selected_text(kind.label()).show_ui(ui, |ui| {
+                for choice in CityType::ALL {
+                    ui.selectable_value(kind, choice, choice.label()).on_hover_text(choice.describe());
+                }
+            });
+            ui.label("number");
+            ui.add(DragValue::new(number).speed(0.1))
+                .on_hover_text("Every number is another place. The missions are the same in all of them.");
+        });
+        ui.small(kind.describe());
+    });
 }
 
 fn missions(ui: &mut Ui, height: f32, game: &mut Game) {
@@ -349,7 +366,7 @@ fn sandbox(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings: &mut 
         });
         ui.end_row();
         ui.label("City");
-        ui.add(DragValue::new(&mut s.city).speed(0.1)).on_hover_text("Every number is another city.");
+        city_choice(ui, &mut s.city_type, &mut s.city);
         ui.end_row();
         ui.label("Traffic");
         ui.add(Slider::new(&mut s.traffic, 0..=MAX_TRAFFIC).suffix(" cars"));
@@ -391,7 +408,7 @@ fn sandbox(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings: &mut 
     match opened {
         Ok((slot, save)) => {
             game.open(slot, save, Start::Sandbox);
-            (game.car, game.city, game.free_traffic) = (s.car, s.city, s.traffic);
+            (game.car, game.city, game.free_traffic) = (s.car, City::new(s.city_type, s.city), s.traffic);
             if let Err(e) = s.save() {
                 game.notice = Some(format!("Couldn't save your settings: {e}"));
             }

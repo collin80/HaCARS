@@ -41,6 +41,7 @@
 //!   `drag,0.1,0.5,0.2,0.5` goes from one place to another);
 //! - `HACARS_TEAMMATE=1` connects a second client, Ann. After 3 s she takes the driver's
 //!   seat (or looks at the first tap) and doubles the speed.
+//! - `HACARS_FOLLOW=Midtown` selects the first car found on a road with that in its name;
 //! - `HACARS_ORBIT="2.4,0.25,7"` aims the orbit camera (yaw, pitch, distance).
 
 use std::collections::VecDeque;
@@ -198,6 +199,19 @@ fn act(
     }
 }
 
+/// The road to find a car on.
+#[derive(Resource)]
+struct Follow(String);
+
+fn follow_on(follow: Res<Follow>, latest: Res<Latest>, mut focus: ResMut<Focus>) {
+    if focus.selected.is_some() || latest.car.now.as_secs_f64() < 2.0 {
+        return;
+    }
+    if let Some(car) = latest.cars.iter().find(|c| c.place.contains(follow.0.as_str())) {
+        focus.selected = Some(car.id);
+    }
+}
+
 pub struct DevToolsPlugin;
 
 impl Plugin for DevToolsPlugin {
@@ -220,6 +234,9 @@ impl Plugin for DevToolsPlugin {
             }
         }
         app.add_systems(Update, teammate.run_if(resource_exists::<Teammate>));
+        if let Ok(road) = std::env::var("HACARS_FOLLOW") {
+            app.insert_resource(Follow(road)).add_systems(Update, follow_on);
+        }
         if let Some(script) = std::env::var("HACARS_INPUT").ok().and_then(|s| parse_input(&s)) {
             app.insert_resource(Script(script)).add_systems(First, act);
         }
@@ -544,7 +561,7 @@ fn take_shots(
             View::Continue => {}
             View::Elsewhere => {
                 if !plan.moved {
-                    game.city += 1;
+                    game.city.number += 1;
                     game.pending = Some(Start::Sandbox);
                 }
                 plan.moved = true;

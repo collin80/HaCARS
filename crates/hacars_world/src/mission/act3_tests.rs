@@ -8,6 +8,7 @@ use can_core::{BusEvent, BusId, CanFrame, CanId, ChecksumAlgorithm, ChecksumSpec
 
 use super::data::{Campaign, Check, Goal, Mission};
 use super::grade::{Verdict, grade_id_set, grade_text};
+use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
 use crate::sim::tester::{Entry, Target, Tester};
 use crate::sim::world::World;
@@ -24,8 +25,12 @@ impl Play {
     }
 
     pub fn start_with(id: &str, seed: u64, makes: u64) -> Self {
+        Self::start_in(1.into(), id, seed, makes)
+    }
+
+    pub fn start_in(city: City, id: &str, seed: u64, makes: u64) -> Self {
         let mission = Campaign::load().unwrap().mission(id).unwrap().1.clone();
-        let world = mission.setup(15, makes).build(&Arc::new(RoadNetwork::city(1)), seed);
+        let world = mission.setup(15, makes).build(&Arc::new(RoadNetwork::new(city)), seed);
         Self { mission, world, log: Vec::new() }
     }
 

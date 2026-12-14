@@ -1,0 +1,396 @@
+//! What stands beside the roads in the suburbs and in the country. The harbor city and the
+//! one with the crossing expressways are built in `scene.rs` itself.
+
+use super::*;
+use crate::sim::roads::JUNCTION_HALF;
+
+/// What these places have and a city doesn't: one mesh for each colour.
+#[derive(Default)]
+pub struct Land {
+    /// Fields and lawns, by [`CROPS`].
+    crops: [MeshParts; CROPS.len()],
+    /// The furrows and rows in them.
+    rows: MeshParts,
+    ponds: MeshParts,
+    hedges: MeshParts,
+    barns: MeshParts,
+    barn_roofs: MeshParts,
+    bales: MeshParts,
+    hills: MeshParts,
+}
+
+/// Wheat, ploughed earth, rape in flower, young green, and mown grass.
+const CROPS: [(f32, f32, f32); 5] =
+    [(0.74, 0.66, 0.36), (0.42, 0.33, 0.24), (0.80, 0.75, 0.26), (0.36, 0.54, 0.28), (0.46, 0.60, 0.36)];
+const GRASS: usize = 4;
+const FIELD_Y: f32 = 0.03;
+
+/// A disc on the ground that's free of roads, or will be kept free of buildings.
+type Disc = (f64, f64, f64);
+
+fn inside(discs: &[Disc], x: f64, y: f64, margin: f64) -> bool {
+    discs.iter().any(|&(cx, cy, r)| (x - cx).hypot(y - cy) < r + margin)
+}
+
+impl Land {
+    fn pond(&mut self, (x, y, r): Disc) {
+        self.ponds.prism(world(x, y, 0.0), r as f32, r as f32, 0.04, 20);
+    }
+
+    pub fn spawn(self, commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) {
+        for (parts, (r, g, b)) in self.crops.into_iter().zip(CROPS) {
+            spawn_parts(commands, meshes, flat(materials, Color::srgb(r, g, b)), parts, false);
+        }
+        let water = materials.add(StandardMaterial {
+            base_color: Color::srgb(0.20, 0.38, 0.50),
+            perceptual_roughness: 0.2,
+            ..default()
+        });
+        spawn_parts(commands, meshes, water, self.ponds, false);
+        for (parts, (r, g, b), shadows) in [
+            (self.rows, (0.30, 0.36, 0.20), false),
+            (self.hedges, (0.22, 0.40, 0.18), true),
+            (self.barns, (0.55, 0.17, 0.13), true),
+            (self.barn_roofs, (0.40, 0.41, 0.43), true),
+            (self.bales, (0.82, 0.71, 0.40), true),
+            (self.hills, (0.38, 0.48, 0.38), false),
+        ] {
+            spawn_parts(commands, meshes, flat(materials, Color::srgb(r, g, b)), parts, shadows);
+        }
+    }
+}
+
+/// Places for houses along the streets, on both sides, at most about `every` metres apart.
+fn plots(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, every: f64) -> Vec<(f64, f64)> {
+    let mut plots: Vec<(f64, f64)> = Vec::new();
+    for lane in net.lanes.iter().filter(|l| !l.is_connector()) {
+        if matches!(net.roads[lane.road].kind, RoadKind::Expressway | RoadKind::Ramp) {
+            continue;
+        }
+        let mut s = 8.0;
+        while s < lane.path.length() - 8.0 {
+            let back = STREET_HALF_WIDTH - HALF_LANE + SIDEWALK_WIDTH + 10.0 + rng.next_f64() * 4.0;
+            let at = lane.path.pose_at(s).shifted(-back);
+            let apart = plots.iter().all(|&(x, y)| (x - at.x).abs().max((y - at.y).abs()) > 15.5);
+            if apart && index.clearance(at.x, at.y) > 9.0 {
+                plots.push((at.x, at.y));
+            }
+            s += every * (0.8 + rng.next_f64() * 0.5);
+        }
+    }
+    plots
+}
+
+/// Houses with gardens, some parks, and shops around the middle of Market Avenue.
+pub fn suburbs(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mut CityParts, land: &mut Land) {
+    let (gx0, gy0, gx1, gy1) = net.grid;
+    let y_min = net.expressway_y + LANE_WIDTH * 2.0 + SHOULDER + 4.0;
+    let mut parks: Vec<Disc> = Vec::new();
+    for _ in 0..200 {
+        if parks.len() == 4 {
+            break;
+        }
+        let (x, y) = (gx0 + rng.next_f64() * (gx1 - gx0), gy0 + rng.next_f64() * (gy1 - gy0));
+        let r = 26.0 + rng.next_f64() * 16.0;
+        // The index only knows about what's near, so look all around the edge.
+        let free = (0..24).all(|k| {
+            let (sin, cos) = (f64::from(k) / 24.0 * std::f64::consts::TAU).sin_cos();
+            [0.5, 1.0].iter().all(|part| index.clearance(x + cos * r * part, y + sin * r * part) > 4.0)
+        });
+        if free && !inside(&parks, x, y, r + 60.0) {
+            parks.push((x, y, r));
+        }
+    }
+    for &(x, y, r) in &parks {
+        land.crops[GRASS].prism(world(x, y, 0.0), r as f32, r as f32, FIELD_Y, 24);
+        land.pond((x + r * 0.2, y - r * 0.15, r * 0.35));
+        for _ in 0..(r * 0.6) as usize {
+            let (angle, far) = (rng.next_f64() * std::f64::consts::TAU, r * (0.65 + rng.next_f64() * 0.3));
+            city.tree(rng, world(x + angle.cos() * far, y + angle.sin() * far, 0.0));
+        }
+    }
+    let shops = net.lane(net.parking.lane).path.pose_at(net.parking.s);
+    let colours = city.houses.len() as u64;
+    let mut houses: Vec<Disc> = Vec::new();
+    for (x, y) in plots(net, index, rng, 18.0) {
+        if inside(&parks, x, y, 9.0) || y < y_min + 8.0 || rng.below(12) == 0 {
+            continue;
+        }
+        houses.push((x, y, 8.0));
+        let (w, d) = (9.0 + rng.next_f64() as f32 * 3.0, 7.5 + rng.next_f64() as f32 * 2.0);
+        let base = world(x, y, 0.0);
+        if (x - shops.x).abs() < 130.0 && (y - shops.y).abs() < 45.0 {
+            let k = rng.below(city.walls.len() as u64) as usize;
+            let h = 5.0 + rng.below(3) as f32 * FLOOR;
+            city.building(rng, base, (w, d, h), k, true);
+        } else {
+            let k = rng.below(colours) as usize;
+            city.house(rng, base, (w, d), k);
+            if rng.below(3) == 0 {
+                land.hedges.cuboid(world(x, y - 7.0, 0.0), Vec3::new(w, 1.1, 0.8), 0.0);
+            }
+        }
+    }
+    // Gardens behind them, and trees everywhere.
+    let cell = 15.0;
+    let mut y = y_min;
+    while y < gy1 + 120.0 {
+        let mut x = gx0 - 120.0;
+        while x < gx1 + 120.0 {
+            let (tx, ty) = (x + (rng.next_f64() - 0.5) * 13.0, y + (rng.next_f64() - 0.5) * 13.0);
+            let wanted = rng.below(10) < 6;
+            x += cell;
+            if wanted && index.clearance(tx, ty) > 2.0 && !inside(&houses, tx, ty, 1.0) && !inside(&parks, tx, ty, 0.0)
+            {
+                city.tree(rng, world(tx, ty, 0.0));
+            }
+        }
+        y += cell;
+    }
+}
+
+/// Fields, woods and farms, and a village around the middle of Market Avenue.
+pub fn country(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mut CityParts, land: &mut Land) {
+    let (gx0, _, gx1, gy1) = net.grid;
+    let (x0, y0, x1, y1) = (gx0 - 330.0, net.expressway_y - 330.0, gx1 + 330.0, gy1 + 330.0);
+    let middle = net.lane(net.parking.lane).path.pose_at(net.parking.s);
+    let village: Disc = (middle.x, middle.y, 125.0);
+
+    // Woods are where a slow wave is high, so they have irregular edges.
+    let phase = [rng.next_f64() * 9.0, rng.next_f64() * 9.0, rng.next_f64() * 9.0];
+    let wooded = |x: f64, y: f64| {
+        (x / 95.0 + phase[0]).sin() + (y / 80.0 + phase[1]).sin() + ((x + y) / 130.0 + phase[2]).sin() > 1.35
+    };
+
+    // A patchwork: each field has a crop, and some of them hedges or bales.
+    let mut farms: Vec<Disc> = Vec::new();
+    let mut y = y0;
+    while y < y1 {
+        let deep = 70.0 + rng.next_f64() * 60.0;
+        let mut x = x0 - rng.next_f64() * 60.0;
+        while x < x1 {
+            let wide = 60.0 + rng.next_f64() * 90.0;
+            let (a, b) = ((x + 2.0, y + 2.0), (x + wide - 2.0, y + deep - 2.0));
+            let (cx, cy) = (x + wide / 2.0, y + deep / 2.0);
+            let crop = rng.below(CROPS.len() as u64) as usize;
+            let (hedge, bales, farm) = (rng.below(3) == 0, rng.below(3) == 0, rng.below(9) == 0);
+            let free = index.clearance(cx, cy) > 10.0 && !inside(&[village], cx, cy, 20.0);
+            if !inside(&[village], cx, cy, 10.0) {
+                land.crops[crop].rect(a, b, FIELD_Y);
+                if crop != GRASS {
+                    // Roads run over the rows, as they do over the field.
+                    let across = rng.below(2) == 0;
+                    let mut k = 4.0;
+                    while k < if across { wide } else { deep } - 6.0 {
+                        let (from, to) = if across {
+                            ((a.0 + k, a.1), (a.0 + k + 0.5, b.1))
+                        } else {
+                            ((a.0, a.1 + k), (b.0, a.1 + k + 0.5))
+                        };
+                        land.rows.rect(from, to, FIELD_Y + 0.008);
+                        k += 5.0;
+                    }
+                }
+                if hedge {
+                    let mut k = 2.0;
+                    while k < wide - 4.0 {
+                        if index.clearance(a.0 + k, b.1) > 2.0 {
+                            land.hedges.cuboid(world(a.0 + k, b.1, 0.0), Vec3::new(4.2, 1.5, 1.4), 0.0);
+                        }
+                        k += 4.0;
+                    }
+                }
+                if crop == 0 && bales {
+                    for _ in 0..7 {
+                        let (bx, by) =
+                            (x + 8.0 + rng.next_f64() * (wide - 16.0), y + 8.0 + rng.next_f64() * (deep - 16.0));
+                        if index.clearance(bx, by) > 2.0 && !wooded(bx, by) {
+                            land.bales.prism(world(bx, by, 0.0), 0.9, 0.9, 1.3, 9);
+                        }
+                    }
+                }
+                if farm && free && !wooded(cx, cy) && inside_area(net, cx, cy) {
+                    farms.push((cx, cy, 24.0));
+                }
+            }
+            x += wide;
+        }
+        y += deep;
+    }
+    for &(x, y, r) in &farms {
+        land.crops[GRASS].prism(world(x, y, 0.0), r as f32, r as f32, FIELD_Y + 0.015, 18);
+        let k = rng.below(city.houses.len() as u64) as usize;
+        if index.clearance(x - 11.0, y + 6.0) > 8.0 {
+            city.house(rng, world(x - 11.0, y + 6.0, 0.0), (11.0, 8.0), k);
+        }
+        if index.clearance(x + 8.0, y - 3.0) > 11.0 {
+            barn(land, world(x + 8.0, y - 3.0, 0.0));
+            let silo = world(x + 18.5, y - 1.0, 0.0);
+            land.barn_roofs.prism(silo, 2.2, 2.2, 9.0, 12);
+            land.barn_roofs.prism(silo + Vec3::Y * 9.0, 2.3, 0.0, 1.6, 12);
+        }
+    }
+
+    // The village: houses along its roads, and a church.
+    let colours = city.houses.len() as u64;
+    let mut built: Vec<Disc> = Vec::new();
+    for (x, y) in plots(net, index, rng, 18.0) {
+        if !inside(&[village], x, y, 0.0) {
+            continue;
+        }
+        if built.is_empty() && index.clearance(x, y) > 11.0 && inside(&[village], x, y, -60.0) {
+            steeple(city, world(x, y, 0.0));
+            built.push((x - 2.5, y, 15.0));
+        } else if !inside(&built[..built.len().min(1)], x, y, 7.0) && rng.below(8) > 0 {
+            let k = rng.below(colours) as usize;
+            let size = (9.0 + rng.next_f64() as f32 * 3.0, 7.5);
+            city.house(rng, world(x, y, 0.0), size, k);
+            built.push((x, y, 8.0));
+        }
+    }
+    let cell = 18.0;
+    let mut y = y0;
+    while y < y1 {
+        let mut x = x0;
+        while x < x1 {
+            let (jx, jy) = (x + (rng.next_f64() - 0.5) * 9.0, y + (rng.next_f64() - 0.5) * 9.0);
+            let roll = rng.next_f64();
+            x += cell;
+            let clear = index.clearance(jx, jy);
+            let base = world(jx, jy, 0.0);
+            if inside(&[village], jx, jy, 0.0) {
+                if clear > 2.5 && roll < 0.35 && !inside(&built, jx, jy, 1.0) {
+                    city.tree(rng, base);
+                }
+            } else if clear > 2.5 && !inside(&farms, jx, jy, 2.0) {
+                let trees = if wooded(jx, jy) { 3 } else { u64::from(roll < 0.05) };
+                for _ in 0..trees {
+                    let (tx, ty) = (jx + (rng.next_f64() - 0.5) * 16.0, jy + (rng.next_f64() - 0.5) * 16.0);
+                    if index.clearance(tx, ty) > 2.0 && !inside(&[village], tx, ty, 0.0) {
+                        city.tree(rng, world(tx, ty, 0.0));
+                    }
+                }
+            }
+        }
+        y += cell;
+    }
+
+    // Hills all round, beyond where anybody can drive.
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    for k in 0..26 {
+        let angle = (f64::from(k) + rng.next_f64() * 0.6) / 26.0 * std::f64::consts::TAU;
+        let r = 150.0 + rng.next_f64() * 110.0;
+        let (far_x, far_y) = ((x1 - x0) / 2.0 * 1.42 + r, (y1 - y0) / 2.0 * 1.42 + r);
+        let at = world(cx + angle.cos() * far_x, cy + angle.sin() * far_y, -1.0);
+        let h = 24.0 + rng.next_f64() as f32 * 42.0;
+        land.hills.prism(at, r as f32, r as f32 * 0.55, h * 0.65, 11);
+        land.hills.prism(at + Vec3::Y * h * 0.65, r as f32 * 0.55, 0.0, h * 0.35, 11);
+    }
+}
+
+/// Close enough to the roads for somebody to live there.
+fn inside_area(net: &RoadNetwork, x: f64, y: f64) -> bool {
+    let (x0, _, x1, y1) = net.grid;
+    x > x0 - 90.0 && x < x1 + 90.0 && y > net.expressway_y - 90.0 && y < y1 + 90.0
+}
+
+/// A red barn with a pitched roof, its ridge along x.
+fn barn(land: &mut Land, base: Vec3) {
+    let (w, d, h) = (14.0, 9.0, 4.6);
+    land.barns.cuboid(base, Vec3::new(w, h, d), 0.0);
+    land.barns.hull(base, &[(-d / 2.0, h, w / 2.0), (d / 2.0, h, w / 2.0), (0.0, h + 3.2, w / 2.0)]);
+    for side in [-1.0, 1.0] {
+        let edge = side * (d / 2.0 + 0.5);
+        let half = w / 2.0 + 0.5;
+        land.barn_roofs
+            .hull(base, &[(edge, h - 0.35, half), (edge, h - 0.1, half), (0.0, h + 3.5, half), (0.0, h + 3.25, half)]);
+    }
+}
+
+fn steeple(city: &mut CityParts, base: Vec3) {
+    let white = 2; // in the houses' palette
+    let walls = &mut city.houses[white];
+    walls.cuboid(base, Vec3::new(15.0, 6.0, 8.0), 0.0);
+    walls.hull(base, &[(-4.0, 6.0, 7.5), (4.0, 6.0, 7.5), (0.0, 9.6, 7.5)]);
+    let tower = base - Vec3::X * 9.5;
+    walls.cuboid(tower, Vec3::new(4.4, 13.0, 4.4), 0.0);
+    for side in [-1.0, 1.0] {
+        let edge = side * 4.5;
+        city.roof_tiles.hull(base, &[(edge, 5.6, 7.9), (edge, 5.85, 7.9), (0.0, 9.95, 7.9), (0.0, 9.7, 7.9)]);
+    }
+    city.roof_tiles.prism(tower + Vec3::Y * 13.0, 3.2, 0.0, 8.0, 4);
+    city.glaze(base, (15.0, 8.0), (1.0, 5.0), Facade::Punched);
+}
+
+/// The viaducts: deck, parapets and pillars. The lanes on top are drawn with all the others.
+pub fn viaducts(net: &RoadNetwork, concrete: &mut MeshParts, dark: &mut MeshParts) {
+    const HALF: f64 = LANE_WIDTH * 2.0 + SHOULDER;
+    const THICK: f64 = 1.1;
+    for road in &net.roads {
+        let Some(deck) = road.deck.as_ref().filter(|_| road.kind == RoadKind::Expressway) else { continue };
+        let side = (deck.along.1, -deck.along.0);
+        let at = |d: f64, off: f64, h: f64| {
+            let (x, y) = (deck.from.0 + deck.along.0 * d, deck.from.1 + deck.along.1 * d);
+            world(x + side.0 * off, y + side.1 * off, h as f32)
+        };
+        let step = 4.0;
+        let n = ((deck.length() - JUNCTION_HALF) / step) as usize;
+        for k in 0..n {
+            let (d0, d1) = (JUNCTION_HALF + k as f64 * step, JUNCTION_HALF + (k + 1) as f64 * step);
+            let (h0, h1) = (deck.height(d0), deck.height(d1));
+            // Near the ground it's a ramp with solid sides.
+            let foot = |h: f64| if h < 3.0 { -0.1 } else { h - THICK };
+            let inside = (at(d0, 0.0, h0 - 0.5) + at(d1, 0.0, h1 - 0.5)) / 2.0;
+            let quad = |parts: &mut MeshParts, [a, b, c, d]: [Vec3; 4], inside: Vec3| {
+                parts.tri(a, b, c, inside);
+                parts.tri(a, c, d, inside);
+            };
+            quad(dark, [at(d0, -HALF, h0), at(d0, HALF, h0), at(d1, HALF, h1), at(d1, -HALF, h1)], inside);
+            let (f0, f1) = (foot(h0).min(foot(h1)), foot(h1).min(foot(h0)));
+            if f0 > 0.0 {
+                let below = inside + Vec3::Y * 0.2;
+                quad(concrete, [at(d0, -HALF, f0), at(d0, HALF, f0), at(d1, HALF, f1), at(d1, -HALF, f1)], below);
+            }
+            let wall = if h0.max(h1) > 0.6 { 0.85 } else { 0.0 };
+            for s in [-1.0, 1.0] {
+                let (inner, outer) = (s * HALF, s * (HALF + 0.35));
+                let post = (at(d0, (inner + outer) / 2.0, h0) + at(d1, (inner + outer) / 2.0, h1)) / 2.0;
+                let (t0, t1) = (h0 + wall, h1 + wall);
+                quad(concrete, [at(d0, outer, f0), at(d1, outer, f1), at(d1, outer, t1), at(d0, outer, t0)], post);
+                quad(concrete, [at(d0, inner, f0), at(d1, inner, f1), at(d1, inner, t1), at(d0, inner, t0)], post);
+                quad(concrete, [at(d0, inner, t0), at(d1, inner, t1), at(d1, outer, t1), at(d0, outer, t0)], post);
+            }
+        }
+        // Pillars, wherever no other road is in the way.
+        let others = RoadIndex::of(net, |lane| lane.is_connector() || net.roads[lane.road].deck.as_ref() != Some(deck));
+        let mut d = 30.0;
+        while d < deck.length() - 20.0 {
+            let h = deck.height(d);
+            if h > 3.4 {
+                // A little further along, if it has to be.
+                let clear = |d: f64, off: f64| {
+                    let p = at(d, off, 0.0);
+                    others.clearance(f64::from(p.x), f64::from(-p.z)) > 0.6
+                };
+                let spot = [0.0, 5.0, -5.0, 9.0, -9.0].iter().map(|e| d + e).find(|&e| clear(e, -5.0) && clear(e, 5.0));
+                if let Some(e) = spot {
+                    for off in [-5.0, 5.0] {
+                        concrete.prism(at(e, off, 0.0), 0.7, 0.7, (deck.height(e) - THICK) as f32, 8);
+                    }
+                    let size = if side.0 != 0.0 { Vec3::new(13.0, 0.8, 1.6) } else { Vec3::new(1.6, 0.8, 13.0) };
+                    concrete.cuboid(at(e, 0.0, deck.height(e) - THICK - 0.75), size, 0.0);
+                }
+            }
+            d += 27.0;
+        }
+    }
+}
+
+/// Whether there's a deck above (or at) this place, too low for a lamp post below it.
+pub fn under_a_deck(net: &RoadNetwork, x: f64, y: f64) -> bool {
+    net.roads.iter().filter_map(|r| r.deck.as_ref()).any(|deck| {
+        let d = deck.distance(x, y);
+        let side = (x - deck.from.0) * deck.along.1 - (y - deck.from.1) * deck.along.0;
+        (0.0..deck.length()).contains(&d) && side.abs() < LANE_WIDTH * 2.0 + SHOULDER + 2.0
+    })
+}

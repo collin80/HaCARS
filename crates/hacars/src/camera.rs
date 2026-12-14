@@ -181,7 +181,7 @@ fn pick(
         .cars
         .iter()
         .filter_map(|v| {
-            let p = world(v.x, v.y, 0.8);
+            let p = world(v.x, v.y, v.z as f32 + 0.8);
             let screen = camera.world_to_viewport(transform, p).ok()?;
             let d = screen.distance(up);
             (d < PICK_RADIUS).then(|| (v.id, d + transform.translation().distance(p) * 0.01))
@@ -236,7 +236,7 @@ fn update_camera(
     };
     let target = focus.target(&latest).and_then(|id| latest.view(id));
     let (car_pos, car_rot) = match target {
-        Some(v) => (world(v.x, v.y, 0.0), heading_rotation(v.heading)),
+        Some(v) => (world(v.x, v.y, v.z as f32), heading_rotation(v.heading)),
         None => (world(latest.car.x, latest.car.y, 0.0), heading_rotation(latest.car.heading)),
     };
     let dt = time.delta_secs();

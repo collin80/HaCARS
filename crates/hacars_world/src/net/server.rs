@@ -370,7 +370,7 @@ fn enter(hello: &Hello, stream: &TcpStream, me: &Connection) -> Result<(u64, Arc
             evicted = state.teams.remove(&oldest);
         }
         let net = Arc::new(RoadNetwork::city(1));
-        let sim = SimHandle::spawn(Session::new(net, 1, 1, TRAFFIC), Vec::new());
+        let sim = SimHandle::spawn(Session::new(net, 1.into(), 1, TRAFFIC), Vec::new());
         state.teams.insert(team_name.clone(), Team { sim, places: Vec::new(), empty: None });
     }
     let team = state.teams.get_mut(&team_name).expect("it's there by now");

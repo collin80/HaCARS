@@ -126,7 +126,7 @@ mod tests {
     }
 
     fn played(name: &str, at: u64) -> Progress {
-        Progress { played: at, ..Progress::fresh(name, Some(1)) }
+        Progress { played: at, ..Progress::fresh(name, Some(1.into())) }
     }
 
     #[test]

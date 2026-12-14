@@ -10,16 +10,23 @@ use super::act3_tests::Play;
 use super::data::{Campaign, Check, Goal, TimeOfDay};
 use super::grade::{Verdict, grade_signal};
 use super::progress::{KESTREL, PlayerSignal};
+use crate::sim::cities::{City, CityType};
 use crate::sim::scenario::{GETAWAY_SECS, Scenario};
 use crate::sim::world::CarId;
+
+/// Cities of the other types, `n` of each, with a seed.
+fn elsewhere(n: u64) -> impl Iterator<Item = (City, u64)> {
+    let kinds = CityType::ALL.into_iter().filter(|&kind| kind != CityType::Harbor);
+    kinds.flat_map(move |kind| (0..n).map(move |k| (City::new(kind, k), k)))
+}
 
 /// The speed on each tap agrees with the radar gun on the blue sedan's only.
 #[test]
 fn whos_who() {
     let layout = kestrel_merlin();
     let (message, speed) = layout.find(Semantic::VehicleSpeed).unwrap();
-    for seed in 0..12 {
-        let mut p = Play::start("a4-whos-who", seed);
+    for (city, seed) in (0..12).map(|seed| (City::from(1), seed)).chain(elsewhere(4)) {
+        let mut p = Play::start_in(city, "a4-whos-who", seed, 1);
         let target = p.world.target().unwrap();
         let views = p.world.views();
         let blue: Vec<_> = views.iter().filter(|v| v.look.describe() == "blue sedan").map(|v| v.id).collect();
@@ -44,7 +51,7 @@ fn whos_who() {
         }
         for (id, off) in off {
             let matches = if id == target { off < 1.0 } else { off > 8.0 };
-            assert!(matches, "seed {seed}: tap {id} (target {target}) was up to {off:.1} km/h off");
+            assert!(matches, "{city:?}, seed {seed}: tap {id} (target {target}) was up to {off:.1} km/h off");
         }
     }
 }
@@ -80,8 +87,8 @@ fn odometer_hunt() {
 /// promised time, and really does end up on the expressway.
 #[test]
 fn getaway_car_behaves_as_described() {
-    for seed in 0..40 {
-        let mut p = Play::start("a4-getaway", seed);
+    for (city, seed) in (0..40).map(|seed| (City::from(1), seed)).chain(elsewhere(15)) {
+        let mut p = Play::start_in(city, "a4-getaway", seed, 1);
         let target = p.world.target().unwrap();
         let roster = p.world.roster().to_vec();
         assert_eq!(roster.len(), 4);
@@ -94,15 +101,15 @@ fn getaway_car_behaves_as_described() {
             for v in p.world.views().iter().filter(|v| roster.contains(&v.id)) {
                 let in_town = !v.place.contains("Expressway") && !v.place.contains("Ramp");
                 if v.speed_kph > 60.0 && in_town {
-                    assert_eq!(v.id, target, "seed {seed}: an innocent car speeds");
+                    assert_eq!(v.id, target, "{city:?}, seed {seed}: an innocent car speeds");
                     speeding += u32::from(t < GETAWAY_SECS as f64);
                 }
             }
             escaped = p.world.target_escaped().then_some(t);
-            assert!(t < 900.0, "seed {seed}: never left town");
+            assert!(t < 900.0, "{city:?}, seed {seed}: never left town");
         }
-        assert!(speeding > 100, "seed {seed}: over 60 km/h for only {speeding} of 24000 steps");
-        assert!(escaped.unwrap() > GETAWAY_SECS as f64, "seed {seed}: left early, at {escaped:?}");
+        assert!(speeding > 100, "{city:?}, seed {seed}: over 60 km/h for only {speeding} of 24000 steps");
+        assert!(escaped.unwrap() > GETAWAY_SECS as f64, "{city:?}, seed {seed}: left early, at {escaped:?}");
     }
 }
 

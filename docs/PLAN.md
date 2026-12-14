@@ -488,6 +488,14 @@ hacars/
   - `HACARS_INPUT` can `drag`.
   - Dragging has been tried with a real mouse, and is fine.
   - Players who haven't finished Act 1 find its later missions locked until they've done this one, as with *Honk*. Finished missions stay open.
+- **2026-12-13: types of city.** The one layout was plain, so there are three more: *Suburbs*, *Country* and *Expressway crossing*. The old one is now *Harbor city*, and every number of it is the same city as before (compared lane by lane for 30 of them).
+  - `sim/cities.rs` holds a street plan for each type. Roads can bend, junctions can be off the grid, and an expressway can be a row or a column of it, with only its ends at street level.
+  - The crossing expressways are on viaducts. The traffic still knows no heights: a `Deck` gives the height for a place on the road, and `CarView` carries it to the graphics. They have no ramps between them; one changes over through the city.
+  - Junctions can have stop signs. Cars stop, and then go one at a time, with the turn going round.
+  - The type is chosen with the city's number, for a game and for the sandbox, and `--city-type` does it on the command line. Saves without one are harbor cities. The protocol is now version 4.
+  - Act 4's getaway and *Who's who* are tested in every type. Two texts no longer name the harbor or a red light.
+  - **Known, and older than this:** in about a third of all cities, two cars sometimes brush past each other where an expressway's lanes merge, or when leaving lights. It's in harbor cities too. Mending it changes how traffic drives everywhere.
+  - `HACARS_FOLLOW=Midtown` selects a car on that road.
 
 ---
 

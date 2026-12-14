@@ -21,6 +21,11 @@ use crate::settings::{Quality, Settings};
 use crate::sim::world::{Body, CarId, CarLook, CarView};
 use crate::sync::{FrameSet, Latest};
 
+/// How a car is turned: its heading, and nose up where the road climbs.
+fn attitude(car: &CarView) -> Quat {
+    heading_rotation(car.heading) * Quat::from_rotation_x((car.slope as f32).atan())
+}
+
 pub struct CarViewPlugin;
 
 impl Plugin for CarViewPlugin {
@@ -583,8 +588,8 @@ fn sync_cars(
         let model =
             models.0.entry(view.id).or_insert_with(|| spawn_model(&mut commands, &mut assets, &mut materials, view));
         if let Ok(mut t) = transforms.get_mut(model.root) {
-            t.translation = world(view.x, view.y, 0.0);
-            t.rotation = heading_rotation(view.heading);
+            t.translation = world(view.x, view.y, view.z as f32);
+            t.rotation = attitude(view);
         }
         for &pivot in &model.pivots {
             if let Ok(mut t) = transforms.get_mut(pivot) {
@@ -654,7 +659,7 @@ fn aim_headlights(
         .cars
         .iter()
         .filter(|v| models.0.get(&v.id).is_some_and(|m| m.shining))
-        .map(|v| (world(v.x, v.y, 0.0).distance_squared(camera.translation), v))
+        .map(|v| (world(v.x, v.y, v.z as f32).distance_squared(camera.translation), v))
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut near = near.into_iter().take(settings.quality.headlights());
@@ -665,8 +670,8 @@ fn aim_headlights(
         };
         visible.set_if_neq(Visibility::Visible);
         let (height, z) = assets.shapes[&car.look.body].front_lamp;
-        let ahead = heading_rotation(car.heading);
-        let lamp = world(car.x, car.y, 0.0) + ahead * Vec3::new(0.0, height, z - 0.1);
+        let ahead = attitude(car);
+        let lamp = world(car.x, car.y, car.z as f32) + ahead * Vec3::new(0.0, height, z - 0.1);
         // Dipped a little, like a low beam.
         *place = Transform::from_translation(lamp).looking_to(ahead * Vec3::new(0.0, -0.09, -1.0), Vec3::Y);
     }
@@ -685,7 +690,7 @@ fn place_markers(
     let (t, vis) = &mut *ring;
     match selected {
         Some(v) => {
-            t.translation = world(v.x, v.y, 0.09);
+            t.translation = world(v.x, v.y, v.z as f32 + 0.09);
             vis.set_if_neq(Visibility::Visible);
         }
         None => {

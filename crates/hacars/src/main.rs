@@ -29,6 +29,7 @@ use hacars_world::net::client::Login;
 use hacars_world::{mission, sim};
 use mission::progress::Progress;
 use saves::Slot;
+use sim::cities::{City, CityType};
 use sim::roads::RoadNetwork;
 use sim::scenario::{MissionCar, TRAFFIC};
 
@@ -51,6 +52,8 @@ OPTIONS:
     These go straight into the sandbox, with the save last played if there is one:
         --seed <N>      Random seed for traffic and bus timing (default 1)
         --city <N>      Which generated city to play in, whatever the save says
+        --city-type <TYPE>
+                        What kind of city: harbor, suburbs, country or crossing
         --traffic <N>   Cars driving around besides yours (default 40)
         --car <CAR>     Your car in the sandbox, whatever the settings say:
                         sparrow, merlin, or lanner (CAN FD)
@@ -64,6 +67,7 @@ struct Args {
     vcan: Vec<String>,
     seed: Option<u64>,
     city: Option<u64>,
+    city_type: Option<CityType>,
     traffic: Option<usize>,
     car: Option<MissionCar>,
     connect: Option<String>,
@@ -76,6 +80,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         vcan: vec!["vcan0".into()],
         seed: None,
         city: None,
+        city_type: None,
         traffic: None,
         car: None,
         connect: None,
@@ -100,6 +105,11 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--no-bridge" => args.vcan = Vec::new(),
             "--seed" => args.seed = Some(number("--seed", it.next())?),
             "--city" => args.city = Some(number("--city", it.next())?),
+            "--city-type" => {
+                let v = it.next().ok_or("--city-type needs a value")?;
+                let kinds = CityType::ALL.map(CityType::id).join(", ");
+                args.city_type = Some(CityType::parse(&v).ok_or(format!("unknown city type {v:?} ({kinds})"))?);
+            }
             "--car" => {
                 let v = it.next().ok_or("--car needs a value")?;
                 let car = MissionCar::parse(&v).ok_or(format!("unknown car {v:?} (sparrow, merlin or lanner)"))?;
@@ -139,7 +149,11 @@ fn main() -> AppExit {
     let notice = (!notes.is_empty()).then(|| notes.join("\n\n"));
 
     // Scripts, and whoever says what they want to play, skip the title screen.
-    let asked = args.seed.is_some() || args.city.is_some() || args.traffic.is_some() || args.car.is_some();
+    let asked = args.seed.is_some()
+        || args.city.is_some()
+        || args.city_type.is_some()
+        || args.traffic.is_some()
+        || args.car.is_some();
     let join = args.connect.map(|server| {
         let pick = |given: Option<String>, last: &str, usual: &str| {
             given.unwrap_or_else(|| if last.is_empty() { usual.into() } else { last.into() })
@@ -151,8 +165,9 @@ fn main() -> AppExit {
     });
     let scripted = ["HACARS_MISSION", "HACARS_SHOTS", "HACARS_FPS"].iter().any(|v| std::env::var_os(v).is_some());
     let last = (!list.is_empty()).then(|| list.remove(0)).map(|(n, save)| (Slot::Save(n), save));
-    let save_city = last.as_ref().and_then(|(_, save)| save.city);
-    let city = args.city.or(save_city).unwrap_or(settings.city);
+    let usual = City::new(settings.city_type, settings.city);
+    let mut city = last.as_ref().and_then(|(_, save)| save.city()).unwrap_or(usual);
+    (city.kind, city.number) = (args.city_type.unwrap_or(city.kind), args.city.unwrap_or(city.number));
     let save = ((asked || scripted) && join.is_none()).then(|| {
         last.unwrap_or_else(|| {
             let kept = saves_dir.as_deref().ok().and_then(|dir| saves::sandbox(dir).ok());
@@ -160,7 +175,7 @@ fn main() -> AppExit {
         })
     });
     let (seed, traffic) = (args.seed.unwrap_or(1), args.traffic.unwrap_or(TRAFFIC));
-    let net = Arc::new(RoadNetwork::city(city));
+    let net = Arc::new(RoadNetwork::new(city));
     let connector = online::Connector::new(args.vcan);
     let (link, sim) = connector.local(Arc::clone(&net), city, seed, traffic);
 

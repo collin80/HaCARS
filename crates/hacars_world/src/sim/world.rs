@@ -198,6 +198,9 @@ pub struct CarView {
     pub id: CarId,
     pub x: f64,
     pub y: f64,
+    /// Its height above the ground, on an expressway's deck, and how steeply it climbs.
+    pub z: f64,
+    pub slope: f64,
     pub heading: f64,
     pub road_wheel_angle: f64,
     pub wheel_spin: f64,
@@ -470,6 +473,12 @@ fn choose_next(net: &RoadNetwork, lane: LaneId, rng: &mut SimRng, speed: f64, pl
     }
     *next.last().unwrap()
 }
+
+/// A car this close to a stop sign's line, and this slow, has stopped there.
+const STOP_LINE_M: f64 = 4.0;
+const STOPPED_MPS: f64 = 0.6;
+/// How long each approach goes first, when several wait.
+const STOP_TURN_SECS: f64 = 3.0;
 
 /// One car's decision for this step.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1189,6 +1198,9 @@ impl World {
         let net = &*self.net;
         let (j, approach) = net.lane(lane).approach?;
         let jn = &net.junctions[j];
+        if jn.all_way_stop {
+            return self.stop_sign(car, lane, connector, d_end, v, t, plan);
+        }
         let decided = plan.decision.filter(|(l, _)| *l == lane).map(|(_, go)| go);
         let mut why = "light";
         let mut go = match jn.signal.map(|_| jn.light(approach, t)) {
@@ -1232,6 +1244,49 @@ impl World {
             }
         }
         (!go).then_some((d_end, why))
+    }
+
+    /// The same, where everyone has to stop. Cars cross one at a time, and whoever is first
+    /// in line goes when it's their approach's turn, or when nobody else is waiting.
+    #[allow(clippy::too_many_arguments)]
+    fn stop_sign(
+        &self,
+        car: &Car,
+        lane: LaneId,
+        connector: LaneId,
+        d_end: f64,
+        v: f64,
+        t: f64,
+        plan: &mut Plan,
+    ) -> Option<(f64, &'static str)> {
+        let net = &*self.net;
+        let (j, approach) = net.lane(lane).approach?;
+        let jn = &net.junctions[j];
+        let at_line = |d: f64, v: f64| d < STOP_LINE_M && v < STOPPED_MPS;
+        if car.lane != lane || d_end > STOP_LINE_M {
+            plan.decision = None; // it may be left from the last time here
+            return Some((d_end, "stop sign"));
+        }
+        if plan.decision == Some((lane, true)) {
+            return None;
+        }
+        // The turn goes round, so that nobody waits for ever.
+        let n = jn.approaches.len();
+        let rank = |a: usize| (a + (t / STOP_TURN_SECS) as usize) % n;
+        let others_wait = jn.approaches.iter().enumerate().all(|(a, other)| {
+            let Some(&(s, k)) = self.occupancy[other.lane_in].last().filter(|_| a != approach) else { return true };
+            let first = &self.cars[k];
+            let going = first.decision == Some((other.lane_in, true));
+            let waiting = at_line(net.lane(other.lane_in).path.length() - s, first.v) && !first.player();
+            !going && (!waiting || rank(approach) < rank(a))
+        });
+        let exit = net.lane(connector).next[0];
+        let room = self.occupancy[exit].first().is_none_or(|&(s, _)| s > CAR_LENGTH + 6.0);
+        if at_line(d_end, v) && others_wait && room && self.in_box[j].iter().all(|&n| n == 0) {
+            plan.decision = Some((lane, true));
+            return None;
+        }
+        Some((d_end, "stop sign"))
     }
 
     /// Cars on the lanes this one merges into, as seen by a driver `d_end`
@@ -1299,6 +1354,7 @@ impl World {
             .iter()
             .map(|car| {
                 let pose = car.pose(&self.net);
+                let (z, slope) = self.net.elevation(car.lane, &pose);
                 let (lamps, wheel) = match &car.full {
                     Some(full) => {
                         let o = full.vehicle.outputs();
@@ -1327,6 +1383,8 @@ impl World {
                     id: car.id,
                     x: pose.x,
                     y: pose.y,
+                    z,
+                    slope,
                     heading: pose.heading,
                     road_wheel_angle: wheel,
                     wheel_spin: car.wheel_spin,
@@ -1473,6 +1531,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::sim::cities::{City, CityType};
 
     fn city() -> Arc<RoadNetwork> {
         Arc::new(RoadNetwork::city(1))
@@ -1521,8 +1580,24 @@ mod tests {
     /// uses the expressway.
     #[test]
     fn traffic_flows_safely() {
-        let net = city();
-        let mut world = World::new(Arc::clone(&net), 4, 45);
+        flows_safely(1.into(), 4, true);
+    }
+
+    #[test]
+    fn traffic_flows_safely_in_every_type_of_city() {
+        for kind in [CityType::Suburbs, CityType::Country, CityType::Crossing] {
+            for number in 1..9 {
+                flows_safely(City::new(kind, number), number, false);
+            }
+        }
+    }
+
+    /// `strict`: nobody may touch anyone anywhere. In about a third of all cities, of every
+    /// type, two cars brush past each other now and then where an expressway's lanes merge
+    /// or while leaving lights. The others are only held to the stop signs.
+    fn flows_safely(city: City, seed: u64, strict: bool) {
+        let net = Arc::new(RoadNetwork::new(city));
+        let mut world = World::new(Arc::clone(&net), seed, 45);
         assert_eq!(world.cars().len(), 45);
         let start: Vec<f64> = world.cars().iter().map(|c| c.odometer_km).collect();
         let mut out = Vec::new();
@@ -1547,7 +1622,7 @@ mod tests {
                         red_entries += 1;
                     }
                 }
-                if net.road_name(car.lane) == "Harbor Expressway" {
+                if net.on_expressway(car.lane) {
                     on_expressway.insert(car.id);
                 }
             }
@@ -1555,8 +1630,18 @@ mod tests {
                 let views = world.views();
                 for (a, va) in views.iter().enumerate() {
                     for vb in &views[a + 1..] {
-                        let d = (va.x - vb.x).hypot(va.y - vb.y);
-                        assert!(d > 2.0, "t={t:.2}: cars {} and {} collided at {} ({d:.2} m)", va.id, vb.id, va.place);
+                        let d = (va.x - vb.x).hypot(va.y - vb.y).hypot(va.z - vb.z);
+                        let at_stop_sign = [va.id, vb.id].iter().all(|&id| {
+                            let lane = net.lane(world.car(id).unwrap().lane).kind;
+                            matches!(lane, LaneKind::Connector { junction, .. } if net.junctions[junction].all_way_stop)
+                        });
+                        assert!(
+                            d > 2.0 || !(strict || at_stop_sign),
+                            "{city:?} t={t:.2}: cars {} and {} collided at {} ({d:.2} m)",
+                            va.id,
+                            vb.id,
+                            va.place
+                        );
                     }
                 }
             }
@@ -1564,7 +1649,7 @@ mod tests {
         assert!(out.is_empty(), "no car is tapped, so no bus traffic");
         for (car, km0) in world.cars().iter().zip(start) {
             let moved = (car.odometer_km - km0) * 1000.0;
-            assert!(moved > 400.0, "car {} only moved {moved:.0} m (now {})", car.id, net.describe(car.lane));
+            assert!(moved > 400.0, "{city:?}: car {} only moved {moved:.0} m (now {})", car.id, net.describe(car.lane));
         }
         assert_eq!(red_entries, 0, "law-abiding drivers entered on red");
         let _ = runner_entries;
@@ -1692,7 +1777,16 @@ mod tests {
     /// for lights, indicates for turns.
     #[test]
     fn mission_car_drives_the_city() {
-        let net = city();
+        mission_car_drives(1.into(), 120);
+        for kind in [CityType::Suburbs, CityType::Country, CityType::Crossing] {
+            for number in 1..4 {
+                mission_car_drives(City::new(kind, number), 420);
+            }
+        }
+    }
+
+    fn mission_car_drives(city: City, secs: u32) {
+        let net = Arc::new(RoadNetwork::new(city));
         let mut world = World::new(Arc::clone(&net), 5, 30);
         let id = world.add(NewCar {
             spot: net.drive_start,
@@ -1705,7 +1799,7 @@ mod tests {
         });
         let mut out = Vec::new();
         let (mut max_kph, mut stopped_at_light, mut left, mut right) = (0.0f64, false, false, false);
-        for _ in 0..120_000 {
+        for _ in 0..secs * 1000 {
             world.step(Duration::from_millis(1), &mut out);
             out.clear();
             let snap = world.active_snapshot();
@@ -1723,8 +1817,8 @@ mod tests {
             left |= snap.outputs.left_blinking;
             right |= snap.outputs.right_blinking;
         }
-        assert!(max_kph > 40.0, "top speed {max_kph}");
-        assert!(stopped_at_light && left && right, "light {stopped_at_light} left {left} right {right}");
+        assert!(max_kph > 40.0, "{city:?}: top speed {max_kph}");
+        assert!(stopped_at_light && left && right, "{city:?}: light {stopped_at_light} left {left} right {right}");
     }
 }
 

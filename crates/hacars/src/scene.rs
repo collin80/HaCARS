@@ -20,11 +20,15 @@ use bevy::render::render_resource::PrimitiveTopology;
 use vehicle_sim::rng::SimRng;
 
 use crate::daylight::{AfterDark, Sun};
+use crate::sim::cities::CityType;
 use crate::sim::geom::{Path, Pose2};
 use crate::sim::roads::{
-    Dir, JUNCTION_HALF, LANE_WIDTH, LaneKind, Light, RoadKind, RoadNetwork, SIDEWALK_WIDTH, STREET_HALF_WIDTH,
+    Dir, JUNCTION_HALF, LANE_WIDTH, Lane, LaneId, LaneKind, Light, RoadKind, RoadNetwork, SIDEWALK_WIDTH,
+    STREET_HALF_WIDTH,
 };
 use crate::sync::{FrameSet, Latest, NetRes};
+
+mod places;
 
 const HALF_LANE: f64 = LANE_WIDTH / 2.0;
 /// Expressway shoulder, right of the outer lane.
@@ -90,7 +94,8 @@ impl MeshParts {
         if length <= 0.0 {
             return;
         }
-        let step = if path.min_radius().is_some() { 1.0 } else { length };
+        // Gentle bends need fewer pieces.
+        let step = path.min_radius().map_or(length, |r| (r / 25.0).clamp(1.0, 4.0));
         let n = (length / step).ceil().max(1.0) as usize;
         let base = self.positions.len() as u32;
         for i in 0..=n {
@@ -107,6 +112,14 @@ impl MeshParts {
             let (l0, r0, l1, r1) = (base + 2 * i, base + 2 * i + 1, base + 2 * i + 2, base + 2 * i + 3);
             // Counter-clockwise seen from above.
             self.indices.extend([l0, r0, l1, r0, r1, l1]);
+        }
+    }
+
+    /// Lifts everything added since `first` onto the deck of `lane`'s road.
+    fn lift(&mut self, first: usize, net: &RoadNetwork, lane: LaneId) {
+        for p in &mut self.positions[first..] {
+            let at = Pose2::new(f64::from(p[0]), f64::from(-p[2]), 0.0);
+            p[1] += net.elevation(lane, &at).0 as f32;
         }
     }
 
@@ -254,6 +267,18 @@ impl MeshParts {
         self.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
     }
 
+    /// An upright eight-sided plate, such as a stop sign's.
+    fn octagon(&mut self, centre: Vec3, normal: Vec3, radius: f32) {
+        let u = Vec3::Y.cross(normal).normalize();
+        let corner = |k: i32| {
+            let (sin, cos) = ((k as f32 + 0.5) / 8.0 * TAU).sin_cos();
+            centre + (u * cos + Vec3::Y * sin) * radius
+        };
+        for k in 0..8 {
+            self.tri(centre, corner(k), corner(k + 1), centre - normal);
+        }
+    }
+
     /// A round pool of light on the ground, fading to nothing at its rim.
     fn light_pool(&mut self, centre: Vec3, radius: f32) {
         const SIDES: u32 = 14;
@@ -390,6 +415,9 @@ fn spawn_environment(
         MeshMaterial3d(flat(&mut materials, Color::srgb(0.42, 0.50, 0.36))),
         Transform::from_translation(world(cx, cy, 0.0)),
     ));
+    if !net.0.kind.by_the_sea() {
+        return;
+    }
     // The quay, then the harbour south of the expressway.
     let quay = net.0.expressway_y - (LANE_WIDTH * 2.0 + SHOULDER + 1.0);
     let mut concrete = MeshParts::default();
@@ -408,6 +436,35 @@ fn spawn_environment(
     ));
 }
 
+/// How far a country road's asphalt goes on beyond its edge line.
+const VERGE: f64 = 0.4;
+
+/// One lane of an expressway or a ramp. On a deck its markings need more pieces, to follow
+/// the slope.
+fn expressway_lane(net: &RoadNetwork, lane: &Lane, deck: bool, [asphalt, white, yellow]: [&mut MeshParts; 3]) {
+    let p = &lane.path;
+    let len = p.length();
+    let strip = |parts: &mut MeshParts, (s0, s1): (f64, f64), across: (f64, f64), height: f32| {
+        let n = if deck { ((s1 - s0) / 4.0).ceil().max(1.0) as usize } else { 1 };
+        let at = |k: usize| s0 + (s1 - s0) * k as f64 / n as f64;
+        for k in 0..n {
+            parts.strip(p, (at(k), at(k + 1)), across, height);
+        }
+    };
+    strip(asphalt, (0.0, len), (HALF_LANE + 0.05, -HALF_LANE - SHOULDER), ROAD_Y);
+    if lane.lane_line_left {
+        white.dashes(p, (62.0, len - 62.0), (HALF_LANE + 0.06, HALF_LANE - 0.06), 3.0, 9.0);
+    } else {
+        strip(yellow, (0.0, len), (HALF_LANE - 0.06, HALF_LANE - 0.18), MARK_Y);
+    }
+    if lane.yield_to.is_empty() && net.roads[lane.road].kind == RoadKind::Ramp {
+        strip(white, (0.0, len), (-HALF_LANE - 0.1, -HALF_LANE - 0.22), MARK_Y);
+    }
+    if !lane.yield_to.is_empty() {
+        strip(white, (60.0, len - 60.0), (-HALF_LANE - 0.1, -HALF_LANE - 0.22), MARK_Y);
+    }
+}
+
 fn spawn_roads(
     mut commands: Commands,
     net: Res<NetRes>,
@@ -420,11 +477,34 @@ fn spawn_roads(
     let mut white = MeshParts::default();
     let mut yellow = MeshParts::default();
 
-    for lane in &net.lanes {
+    let mut gravel = MeshParts::default();
+    for (id, lane) in net.lanes.iter().enumerate() {
+        let country = net.roads[lane.road].kind == RoadKind::Country;
         if lane.is_connector() {
+            if net.kind == CityType::Country {
+                // No box there, only the ways across.
+                let width = HALF_LANE + VERGE;
+                asphalt.strip(&lane.path, (0.0, lane.path.length()), (width, -width), ROAD_Y);
+            }
             continue;
         }
         let p = &lane.path;
+        if net.roads[lane.road].deck.is_some() {
+            let first = [asphalt.positions.len(), white.positions.len(), yellow.positions.len()];
+            expressway_lane(net, lane, true, [&mut asphalt, &mut white, &mut yellow]);
+            for (parts, first) in [&mut asphalt, &mut white, &mut yellow].into_iter().zip(first) {
+                parts.lift(first, net, id);
+            }
+            continue;
+        }
+        if country {
+            let len = p.length();
+            asphalt.strip(p, (0.0, len), (HALF_LANE, -HALF_LANE - VERGE), ROAD_Y);
+            gravel.strip(p, (0.0, len), (-HALF_LANE - VERGE, -(STREET_HALF_WIDTH - HALF_LANE)), ROAD_Y);
+            white.strip(p, (0.0, len), (-HALF_LANE + 0.05, -HALF_LANE - 0.07), MARK_Y);
+            yellow.dashes(p, (2.0, len - 2.0), (HALF_LANE, HALF_LANE - 0.07), 3.0, 5.0);
+            continue;
+        }
         let len = p.length();
         match net.roads[lane.road].kind {
             RoadKind::Street | RoadKind::Avenue => {
@@ -437,19 +517,9 @@ fn spawn_roads(
                 white.dashes(p, (1.0, len - 1.0), (-HALF_LANE + 0.06, -HALF_LANE - 0.06), 5.0, 1.0);
             }
             RoadKind::Expressway | RoadKind::Ramp => {
-                asphalt.strip(p, (0.0, len), (HALF_LANE + 0.05, -HALF_LANE - SHOULDER), ROAD_Y);
-                if lane.lane_line_left {
-                    white.dashes(p, (62.0, len - 62.0), (HALF_LANE + 0.06, HALF_LANE - 0.06), 3.0, 9.0);
-                } else {
-                    yellow.strip(p, (0.0, len), (HALF_LANE - 0.06, HALF_LANE - 0.18), MARK_Y);
-                }
-                if lane.yield_to.is_empty() && net.roads[lane.road].kind == RoadKind::Ramp {
-                    white.strip(p, (0.0, len), (-HALF_LANE - 0.1, -HALF_LANE - 0.22), MARK_Y);
-                }
-                if !lane.yield_to.is_empty() {
-                    white.strip(p, (60.0, len - 60.0), (-HALF_LANE - 0.1, -HALF_LANE - 0.22), MARK_Y);
-                }
+                expressway_lane(net, lane, false, [&mut asphalt, &mut white, &mut yellow]);
             }
+            RoadKind::Country => {}
         }
     }
 
@@ -458,6 +528,16 @@ fn spawn_roads(
     let r = STREET_HALF_WIDTH;
     for jn in &net.junctions {
         let (x, y) = (jn.x, jn.y);
+        if jn.signal.is_some() || jn.all_way_stop {
+            for a in &jn.approaches {
+                let p = &net.lanes[a.lane_in].path;
+                let len = p.length();
+                white.strip(p, (len - 0.5, len), (HALF_LANE, -HALF_LANE), MARK_Y + 0.003);
+            }
+        }
+        if net.kind == CityType::Country {
+            continue;
+        }
         asphalt.rect((x - h, y - h), (x + h, y + h), ROAD_Y);
         for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             let (ax, bx) = if sx > 0.0 { (x + r, x + h) } else { (x - h, x - r) };
@@ -473,7 +553,7 @@ fn spawn_roads(
                 walk.rect((cx - hx, cy - hy), (cx + hx, cy + hy), WALK_Y);
                 continue;
             }
-            if jn.signal.is_none() {
+            if jn.signal.is_none() && !jn.all_way_stop {
                 continue;
             }
             // Zebra crossing across the arm, in the box.
@@ -491,13 +571,6 @@ fn spawn_roads(
                 k += 1.1;
             }
         }
-        if jn.signal.is_some() {
-            for a in &jn.approaches {
-                let p = &net.lanes[a.lane_in].path;
-                let len = p.length();
-                white.strip(p, (len - 0.5, len), (HALF_LANE, -HALF_LANE), MARK_Y + 0.003);
-            }
-        }
     }
 
     let road = flat(&mut materials, Color::srgb(0.17, 0.17, 0.19));
@@ -508,6 +581,14 @@ fn spawn_roads(
     spawn_parts(&mut commands, &mut meshes, pavement, walk, false);
     spawn_parts(&mut commands, &mut meshes, paint_white, white, false);
     spawn_parts(&mut commands, &mut meshes, paint_yellow, yellow, false);
+    let stones = flat(&mut materials, Color::srgb(0.50, 0.47, 0.41));
+    spawn_parts(&mut commands, &mut meshes, stones, gravel, false);
+    let (mut concrete, mut surface) = (MeshParts::default(), MeshParts::default());
+    places::viaducts(net, &mut concrete, &mut surface);
+    let grey = flat(&mut materials, Color::srgb(0.60, 0.60, 0.58));
+    spawn_parts(&mut commands, &mut meshes, grey, concrete, true);
+    let dark = flat(&mut materials, Color::srgb(0.24, 0.24, 0.26));
+    spawn_parts(&mut commands, &mut meshes, dark, surface, false);
 }
 
 /// One lamp in a traffic-light head.
@@ -541,6 +622,26 @@ fn spawn_traffic_lights(
     };
     let mut metal = MeshParts::default();
     let lamp = meshes.add(Sphere::new(0.15).mesh().ico(1).expect("small icosphere"));
+    let (mut red, mut plates) = (MeshParts::default(), MeshParts::default());
+    for jn in net.0.junctions.iter().filter(|jn| jn.all_way_stop) {
+        for a in &jn.approaches {
+            let stop = net.0.lanes[a.lane_in].path.end();
+            let side = stop.shifted(-(STREET_HALF_WIDTH - HALF_LANE + 0.8));
+            let base = world(side.x, side.y, 0.0);
+            let (fx, fy) = stop.forward();
+            let to_driver = Vec3::new(-fx as f32, 0.0, fy as f32);
+            metal.prism(base, 0.05, 0.05, 2.9, 5);
+            plates.octagon(base + Vec3::Y * 2.5 + to_driver * 0.07, to_driver, 0.46);
+            red.octagon(base + Vec3::Y * 2.5 + to_driver * 0.08, to_driver, 0.41);
+            metal.octagon(base + Vec3::Y * 2.5 - to_driver * 0.06, -to_driver, 0.46);
+            // Too small to read, but it's what the sign says.
+            plates.panel(base + Vec3::Y * 2.5 + to_driver * 0.09, to_driver, 0.56, 0.16);
+        }
+    }
+    for (parts, (r, g, b)) in [(red, (0.75, 0.08, 0.08)), (plates, (0.93, 0.93, 0.93))] {
+        let m = flat(&mut materials, Color::srgb(r, g, b));
+        spawn_parts(&mut commands, &mut meshes, m, parts, false);
+    }
     for (j, jn) in net.0.junctions.iter().enumerate() {
         if jn.signal.is_none() {
             continue;
@@ -604,15 +705,22 @@ const MAX_CLEARANCE: f64 = 12.0;
 
 impl RoadIndex {
     fn new(net: &RoadNetwork) -> Self {
+        Self::of(net, |_| true)
+    }
+
+    /// Of some of the lanes, and all junctions.
+    fn of(net: &RoadNetwork, wanted: impl Fn(&Lane) -> bool) -> Self {
         let mut cells: HashMap<(i32, i32), Vec<Sample>> = HashMap::new();
         let mut add = |x: f64, y: f64, clear: f64| {
             cells.entry(((x / CELL).floor() as i32, (y / CELL).floor() as i32)).or_default().push((x, y, clear));
         };
-        for lane in &net.lanes {
+        for lane in net.lanes.iter().filter(|l| wanted(l)) {
             let clear = match lane.kind {
                 LaneKind::Connector { .. } => JUNCTION_HALF,
                 LaneKind::Road => match net.roads[lane.road].kind {
-                    RoadKind::Street | RoadKind::Avenue => STREET_HALF_WIDTH - HALF_LANE + SIDEWALK_WIDTH,
+                    RoadKind::Street | RoadKind::Avenue | RoadKind::Country => {
+                        STREET_HALF_WIDTH - HALF_LANE + SIDEWALK_WIDTH
+                    }
                     RoadKind::Expressway | RoadKind::Ramp => HALF_LANE + SHOULDER + 3.0,
                 },
             };
@@ -842,6 +950,53 @@ impl CityParts {
     }
 }
 
+/// Blocks of buildings, high ones in the middle, with trees in the gaps.
+fn fill_blocks(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mut CityParts) {
+    let (gx0, gy0, gx1, gy1) = net.grid;
+    let (cx, cy) = ((gx0 + gx1) / 2.0, (gy0 + gy1) / 2.0);
+    let (x_min, _, x_max, y_max) = extent(net);
+    let y_min = net.expressway_y + LANE_WIDTH * 2.0 + SHOULDER + 4.0;
+    let cell = 21.0;
+    let mut y = y_min;
+    while y < y_max {
+        let mut x = x_min;
+        while x < x_max {
+            let jx = x + (rng.next_f64() - 0.5) * 5.0;
+            let jy = y + (rng.next_f64() - 0.5) * 5.0;
+            let w = 9.0 + rng.next_f64() * 8.0;
+            let d = 8.0 + rng.next_f64() * 8.0;
+            let footprint = w.max(d) * 0.71;
+            let clear = index.clearance(jx, jy) - footprint;
+            let inside = jx > gx0 - 40.0 && jx < gx1 + 40.0 && jy > gy0 - 5.0 && jy < gy1 + 40.0;
+            let downtown = ((jx - cx) / (gx1 - gx0)).abs() < 0.3 && ((jy - cy) / (gy1 - gy0)).abs() < 0.35;
+            let roll = rng.next_f64();
+            if clear > 1.0 && inside && roll < if downtown { 0.9 } else { 0.7 } {
+                let base = world(jx, jy, 0.0);
+                let edge = !downtown && rng.below(5) < 2;
+                if edge {
+                    let k = rng.below(city.houses.len() as u64) as usize;
+                    city.house(rng, base, (w as f32 * 0.8, d as f32 * 0.8), k);
+                } else {
+                    let h = if downtown { 16.0 + rng.next_f64() * 34.0 } else { 7.0 + rng.next_f64() * 13.0 };
+                    let k = rng.below(city.walls.len() as u64) as usize;
+                    city.building(rng, base, (w as f32, d as f32, h as f32), k, downtown);
+                }
+            } else if index.clearance(jx, jy) > 2.5 && roll < 0.75 {
+                for _ in 0..1 + rng.below(3) {
+                    let tx = jx + (rng.next_f64() - 0.5) * 9.0;
+                    let ty = jy + (rng.next_f64() - 0.5) * 9.0;
+                    if index.clearance(tx, ty) < 2.0 || ty < y_min {
+                        continue;
+                    }
+                    city.tree(rng, world(tx, ty, 0.0));
+                }
+            }
+            x += cell;
+        }
+        y += cell;
+    }
+}
+
 fn spawn_city(
     mut commands: Commands,
     net: Res<NetRes>,
@@ -867,55 +1022,22 @@ fn spawn_city(
         ..default()
     };
 
-    let (gx0, gy0, gx1, gy1) = net.grid;
-    let (cx, cy) = ((gx0 + gx1) / 2.0, (gy0 + gy1) / 2.0);
-    let (x_min, _, x_max, y_max) = extent(net);
-    let y_min = net.expressway_y + LANE_WIDTH * 2.0 + SHOULDER + 4.0;
-    let cell = 21.0;
-    let mut y = y_min;
-    while y < y_max {
-        let mut x = x_min;
-        while x < x_max {
-            let jx = x + (rng.next_f64() - 0.5) * 5.0;
-            let jy = y + (rng.next_f64() - 0.5) * 5.0;
-            let w = 9.0 + rng.next_f64() * 8.0;
-            let d = 8.0 + rng.next_f64() * 8.0;
-            let footprint = w.max(d) * 0.71;
-            let clear = index.clearance(jx, jy) - footprint;
-            let inside = jx > gx0 - 40.0 && jx < gx1 + 40.0 && jy > gy0 - 5.0 && jy < gy1 + 40.0;
-            let downtown = ((jx - cx) / (gx1 - gx0)).abs() < 0.3 && ((jy - cy) / (gy1 - gy0)).abs() < 0.35;
-            let roll = rng.next_f64();
-            if clear > 1.0 && inside && roll < if downtown { 0.9 } else { 0.7 } {
-                let base = world(jx, jy, 0.0);
-                let edge = !downtown && rng.below(5) < 2;
-                if edge {
-                    let k = rng.below(house_palette.len() as u64) as usize;
-                    city.house(&mut rng, base, (w as f32 * 0.8, d as f32 * 0.8), k);
-                } else {
-                    let h = if downtown { 16.0 + rng.next_f64() * 34.0 } else { 7.0 + rng.next_f64() * 13.0 };
-                    let k = rng.below(palette.len() as u64) as usize;
-                    city.building(&mut rng, base, (w as f32, d as f32, h as f32), k, downtown);
-                }
-            } else if index.clearance(jx, jy) > 2.5 && roll < 0.75 {
-                for _ in 0..1 + rng.below(3) {
-                    let tx = jx + (rng.next_f64() - 0.5) * 9.0;
-                    let ty = jy + (rng.next_f64() - 0.5) * 9.0;
-                    if index.clearance(tx, ty) < 2.0 || ty < y_min {
-                        continue;
-                    }
-                    city.tree(&mut rng, world(tx, ty, 0.0));
-                }
-            }
-            x += cell;
-        }
-        y += cell;
+    let mut land = places::Land::default();
+    // These have dice of their own, by place. In the harbor city every number always had the same.
+    let mut own = SimRng::new(0xC17F ^ (net.grid.0.to_bits() ^ net.grid.3.to_bits().rotate_left(17)));
+    match net.kind {
+        CityType::Harbor => fill_blocks(net, &index, &mut rng, &mut city),
+        CityType::Crossing => fill_blocks(net, &index, &mut own, &mut city),
+        CityType::Suburbs => places::suburbs(net, &index, &mut own, &mut city, &mut land),
+        CityType::Country => places::country(net, &index, &mut own, &mut city, &mut land),
     }
+    land.spawn(&mut commands, &mut meshes, &mut materials);
 
     // Street lights along the right-hand pavement, and along the expressway.
     let mut poles = MeshParts::default();
     let mut bulbs = MeshParts::default();
     let mut pools = MeshParts::default();
-    for lane in &net.lanes {
+    for (id, lane) in net.lanes.iter().enumerate() {
         let (offset, every) = match (lane.kind, net.roads[lane.road].kind) {
             (LaneKind::Connector { .. }, _) => continue,
             (_, RoadKind::Street | RoadKind::Avenue) => (-(STREET_HALF_WIDTH - HALF_LANE + 0.7), 38.0),
@@ -927,15 +1049,19 @@ fn spawn_city(
         while s < len - 8.0 {
             let p: Pose2 = lane.path.pose_at(s);
             let foot = p.shifted(offset);
-            let base = world(foot.x, foot.y, 0.0);
+            s += every;
+            let high = net.elevation(id, &p).0 as f32;
+            if net.roads[lane.road].deck.is_none() && places::under_a_deck(net, foot.x, foot.y) {
+                continue;
+            }
+            let base = world(foot.x, foot.y, high);
             poles.prism(base, 0.09, 0.07, 6.0, 5);
             let arm = p.shifted(offset + 0.7);
-            poles.cuboid(world(arm.x, arm.y, 5.9), Vec3::new(1.4, 0.15, 0.3), p.heading as f32 + FRAC_PI_2);
+            poles.cuboid(world(arm.x, arm.y, high + 5.9), Vec3::new(1.4, 0.15, 0.3), p.heading as f32 + FRAC_PI_2);
             let head = p.shifted(offset + 1.2);
-            bulbs.cuboid(world(head.x, head.y, 5.82), Vec3::new(0.5, 0.08, 0.26), p.heading as f32 + FRAC_PI_2);
+            bulbs.cuboid(world(head.x, head.y, high + 5.82), Vec3::new(0.5, 0.08, 0.26), p.heading as f32 + FRAC_PI_2);
             let lit = p.shifted(offset + 2.0);
-            pools.light_pool(world(lit.x, lit.y, WALK_Y + 0.02), 11.0);
-            s += every;
+            pools.light_pool(world(lit.x, lit.y, high + WALK_Y + 0.02), if high > 0.0 { 7.0 } else { 11.0 });
         }
     }
 
@@ -989,6 +1115,7 @@ fn spawn_city(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::cities::City;
 
     #[test]
     fn buildings_stay_off_the_roads() {
@@ -1088,9 +1215,10 @@ mod tests {
         let first = count(&mut app);
         assert!(first.1 > 0);
         assert_eq!(count(&mut app), first, "built once");
-        for city in [2, 3, 1] {
-            app.insert_resource(NetRes(Arc::new(RoadNetwork::city(city))));
-            let lamps: usize = RoadNetwork::city(city)
+        let others = CityType::ALL.map(|kind| City::new(kind, 2));
+        for city in others.into_iter().chain([3.into(), 1.into()]) {
+            app.insert_resource(NetRes(Arc::new(RoadNetwork::new(city))));
+            let lamps: usize = RoadNetwork::new(city)
                 .junctions
                 .iter()
                 .filter(|j| j.signal.is_some())

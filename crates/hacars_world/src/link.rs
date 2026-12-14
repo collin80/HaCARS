@@ -19,6 +19,7 @@ use vehicle_sim::DriverInput;
 
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::session::{Failure, MissionState, SimControl};
+use crate::sim::cities::City;
 use crate::sim::scenario::MissionCar;
 use crate::sim::tester::{Exchange, Target};
 use crate::sim::transmit::{TxJob, TxJobView};
@@ -105,7 +106,7 @@ pub enum Command {
 /// What to play next, in which city.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Start {
-    pub city: u64,
+    pub city: City,
     /// For the traffic and the bus timing.
     pub seed: u64,
     /// Cars around besides the player's.
@@ -252,7 +253,7 @@ pub struct Update {
     pub run: u32,
     /// What's being played, in which city, and who started it.
     pub play: Play,
-    pub city: u64,
+    pub city: City,
     pub started_by: Option<ClientId>,
     /// Which of the clients this is for.
     pub you: ClientId,

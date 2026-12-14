@@ -163,7 +163,7 @@ fn play(address: &str, team: usize, client: usize, load: Load, stage: &Stage) ->
     if client == 0 {
         let progress = Progress { makes_seed: 1, ..Default::default() };
         let play = Play::Sandbox(MissionCar::Merlin);
-        send(order(Command::Start(Start { city: 1, seed: team as u64, traffic: TRAFFIC, progress, play })))?;
+        send(order(Command::Start(Start { city: 1.into(), seed: team as u64, traffic: TRAFFIC, progress, play })))?;
     }
     let mut asked = client != 0;
     let mut ready = false;

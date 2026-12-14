@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mission::data::TimeOfDay;
 use crate::scene::shadow_cascades;
+use crate::sim::cities::CityType;
 pub use crate::sim::scenario::MAX_TRAFFIC;
 use crate::sim::scenario::{MissionCar, TRAFFIC};
 use crate::store::{self, Loaded};
@@ -77,6 +78,7 @@ pub struct Settings {
     pub time: TimeOfDay,
     /// The sandbox's city. Each save has its own.
     pub city: u64,
+    pub city_type: CityType,
     /// Cars driving around in the sandbox, besides the player's.
     pub traffic: usize,
     /// The server joined last, and as whom.
@@ -97,6 +99,7 @@ impl Default for Settings {
             car: MissionCar::default(),
             time: TimeOfDay::default(),
             city: 1,
+            city_type: CityType::default(),
             traffic: TRAFFIC,
             server: String::new(),
             player: String::new(),

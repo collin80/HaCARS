@@ -20,6 +20,7 @@ use crate::mission::data::{Campaign, Check, Mission, Tool};
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::online::Online;
 use crate::saves::{self, Slot};
+use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
 use crate::sim::scenario::{MissionCar, TRAFFIC};
 use crate::sync::{FrameSet, Latest, NetRes, Sim};
@@ -33,7 +34,7 @@ pub struct GamePlugin {
     /// The player's car in the sandbox.
     pub car: MissionCar,
     /// The city that has been built already.
-    pub city: u64,
+    pub city: City,
     /// The save to go straight into. Without one, the game starts at the title screen.
     pub save: Option<(Slot, Progress)>,
     /// Something the player should know right away.
@@ -141,9 +142,9 @@ pub struct Game {
     /// The player's car in the sandbox.
     pub car: MissionCar,
     /// Which generated city to play in, from the next start on.
-    pub city: u64,
+    pub city: City,
     /// The one that's there now.
-    built_city: u64,
+    built_city: City,
     pub pending: Option<Start>,
     /// What the session has been asked to start, until it has.
     asked: Option<Start>,
@@ -213,7 +214,7 @@ impl Game {
     }
 
     /// The city that has been built.
-    pub fn city_shown(&self) -> u64 {
+    pub fn city_shown(&self) -> City {
         self.built_city
     }
 
@@ -250,7 +251,7 @@ impl Game {
         self.progress = Progress { played: saves::now(), ..progress }.with_makes();
         self.slot = Some(slot);
         self.opened = Some((self.progress.makes_seed, slot));
-        self.city = self.progress.city.unwrap_or(1);
+        self.city = self.progress.city().unwrap_or_default();
         self.pending = Some(start);
         self.save();
     }
@@ -580,7 +581,7 @@ pub fn follow(
     game.city = latest.city;
     if game.built_city != latest.city {
         // `scene.rs` sees the change and builds the rest of the city.
-        net.0 = Arc::new(RoadNetwork::city(latest.city));
+        net.0 = Arc::new(RoadNetwork::new(latest.city));
         game.built_city = latest.city;
     }
     if game.at_title {
@@ -640,8 +641,8 @@ mod tests {
             traffic: 0,
             free_traffic: 0,
             car: MissionCar::default(),
-            city: 1,
-            built_city: 1,
+            city: 1.into(),
+            built_city: 1.into(),
             pending: None,
             asked: None,
             opened: None,

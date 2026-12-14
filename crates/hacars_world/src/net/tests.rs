@@ -17,6 +17,7 @@ use crate::link::{Answer, DiagCommand, Link, LinkStatus, News, Play, Start, TapN
 use crate::mission::data::Campaign;
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::session::Session;
+use crate::sim::cities::{City, CityType};
 use crate::sim::roads::RoadNetwork;
 use crate::sim::scenario::MissionCar;
 use crate::sim::tester::Target;
@@ -50,7 +51,7 @@ fn wait(link: &NetLink, what: &str, mut right: impl FnMut(&Update) -> bool) -> U
 
 fn start(play: Play) -> Command {
     let progress = Progress { makes_seed: 1, ..Default::default() };
-    Command::Start(Start { city: 1, seed: 3, traffic: 5, progress, play })
+    Command::Start(Start { city: 1.into(), seed: 3, traffic: 5, progress, play })
 }
 
 fn heard(update: &Update, text: &str) -> bool {
@@ -65,7 +66,7 @@ fn a_team_plays_over_the_network() {
     assert_eq!(ann.update().play, Play::Nothing);
     ann.send(start(Play::Mission("a1-first-tap".into())));
     let mine = wait(&ann, "the mission", |u| u.mission.is_some());
-    assert_eq!((mine.started_by, mine.city), (Some(mine.you), 1));
+    assert_eq!((mine.started_by, mine.city), (Some(mine.you), 1.into()));
     let mut said = false;
     let his = wait(&ben, "the same mission", |u| {
         said |= u.news.iter().any(|n| matches!(n, News::Teammate(t) if t.starts_with("Ann started")));
@@ -131,7 +132,7 @@ fn every_frame_arrives_in_order() {
 /// What was on its way when the connection broke is sent again, once.
 #[test]
 fn frames_lost_on_the_way_are_sent_again() {
-    let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1, 1, 0);
+    let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1.into(), 1, 0);
     let me = session.join("Me");
     session.handle(me, start(Play::Sandbox(MissionCar::Sparrow)));
     let run = |session: &mut Session| {
@@ -345,7 +346,8 @@ fn nonsense(rng: &mut SimRng) -> Command {
                 3 => Play::Mission("a1-lights".into()),
                 _ => Play::Mission("a4-getaway".into()),
             };
-            let city = [0, 1, u64::MAX][rng.below(3) as usize];
+            let number = [0, 1, u64::MAX][rng.below(3) as usize];
+            let city = City::new(CityType::ALL[rng.below(4) as usize], number);
             Command::Start(Start { city, seed: u64::MAX, traffic: usize::MAX, progress, play })
         }
         1 => Command::Time(TimeCommand::SetSpeed(odd_f(rng))),
@@ -385,7 +387,7 @@ fn nonsense(rng: &mut SimRng) -> Command {
 fn nonsense_does_no_harm() {
     for seed in 0..6 {
         let mut rng = SimRng::new(seed);
-        let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1, seed, 5);
+        let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1.into(), seed, 5);
         let me = session.join("Me");
         let mut out = Vec::new();
         for _ in 0..1500 {
@@ -466,7 +468,7 @@ fn frames_from_real_tools_get_in() {
 #[test]
 #[ignore]
 fn bandwidth() {
-    let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1, 1, 40);
+    let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1.into(), 1, 40);
     let me = session.join("Me");
     let Command::Start(begin) = start(Play::Sandbox(MissionCar::Merlin)) else { unreachable!() };
     session.handle(me, Command::Start(Start { traffic: 40, ..begin }));

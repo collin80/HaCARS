@@ -263,7 +263,7 @@ fn hear_horn(
     let paused = latest.control.paused;
     let dt = if paused { 0.0 } else { time.delta_secs() };
     let on = ear.listen(car.map(|c| (c.id, c.horn)), dt);
-    let near = car.map_or(0.0, |c| nearness(world(c.x, c.y, 0.0).distance(camera.translation)));
+    let near = car.map_or(0.0, |c| nearness(world(c.x, c.y, c.z as f32).distance(camera.translation)));
 
     let mut busy = false;
     for (entity, mut honk, sink) in &mut sounding {
@@ -453,7 +453,7 @@ fn hear_car(
     if let Some(heard) = heard {
         engine.0.set(heard.rpm, heard.throttle);
     }
-    let near = car.map_or(0.0, |c| nearness(world(c.x, c.y, 0.0).distance(camera.translation)));
+    let near = car.map_or(0.0, |c| nearness(world(c.x, c.y, c.z as f32).distance(camera.translation)));
 
     if let Some(car) = car {
         let indicating = car.lamps.left || car.lamps.right;

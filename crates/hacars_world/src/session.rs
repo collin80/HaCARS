@@ -22,6 +22,7 @@ use crate::link::{
 use crate::mission::data::{Campaign, Check, Choice, Goal, Mission, semantic};
 use crate::mission::grade::{self, Verdict};
 use crate::mission::progress::PlayerSignal;
+use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
 use crate::sim::scenario::{Scenario, Setup};
 use crate::sim::transmit::Transmitter;
@@ -185,7 +186,7 @@ pub struct Session {
     run: u32,
     play: Play,
     started_by: Option<ClientId>,
-    city: u64,
+    city: City,
     /// The car that the mission is about, and that answers are graded against.
     subject: Option<CarId>,
     /// When the getaway car makes for the expressway. It stays known once it has.
@@ -214,7 +215,7 @@ pub struct Session {
 
 impl Session {
     /// Nothing but traffic, in the city `net`, which is number `city`.
-    pub fn new(net: Arc<RoadNetwork>, city: u64, seed: u64, traffic: usize) -> Self {
+    pub fn new(net: Arc<RoadNetwork>, city: City, seed: u64, traffic: usize) -> Self {
         Self {
             campaign: Campaign::load().unwrap_or_else(|e| panic!("built-in missions are broken: {e}")),
             world: World::new(net, seed, traffic),
@@ -631,7 +632,7 @@ impl Session {
             }
         };
         let net =
-            if start.city == self.city { Arc::clone(&self.world.net) } else { Arc::new(RoadNetwork::city(start.city)) };
+            if start.city == self.city { Arc::clone(&self.world.net) } else { Arc::new(RoadNetwork::new(start.city)) };
         self.city = start.city;
         self.world = match setup {
             Some(setup) => setup.build(&net, start.seed),
@@ -1022,9 +1023,9 @@ mod tests {
     /// The first client to join.
     const ME: ClientId = ClientId(1);
 
-    fn start(city: u64, play: Play) -> Command {
+    fn start(city: impl Into<City>, play: Play) -> Command {
         let progress = Progress { makes_seed: 1, ..Default::default() };
-        Command::Start(Start { city, seed: 1, traffic: 5, progress, play })
+        Command::Start(Start { city: city.into(), seed: 1, traffic: 5, progress, play })
     }
 
     fn news(session: &Session) -> &[News] {
@@ -1032,7 +1033,7 @@ mod tests {
     }
 
     fn playing(id: &str) -> Session {
-        let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1, 1, 0);
+        let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1.into(), 1, 0);
         assert_eq!(session.join("Me"), ME);
         session.handle(ME, start(1, Play::Mission(id.into())));
         assert!(session.mission.is_some(), "{id} exists");
@@ -1505,7 +1506,7 @@ mod tests {
     /// Whoever connects before a game has begun must not save the empty notebook.
     #[test]
     fn no_notebook_while_nothing_is_played() {
-        let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1, 1, 0);
+        let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1.into(), 1, 0);
         session.join("Me");
         assert!(session.update(ME).unwrap().notebook.is_none());
         session.handle(ME, start(1, Play::Nothing));

@@ -119,6 +119,32 @@ impl Path {
         seg.pose_at(s.max(0.0) - seg.start_s)
     }
 
+    /// The path `d` metres to the left (negative: right). Arcs have to be wider than that.
+    pub fn beside(&self, d: f64) -> Self {
+        let first = self.segments.first().map_or_else(Pose2::default, |s| s.start);
+        self.segments
+            .iter()
+            .fold(Self::builder(first.shifted(d)), |path, seg| match seg.shape {
+                Shape::Straight => path.straight(seg.length),
+                Shape::Arc { radius, angle } => path.arc(radius - d * angle.signum(), angle),
+            })
+            .build()
+    }
+
+    /// The same path from its end to its start.
+    pub fn reversed(&self) -> Self {
+        let end = self.end();
+        let start = Pose2::new(end.x, end.y, end.heading + std::f64::consts::PI);
+        self.segments
+            .iter()
+            .rev()
+            .fold(Self::builder(start), |path, seg| match seg.shape {
+                Shape::Straight => path.straight(seg.length),
+                Shape::Arc { radius, angle } => path.arc(radius, -angle),
+            })
+            .build()
+    }
+
     pub fn curvature_at(&self, s: f64) -> f64 {
         if s > self.length {
             return 0.0;

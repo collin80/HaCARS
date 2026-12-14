@@ -14,6 +14,7 @@ use hacars_world::session::Session;
 
 use crate::devtools::Shortcut;
 use crate::game::{Game, Start};
+use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
 use crate::sim::scenario::TRAFFIC;
 use crate::sync::{FrameSet, Latest, NetRes, Sim, pull};
@@ -49,7 +50,7 @@ impl Connector {
     }
 
     /// A session in this process, with nothing but traffic.
-    pub fn local(&self, net: Arc<RoadNetwork>, city: u64, seed: u64, traffic: usize) -> (LocalLink, SimHandle) {
+    pub fn local(&self, net: Arc<RoadNetwork>, city: City, seed: u64, traffic: usize) -> (LocalLink, SimHandle) {
         let sim = SimHandle::spawn(Session::new(net, city, seed, traffic), self.ifaces.clone());
         (sim.connect("You"), sim)
     }

@@ -150,7 +150,7 @@ Tip: slow time down with [ or pause with Space whenever you need to.",
                     prompt: "Define the vehicle speed signal (km/h) and submit it.",
                     check: FindSignal(["VehicleSpeed"]),
                     hints: [
-                        "Look for bytes that change smoothly with speed and freeze while the car waits at a red light.",
+                        "Look for bytes that change smoothly with speed and freeze while the car stands still.",
                         "It's in 1A4, the ABS message, in the first two bytes. Try both byte orders: which gives a smooth curve in the plot?",
                         "Big-endian, start bit 7, length 16. At 50 km/h the raw value is 5000, so the scale is 0.01.",
                     ],

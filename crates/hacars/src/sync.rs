@@ -16,6 +16,7 @@ use hacars_world::link::{
 use hacars_world::session::{MissionState, SimControl};
 
 use crate::camera::Focus;
+use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
 use crate::sim::tester::{Exchange, Target};
 use crate::sim::traffic::{BusMeter, CanLog, Diff, HISTORY, IdTable};
@@ -61,7 +62,7 @@ pub struct Latest {
     pub seat: Option<Seat>,
     /// What's being played and in which city.
     pub play: Play,
-    pub city: u64,
+    pub city: City,
     /// Where the session is.
     pub link: LinkStatus,
     /// Which game this is (see [`SimUpdate::run`]), and as which client.
@@ -191,7 +192,7 @@ impl Plugin for SyncPlugin {
             you: ClientId(0),
             seat: None,
             play: Play::Nothing,
-            city: 0,
+            city: 0.into(),
             link: LinkStatus::Local,
             run: None,
             entered: false,

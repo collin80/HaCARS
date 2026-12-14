@@ -272,11 +272,11 @@ mod tests {
 
     fn start(play: Play) -> Command {
         let progress = Progress { makes_seed: 1, ..Default::default() };
-        Command::Start(Start { city: 1, seed: 3, traffic: 5, progress, play })
+        Command::Start(Start { city: 1.into(), seed: 3, traffic: 5, progress, play })
     }
 
     fn playing(play: Play) -> Session {
-        let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1, 1, 0);
+        let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1.into(), 1, 0);
         let starter = session.join("Starter");
         session.handle(starter, start(play));
         session.leave(starter);

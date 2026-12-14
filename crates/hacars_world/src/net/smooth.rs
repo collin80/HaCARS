@@ -16,6 +16,8 @@ const MAX_INTERVAL: f64 = 0.2;
 struct Pose {
     x: f64,
     y: f64,
+    z: f64,
+    slope: f64,
     heading: f64,
     steering: f64,
     wheels: f64,
@@ -32,6 +34,8 @@ impl Pose {
         Pose {
             x: mix(self.x, to.x),
             y: mix(self.y, to.y),
+            z: mix(self.z, to.z),
+            slope: mix(self.slope, to.slope),
             heading: turn(self.heading, to.heading, t),
             steering: mix(self.steering, to.steering),
             wheels: turn(self.wheels, to.wheels, t),
@@ -66,6 +70,8 @@ impl Smoother {
             let to = Pose {
                 x: car.x,
                 y: car.y,
+                z: car.z,
+                slope: car.slope,
                 heading: car.heading,
                 steering: car.road_wheel_angle,
                 wheels: car.wheel_spin,
@@ -87,6 +93,7 @@ impl Smoother {
             let Some((from, to)) = self.cars.get(&car.id) else { continue };
             let pose = from.towards(to, part);
             (car.x, car.y, car.heading) = (pose.x, pose.y, pose.heading);
+            (car.z, car.slope) = (pose.z, pose.slope);
             (car.road_wheel_angle, car.wheel_spin) = (pose.steering, pose.wheels);
             if Some(car.id) == update.active {
                 (update.car.x, update.car.y, update.car.heading) = (pose.x, pose.y, pose.heading);

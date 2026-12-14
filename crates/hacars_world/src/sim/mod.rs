@@ -2,6 +2,7 @@
 //! unit-tested headlessly and reused by other front ends.
 
 pub mod autopilot;
+pub mod cities;
 pub mod geom;
 pub mod roads;
 pub mod scenario;
