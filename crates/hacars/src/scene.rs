@@ -2,7 +2,7 @@
 //! harbour, streets and junctions, the expressway, markings, traffic lights,
 //! buildings, trees and street lights.
 //!
-//! No asset files: everything is primitives, merged into one mesh per
+//! No asset files: the ground's textures are drawn in code (`surfaces.rs`), and everything is primitives, merged into one mesh per
 //! material, so a modest integrated GPU draws the whole city in a couple of
 //! dozen draw calls. Only the traffic-light lamps are separate entities,
 //! because they change colour.
@@ -29,6 +29,9 @@ use crate::sim::roads::{
 use crate::sync::{FrameSet, Latest, NetRes};
 
 mod places;
+mod surfaces;
+
+use surfaces::Surfaces;
 
 const HALF_LANE: f64 = LANE_WIDTH / 2.0;
 /// Expressway shoulder, right of the outer lane.
@@ -51,7 +54,7 @@ pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_sun)
+        app.add_systems(Startup, (spawn_sun, surfaces::draw_surfaces))
             .add_systems(Update, build_city().in_set(FrameSet::Start).after(crate::game::follow))
             .add_systems(Update, update_traffic_lights.in_set(FrameSet::Apply));
     }
@@ -105,14 +108,21 @@ impl MeshParts {
             self.positions.push(world(l.x, l.y, height).into());
             self.positions.push(world(r.x, r.y, height).into());
             self.normals.extend([[0.0, 1.0, 0.0]; 2]);
-            let v = (s / 4.0) as f32;
-            self.uvs.extend([[0.0, v], [1.0, v]]);
+            // In metres, across and along.
+            self.uvs.extend([[a as f32, s as f32], [b as f32, s as f32]]);
         }
         for i in 0..n as u32 {
             let (l0, r0, l1, r1) = (base + 2 * i, base + 2 * i + 1, base + 2 * i + 2, base + 2 * i + 3);
             // Counter-clockwise seen from above.
             self.indices.extend([l0, r0, l1, r0, r1, l1]);
         }
+    }
+
+    /// Lays the texture over everything from above, in metres, whatever the parts are. Then
+    /// there's no seam between them.
+    fn laid_from_above(mut self) -> Self {
+        self.uvs = self.positions.iter().map(|p| [p[0], p[2]]).collect();
+        self
     }
 
     /// Lifts everything added since `first` onto the deck of `lane`'s road.
@@ -138,7 +148,7 @@ impl MeshParts {
         for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
             self.positions.push(world(x, y, height).into());
             self.normals.push([0.0, 1.0, 0.0]);
-            self.uvs.push([x as f32 / 4.0, y as f32 / 4.0]);
+            self.uvs.push([x as f32, -y as f32]);
         }
         // Counter-clockwise seen from above (world +Y).
         self.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -407,13 +417,13 @@ fn spawn_environment(
     net: Res<NetRes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    surfaces: Res<Surfaces>,
 ) {
     let (cx, cy) = ((net.0.grid.0 + net.0.grid.2) / 2.0, (net.0.grid.1 + net.0.grid.3) / 2.0);
     commands.spawn((
         Scenery,
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(3000.0, 3000.0))),
-        MeshMaterial3d(flat(&mut materials, Color::srgb(0.42, 0.50, 0.36))),
-        Transform::from_translation(world(cx, cy, 0.0)),
+        Mesh3d(meshes.add(surfaces::meadow(world(cx, cy, 0.0), 3000.0))),
+        MeshMaterial3d(surfaces.grass.clone()),
     ));
     if !net.0.kind.by_the_sea() {
         return;
@@ -436,6 +446,9 @@ fn spawn_environment(
     ));
 }
 
+/// How far the asphalt of one direction reaches into the other's. In a bend their edges
+/// don't quite meet, and grass would show between them.
+const OVERLAP: f64 = 0.05;
 /// How far a country road's asphalt goes on beyond its edge line.
 const VERGE: f64 = 0.4;
 
@@ -485,6 +498,7 @@ fn spawn_roads(
     net: Res<NetRes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    surfaces: Res<Surfaces>,
 ) {
     let net = &net.0;
     let mut asphalt = MeshParts::default();
@@ -518,7 +532,7 @@ fn spawn_roads(
         }
         if country {
             let len = p.length();
-            asphalt.strip(p, (0.0, len), (HALF_LANE, -HALF_LANE - VERGE), ROAD_Y);
+            asphalt.strip(p, (0.0, len), (HALF_LANE + OVERLAP, -HALF_LANE - VERGE), ROAD_Y);
             gravel.strip(p, (0.0, len), (-HALF_LANE - VERGE, -(STREET_HALF_WIDTH - HALF_LANE)), ROAD_Y);
             white.strip(p, (0.0, len), (-HALF_LANE + 0.05, -HALF_LANE - 0.07), MARK_Y);
             yellow.dashes(p, (2.0, len - 2.0), (HALF_LANE, HALF_LANE - 0.07), 3.0, 5.0);
@@ -528,7 +542,8 @@ fn spawn_roads(
         match net.roads[lane.road].kind {
             RoadKind::Street | RoadKind::Avenue => {
                 let kerb = -(STREET_HALF_WIDTH - HALF_LANE);
-                asphalt.strip(p, (0.0, len), (HALF_LANE, kerb), ROAD_Y);
+                // It goes on below the raised pavement, or grass shows under the kerb.
+                asphalt.strip(p, (0.0, len), (HALF_LANE + OVERLAP, kerb - SIDEWALK_WIDTH + 0.3), ROAD_Y);
                 walk.strip(p, (0.0, len), (kerb, kerb - SIDEWALK_WIDTH), WALK_Y);
                 // Each direction paints its half of the double yellow centre line.
                 yellow.strip(p, (0.0, len), (HALF_LANE - 0.06, HALF_LANE - 0.18), MARK_Y);
@@ -592,22 +607,18 @@ fn spawn_roads(
         }
     }
 
-    let road = flat(&mut materials, Color::srgb(0.17, 0.17, 0.19));
-    let pavement = flat(&mut materials, Color::srgb(0.62, 0.61, 0.58));
     let paint_white = flat(&mut materials, Color::srgb(0.92, 0.92, 0.88));
     let paint_yellow = flat(&mut materials, Color::srgb(0.90, 0.72, 0.18));
-    spawn_parts(&mut commands, &mut meshes, road, asphalt, false);
-    spawn_parts(&mut commands, &mut meshes, pavement, walk, false);
+    spawn_parts(&mut commands, &mut meshes, surfaces.asphalt.clone(), asphalt.laid_from_above(), false);
+    spawn_parts(&mut commands, &mut meshes, surfaces.paving.clone(), walk, false);
     spawn_parts(&mut commands, &mut meshes, paint_white, white, false);
     spawn_parts(&mut commands, &mut meshes, paint_yellow, yellow, false);
-    let stones = flat(&mut materials, Color::srgb(0.50, 0.47, 0.41));
-    spawn_parts(&mut commands, &mut meshes, stones, gravel, false);
+    spawn_parts(&mut commands, &mut meshes, surfaces.gravel.clone(), gravel.laid_from_above(), false);
     let (mut concrete, mut surface) = (MeshParts::default(), MeshParts::default());
     places::viaducts(net, &mut concrete, &mut surface);
     let grey = flat(&mut materials, Color::srgb(0.60, 0.60, 0.58));
     spawn_parts(&mut commands, &mut meshes, grey, concrete, true);
-    let dark = flat(&mut materials, Color::srgb(0.24, 0.24, 0.26));
-    spawn_parts(&mut commands, &mut meshes, dark, surface, false);
+    spawn_parts(&mut commands, &mut meshes, surfaces.deck.clone(), surface.laid_from_above(), false);
 }
 
 /// One lamp in a traffic-light head.
@@ -1025,6 +1036,7 @@ fn spawn_city(
     net: Res<NetRes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    surfaces: Res<Surfaces>,
 ) {
     let net = &net.0;
     let index = RoadIndex::new(net);
@@ -1054,7 +1066,7 @@ fn spawn_city(
         CityType::Suburbs => places::suburbs(net, &index, &mut own, &mut city, &mut land),
         CityType::Country => places::country(net, &index, &mut own, &mut city, &mut land),
     }
-    land.spawn(&mut commands, &mut meshes, &mut materials);
+    land.spawn(&mut commands, &mut meshes, &mut materials, &surfaces);
 
     // Street lights along the right-hand pavement, and along the expressway.
     let mut poles = MeshParts::default();
@@ -1232,7 +1244,10 @@ mod tests {
     fn another_city_replaces_the_old_one() {
         use std::sync::Arc;
         let mut app = App::new();
-        app.init_resource::<Assets<Mesh>>().init_resource::<Assets<StandardMaterial>>();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>();
+        app.add_systems(Startup, surfaces::draw_surfaces);
         app.insert_resource(NetRes(Arc::new(RoadNetwork::city(1)))).add_systems(Update, build_city());
         let count = |app: &mut App| {
             app.update();

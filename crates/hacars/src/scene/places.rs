@@ -21,9 +21,9 @@ pub struct Land {
 }
 
 /// Wheat, ploughed earth, rape in flower, young green, and mown grass.
-const CROPS: [(f32, f32, f32); 5] =
-    [(0.74, 0.66, 0.36), (0.42, 0.33, 0.24), (0.80, 0.75, 0.26), (0.36, 0.54, 0.28), (0.46, 0.60, 0.36)];
-const GRASS: usize = 4;
+pub const CROPS: [(f32, f32, f32); 5] =
+    [(0.74, 0.66, 0.36), (0.42, 0.33, 0.24), (0.80, 0.75, 0.26), (0.27, 0.43, 0.17), (0.32, 0.46, 0.18)];
+pub const GRASS: usize = 4;
 const FIELD_Y: f32 = 0.03;
 
 /// A disc on the ground that's free of roads, or will be kept free of buildings.
@@ -38,9 +38,15 @@ impl Land {
         self.ponds.prism(world(x, y, 0.0), r as f32, r as f32, 0.04, 20);
     }
 
-    pub fn spawn(self, commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) {
-        for (parts, (r, g, b)) in self.crops.into_iter().zip(CROPS) {
-            spawn_parts(commands, meshes, flat(materials, Color::srgb(r, g, b)), parts, false);
+    pub fn spawn(
+        self,
+        commands: &mut Commands,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+        surfaces: &Surfaces,
+    ) {
+        for (parts, material) in self.crops.into_iter().zip(&surfaces.crops) {
+            spawn_parts(commands, meshes, material.clone(), parts.laid_from_above(), false);
         }
         let water = materials.add(StandardMaterial {
             base_color: Color::srgb(0.20, 0.38, 0.50),
@@ -54,7 +60,7 @@ impl Land {
             (self.barns, (0.55, 0.17, 0.13), true),
             (self.barn_roofs, (0.40, 0.41, 0.43), true),
             (self.bales, (0.82, 0.71, 0.40), true),
-            (self.hills, (0.38, 0.48, 0.38), false),
+            (self.hills, (0.31, 0.45, 0.25), false),
         ] {
             spawn_parts(commands, meshes, flat(materials, Color::srgb(r, g, b)), parts, shadows);
         }

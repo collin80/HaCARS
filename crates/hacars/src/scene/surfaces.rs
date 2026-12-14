@@ -1,0 +1,292 @@
+//! What the ground is made of: grass, asphalt, paving, gravel and fields.
+//!
+//! The textures are drawn here, once, when the game starts. Each can be repeated without a
+//! seam, and has smaller versions of itself for the distance, or the road ahead would flicker.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::math::Affine2;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use vehicle_sim::rng::SimRng;
+
+/// The width and height of every texture.
+const SIZE: usize = 512;
+
+type Rgb = [f32; 3];
+
+const GRASS: Rgb = [0.25, 0.43, 0.13];
+const ASPHALT: Rgb = [0.115, 0.115, 0.125];
+/// Beside the lanes on a viaduct, where nobody drives.
+const DECK: Rgb = [0.17, 0.17, 0.18];
+const PAVING: Rgb = [0.60, 0.59, 0.56];
+const GRAVEL: Rgb = [0.47, 0.43, 0.36];
+
+/// The materials of the ground. Their meshes have texture coordinates in metres.
+#[derive(Resource, Clone)]
+pub struct Surfaces {
+    pub grass: Handle<StandardMaterial>,
+    pub asphalt: Handle<StandardMaterial>,
+    pub deck: Handle<StandardMaterial>,
+    pub paving: Handle<StandardMaterial>,
+    pub gravel: Handle<StandardMaterial>,
+    pub crops: [Handle<StandardMaterial>; super::places::CROPS.len()],
+}
+
+pub fn draw_surfaces(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let mut surface = |picture: Picture, metres: f32| {
+        materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(picture.into_image())),
+            uv_transform: Affine2::from_scale(Vec2::splat(1.0 / metres)),
+            perceptual_roughness: 1.0,
+            // Seen at a low angle, anything that shines is as bright as the sky.
+            reflectance: 0.08,
+            ..default()
+        })
+    };
+    let crops = std::array::from_fn(|i| {
+        let (r, g, b) = super::places::CROPS[i];
+        let color = [r, g, b];
+        if i == super::places::GRASS { surface(grass(color, 2), 7.0) } else { surface(field(color, i as u64), 9.0) }
+    });
+    commands.insert_resource(Surfaces {
+        grass: surface(grass(GRASS, 1), 9.0),
+        asphalt: surface(asphalt(ASPHALT, 3), 6.0),
+        deck: surface(asphalt(DECK, 4), 6.0),
+        paving: surface(paving(PAVING), 3.0),
+        gravel: surface(gravel(GRAVEL), 3.0),
+        crops,
+    });
+}
+
+/// Random values between -1 and 1 on a grid that repeats, with smooth ways between them.
+struct Noise {
+    cells: usize,
+    values: Vec<f32>,
+}
+
+impl Noise {
+    fn new(rng: &mut SimRng, cells: usize) -> Self {
+        Self { cells, values: (0..cells * cells).map(|_| rng.next_f64() as f32 * 2.0 - 1.0).collect() }
+    }
+
+    /// At `x` and `y` from 0 to 1, across the whole texture.
+    fn at(&self, x: f32, y: f32) -> f32 {
+        let (x, y) = (x * self.cells as f32, y * self.cells as f32);
+        let (cx, cy) = (x.floor(), y.floor());
+        let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+        let (tx, ty) = (smooth(x - cx), smooth(y - cy));
+        let (cx, cy) = (cx as usize, cy as usize);
+        let value = |dx: usize, dy: usize| self.values[(cy + dy) % self.cells * self.cells + (cx + dx) % self.cells];
+        let top = value(0, 0) + (value(1, 0) - value(0, 0)) * tx;
+        let bottom = value(0, 1) + (value(1, 1) - value(0, 1)) * tx;
+        top + (bottom - top) * ty
+    }
+}
+
+/// A texture while it's drawn.
+struct Picture(Vec<Rgb>);
+
+impl Picture {
+    /// `shade` gives each pixel's color, as how many times brighter than `color` it is.
+    fn new(color: Rgb, mut shade: impl FnMut(f32, f32) -> Rgb) -> Self {
+        let mut pixels = Vec::with_capacity(SIZE * SIZE);
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let by = shade(x as f32 / SIZE as f32, y as f32 / SIZE as f32);
+                pixels.push([0, 1, 2].map(|c| color[c] * by[c]));
+            }
+        }
+        Self(pixels)
+    }
+
+    /// Tints one pixel. What's beyond an edge comes in on the other side.
+    fn tint(&mut self, x: f32, y: f32, by: Rgb) {
+        let wrap = |v: f32| (v.floor() as i32).rem_euclid(SIZE as i32) as usize;
+        let pixel = &mut self.0[wrap(y) * SIZE + wrap(x)];
+        for c in 0..3 {
+            pixel[c] *= by[c];
+        }
+    }
+
+    fn into_image(self) -> Image {
+        let mut level = self.0;
+        let mut size = SIZE;
+        let mut data = Vec::new();
+        let mut levels = 0;
+        loop {
+            for p in &level {
+                data.extend(p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
+                data.push(255);
+            }
+            levels += 1;
+            if size == 1 {
+                break;
+            }
+            // Half as large: the mean of every four pixels, as light adds up.
+            let half = size / 2;
+            let mean = |x: usize, y: usize| {
+                let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| level[(2 * y + dy) * size + 2 * x + dx]);
+                [0, 1, 2]
+                    .map(|c| (four.iter().map(|p| p[c].clamp(0.0, 1.0).powf(2.2)).sum::<f32>() / 4.0).powf(1.0 / 2.2))
+            };
+            level = (0..half * half).map(|i| mean(i % half, i / half)).collect();
+            size = half;
+        }
+        let extent = Extent3d { width: SIZE as u32, height: SIZE as u32, depth_or_array_layers: 1 };
+        let mut image = Image::new_uninit(
+            extent,
+            TextureDimension::D2,
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        image.data = Some(data);
+        image.texture_descriptor.mip_level_count = levels;
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            address_mode_v: ImageAddressMode::Repeat,
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..default()
+        });
+        image
+    }
+}
+
+/// Blades over darker ground, in patches that are fresher or drier.
+fn grass(color: Rgb, seed: u64) -> Picture {
+    let mut rng = SimRng::new(seed);
+    let (patches, tufts) = (Noise::new(&mut rng, 7), Noise::new(&mut rng, 40));
+    let mut picture = Picture::new(color, |x, y| {
+        let light = 0.86 + 0.10 * tufts.at(x, y);
+        let dry = 0.07 * patches.at(x, y);
+        [light + 1.6 * dry, light + 0.3 * dry, light]
+    });
+    for _ in 0..9000 {
+        let mut roll = || rng.next_f64() as f32;
+        let (x, y, angle) = (roll() * SIZE as f32, roll() * SIZE as f32, roll() * std::f32::consts::TAU);
+        let (long, light, dry) = (4.0 + roll() * 7.0, 0.80 + roll() * 0.55, roll() * 0.12);
+        let (sin, cos) = angle.sin_cos();
+        for k in 0..long as u32 {
+            // Blades are lighter towards their tips.
+            let by = 1.0 + (light - 1.0) * (0.4 + 0.6 * k as f32 / long);
+            picture.tint(x + cos * k as f32, y + sin * k as f32, [by * (1.0 + dry), by, by * (1.0 - dry)]);
+        }
+    }
+    picture
+}
+
+/// Stones of many greys in tar, a little uneven.
+fn asphalt(color: Rgb, seed: u64) -> Picture {
+    let mut rng = SimRng::new(seed);
+    let (stains, grain) = (Noise::new(&mut rng, 6), Noise::new(&mut rng, 170));
+    Picture::new(color, |x, y| {
+        let stone = match rng.below(14) {
+            0 => 0.55 + rng.next_f64() as f32 * 0.5,
+            1 | 2 => -0.35,
+            _ => 0.0,
+        };
+        [0.97 + 0.07 * stains.at(x, y) + 0.20 * grain.at(x, y) + stone * 0.8; 3]
+    })
+}
+
+/// Slabs, four by four, each a little different, with dark joints.
+fn paving(color: Rgb) -> Picture {
+    let mut rng = SimRng::new(5);
+    let slabs: Vec<f32> = (0..16).map(|_| 0.93 + rng.next_f64() as f32 * 0.12).collect();
+    let grain = Noise::new(&mut rng, 130);
+    Picture::new(color, |x, y| {
+        let (x4, y4) = (x * 4.0, y * 4.0);
+        let edge = x4.fract().min(1.0 - x4.fract()).min(y4.fract()).min(1.0 - y4.fract());
+        let joint = if edge < 0.018 { 0.62 } else { 1.0 };
+        [(slabs[y4 as usize * 4 + x4 as usize] + 0.05 * grain.at(x, y)) * joint; 3]
+    })
+}
+
+fn gravel(color: Rgb) -> Picture {
+    let mut rng = SimRng::new(6);
+    let (stones, small) = (Noise::new(&mut rng, 90), Noise::new(&mut rng, 190));
+    Picture::new(color, |x, y| [0.98 + 0.26 * stones.at(x, y) + 0.2 * small.at(x, y); 3])
+}
+
+/// Earth or what grows on it, from far enough away that one can't tell the plants apart.
+fn field(color: Rgb, seed: u64) -> Picture {
+    let mut rng = SimRng::new(60 + seed);
+    let (patches, clumps, fine) = (Noise::new(&mut rng, 6), Noise::new(&mut rng, 50), Noise::new(&mut rng, 180));
+    Picture::new(color, |x, y| {
+        let light = 0.97 + 0.07 * patches.at(x, y) + 0.12 * clumps.at(x, y) + 0.14 * fine.at(x, y);
+        [light, light, light * 0.96]
+    })
+}
+
+/// Lawns and meadows as far as one can see, lighter here and darker there, so that nobody
+/// notices the texture repeating.
+pub fn meadow(centre: Vec3, size: f32) -> Mesh {
+    const CELLS: u32 = 170;
+    let mut rng = SimRng::new(9);
+    let (wide, narrow) = (Noise::new(&mut rng, 24), Noise::new(&mut rng, 75));
+    let (mut positions, mut colors, mut uvs, mut indices) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for row in 0..=CELLS {
+        for column in 0..=CELLS {
+            let (u, v) = (column as f32 / CELLS as f32, row as f32 / CELLS as f32);
+            let at = centre + Vec3::new((u - 0.5) * size, 0.0, (v - 0.5) * size);
+            positions.push([at.x, at.y, at.z]);
+            uvs.push([at.x, at.z]);
+            let (light, dry) = (0.90 + 0.13 * wide.at(u, v) + 0.12 * narrow.at(u, v), 0.10 * narrow.at(v, u));
+            colors.push([light + dry, light, light - 0.5 * dry, 1.0]);
+            if row < CELLS && column < CELLS {
+                let i = row * (CELLS + 1) + column;
+                let below = i + CELLS + 1;
+                indices.extend([i, below, i + 1, i + 1, below, below + 1]);
+            }
+        }
+    }
+    let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
+    Mesh::new(
+        bevy::render::render_resource::PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(bevy::mesh::Indices::U32(indices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mean(picture: &Picture) -> Rgb {
+        let n = picture.0.len() as f32;
+        [0, 1, 2].map(|c| picture.0.iter().map(|p| p[c].clamp(0.0, 1.0)).sum::<f32>() / n)
+    }
+
+    #[test]
+    fn the_road_stands_out_from_the_grass() {
+        let (road, lawn) = (mean(&asphalt(ASPHALT, 3)), mean(&grass(GRASS, 1)));
+        assert!(road.iter().all(|&c| c < 0.14), "dark: {road:?}");
+        assert!(lawn[1] > 1.5 * lawn[0] && lawn[1] > 2.5 * lawn[2], "green: {lawn:?}");
+        assert!(lawn[1] > 2.5 * road[1]);
+    }
+
+    #[test]
+    fn textures_repeat_without_a_seam_and_get_smaller() {
+        // The step from the last column to the first is like any other.
+        let noise = Noise::new(&mut SimRng::new(1), 6);
+        for k in 0..100 {
+            let y = k as f32 / 100.0;
+            assert!((noise.at(0.9999, y) - noise.at(0.0, y)).abs() < 0.01);
+        }
+        let image = gravel(GRAVEL).into_image();
+        assert_eq!(image.texture_descriptor.mip_level_count, 10);
+        let pixels: usize = (0..10).map(|k| (SIZE >> k) * (SIZE >> k)).sum();
+        assert_eq!(image.data.unwrap().len(), pixels * 4);
+    }
+}

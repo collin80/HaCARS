@@ -522,6 +522,9 @@ hacars/
   - Two flaws of the solid cars turned up and are mended: a tapped car that rolled back a hair took itself for the car ahead, and a driver who nudges in vain now backs off instead of pinning the other one to a wall.
   - A wild driver in 40 cities never jumped, stayed on the roads, and was back in lane within a minute of letting go. The network protocol is version 5.
   - **To check by hand:** how steering feels, and how the two sounds sound.
+- **2026-12-13: the road stands out from the grass.**
+  - Asphalt is darker and grass greener, and the ground has textures: grass, asphalt, paving slabs, gravel and fields. `scene/surfaces.rs` draws them when the game starts (512 pixels square, seamless, with mipmaps and anisotropic filtering), so there are still no files.
+  - Their meshes have texture coordinates in metres, seen from above, so lanes and junctions join without a seam. The meadow is also tinted in large patches, which hides the repetition.
 
 ---
 
