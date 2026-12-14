@@ -29,6 +29,9 @@ const SLOP: f64 = 0.01;
 /// The part of a car's motion that isn't along its lane.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Loose {
+    /// Where it is if its driver steers. Then it isn't bound to any lane, and `side` and `yaw`
+    /// only say how it is to the nearest.
+    pub free: Option<Pose2>,
     /// Metres left of where it would be on its lane.
     pub side: f64,
     /// Its heading, from the lane's.
@@ -55,7 +58,8 @@ impl Loose {
 
     /// Back on the lane, and not about to leave it again.
     pub fn recovered(&self, t: f64) -> bool {
-        t - self.touched > 0.5
+        self.free.is_none()
+            && t - self.touched > 0.5
             && self.side.abs() < 0.03
             && self.yaw.abs() < 0.015
             && self.slip.abs() < 0.1
@@ -73,15 +77,36 @@ impl Loose {
         (lane + turn).clamp(-FULL_LOCK, FULL_LOCK)
     }
 
-    /// Moves it on by `dt` with the wheels turned for `curvature`, at speed `v` forwards, beside
-    /// a lane of curvature `lane`. Returns how far that is along the lane, and the new speed.
-    pub fn roll(&mut self, v: f64, curvature: f64, lane: f64, dt: f64) -> (f64, f64) {
-        self.spin += (v * curvature - self.spin).clamp(-SPIN_GRIP * dt, SPIN_GRIP * dt);
+    /// What the tyres do to its slide and spin in `dt`. Returns its new speed forwards.
+    fn tyres(&mut self, v: f64, curvature: f64, dt: f64) -> f64 {
+        // Too fast for the bend, the front wheels slip and it goes wide.
+        let most = GRIP * 1.1 / v.abs().max(0.1);
+        let turn = (v * curvature).clamp(-most, most);
+        self.spin += (turn - self.spin).clamp(-SPIN_GRIP * dt, SPIN_GRIP * dt);
         self.slip -= self.slip.clamp(-GRIP * dt, GRIP * dt);
         // It turns under its own momentum, which keeps its direction.
         let (sin, cos) = (self.spin * dt).sin_cos();
         let (v, slip) = (v * cos + self.slip * sin, self.slip * cos - v * sin);
         self.slip = slip;
+        v
+    }
+
+    /// The same for one whose driver steers: it moves over the map from `at`. Returns where to,
+    /// and its new speed.
+    pub fn drive(&mut self, at: Pose2, v: f64, curvature: f64, dt: f64) -> (Pose2, f64) {
+        let v = self.tyres(v, curvature, dt);
+        let heading = heading_delta(0.0, at.heading + self.spin * dt);
+        let (sin, cos) = heading.sin_cos();
+        let x = at.x + (v * cos - self.slip * sin) * dt;
+        let y = at.y + (v * sin + self.slip * cos) * dt;
+        (Pose2::new(x, y, heading), v)
+    }
+
+    /// Moves it on by `dt` with the wheels turned for `curvature`, at speed `v` forwards, beside
+    /// a lane of curvature `lane`. Returns how far that is along the lane, and the new speed.
+    pub fn roll(&mut self, v: f64, curvature: f64, lane: f64, dt: f64) -> (f64, f64) {
+        let v = self.tyres(v, curvature, dt);
+        let slip = self.slip;
         self.yaw += self.spin * dt;
         let (sin, cos) = self.yaw.sin_cos();
         let (along, across) = (v * cos - slip * sin, v * sin + slip * cos);

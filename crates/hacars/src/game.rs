@@ -405,6 +405,8 @@ pub struct DriverSeat {
     pub ui_brake: bool,
     pub ui_throttle: bool,
     pub ui_horn: bool,
+    /// The wheel was last turned with the keys, not with the slider.
+    pub by_keys: bool,
     /// What the session was told last. A car begins with the controls at rest.
     sent: DriverInput,
     /// The car it's in. Taking the wheel of another starts with that one's controls.
@@ -430,6 +432,25 @@ impl DriverSeat {
 const PEDAL_RATE: f64 = 2.5;
 const STEER_RATE_DEG: f64 = 240.0;
 const MAX_STEER_DEG: f64 = 540.0;
+/// A key is either pressed or not, so on the move it only turns the wheel as far as the tyres
+/// can take (m/s² sideways).
+const KEY_GRIP: f64 = 6.0;
+/// How fast the wheel goes back by itself at speed, when no key is held.
+const SELF_CENTRE_DEG: f64 = 400.0;
+
+/// Where the steering wheel is after `dt` with the keys pressed to the left (1), to the right
+/// (-1) or not at all (0), at `v` m/s. A standing car's stays where it's left.
+fn turn_wheel(deg: f64, turn: f64, v: f64, dt: f64) -> f64 {
+    use crate::sim::autopilot::steering_wheel_deg;
+    let most = if v < 1.5 { MAX_STEER_DEG } else { steering_wheel_deg(KEY_GRIP / (v * v)).min(MAX_STEER_DEG) };
+    let (aim, rate) = match turn {
+        0.0 => (0.0, SELF_CENTRE_DEG * (v / 5.0).min(1.0)),
+        // Straightening up is quicker than turning in.
+        _ if deg * turn < 0.0 => (turn * most, STEER_RATE_DEG * 2.0),
+        _ => (turn * most, STEER_RATE_DEG),
+    };
+    deg + (aim - deg).clamp(-rate * dt, rate * dt)
+}
 
 fn driver_keys(
     keys: Res<ButtonInput<KeyCode>>,
@@ -460,13 +481,23 @@ fn driver_keys(
     let ramp = |v: &mut f64, on: bool| *v = (*v + if on { PEDAL_RATE } else { -PEDAL_RATE * 2.0 } * dt).clamp(0.0, 1.0);
     ramp(&mut input.brake, held(KeyCode::ArrowDown) || seat.ui_brake);
     ramp(&mut input.throttle, held(KeyCode::ArrowUp) || seat.ui_throttle);
-    if held(KeyCode::ArrowLeft) {
-        input.steering_deg += STEER_RATE_DEG * dt;
+    let keep_lane = tapped(KeyCode::KeyK);
+    let turn = f64::from(i8::from(held(KeyCode::ArrowLeft)) - i8::from(held(KeyCode::ArrowRight)));
+    if turn != 0.0 {
+        seat.by_keys = true;
     }
-    if held(KeyCode::ArrowRight) {
-        input.steering_deg -= STEER_RATE_DEG * dt;
+    if !input.steers && (turn != 0.0 || keep_lane) {
+        if latest.car.speed_kph > 0.5 {
+            // From where the car had the wheel.
+            input.steering_deg = latest.car.state.as_ref().map_or(0.0, |s| s.steering_deg);
+        }
+        (input.steers, seat.by_keys) = (true, true);
+    } else if keep_lane {
+        input.steers = false;
     }
-    input.steering_deg = input.steering_deg.clamp(-MAX_STEER_DEG, MAX_STEER_DEG);
+    if input.steers && seat.by_keys {
+        input.steering_deg = turn_wheel(input.steering_deg, turn, latest.car.speed_kph / 3.6, dt);
+    }
 
     // Whoever switches to another window mustn't leave it honking.
     // (The button says so again in every frame it's drawn.)
@@ -658,6 +689,21 @@ mod tests {
             team_news: None,
             requests: Vec::new(),
         }
+    }
+
+    #[test]
+    fn keys_turn_the_wheel_and_let_it_go_back() {
+        let hold = |mut deg: f64, turn: f64, v: f64, secs: f64| {
+            for _ in 0..(secs * 60.0) as u32 {
+                deg = turn_wheel(deg, turn, v, 1.0 / 60.0);
+            }
+            deg
+        };
+        assert!((hold(0.0, 1.0, 0.0, 10.0) - MAX_STEER_DEG).abs() < 1e-9, "to the end while parked");
+        assert_eq!(hold(120.0, 0.0, 0.0, 5.0), 120.0, "and there it stays");
+        let (town, fast) = (hold(0.0, -1.0, 8.0, 5.0), hold(0.0, -1.0, 30.0, 5.0));
+        assert!(town < -150.0 && fast < -5.0 && fast > -30.0, "{town} {fast}");
+        assert_eq!(hold(town, 0.0, 8.0, 2.0), 0.0, "it goes back on the move");
     }
 
     #[test]

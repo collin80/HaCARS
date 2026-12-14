@@ -513,7 +513,15 @@ hacars/
   - Reversing no longer ends at the start of the lane. A car goes back the way it came.
   - Traffic mustn't crash by itself, so two old flaws at lights had to go. Who gets a green waits for cars that can't stop any more, and who goes straight on minds a car ahead that turns off. Over 24 cities of each type for five minutes, nobody touched anybody with 45 cars, and one pair did with 110.
   - Tests ram cars, knock them about at random and drive recklessly. In a sweep of 64 cities with 75 knocks each, everybody got back to their lane and drove on.
-  - **Left:** the steering wheel still doesn't steer, so the player hits only what's on the car's own way. Buildings and lamp posts aren't solid, and crashes make no sound.
+  - **Left:** buildings and lamp posts aren't solid.
+- **2026-12-13: the player steers, and crashes can be heard.**
+  - The car keeps its lane until somebody turns the wheel (`DriverInput::steers`), and again after **Keep lane** (K). So the parked missions are as they were, and one can drive while looking at the console. While the car steers itself, the wheel really turns, and the bus shows it.
+  - A steered car is free on the map (`Loose::free`). Every 10 ms it looks for the nearest lane at its height (`find_lane`), only so that others, the HUD and the parapets know where it is. Others brake for it on the wrong side too. It can go wherever there's road or pavement; the edge beyond that is still invisible.
+  - Arrow keys turn the wheel only as far as the tyres can take at that speed, and it goes back by itself on the move. The slider has no such limits. Too fast for a bend, a car goes wide.
+  - `KnockView` counts the hits on a car and says how hard the last one was. `audio.rs` plays `crash.wav` or `bump.wav` for anybody's crash, by strength and distance from the camera. `scripts/make-sounds.py` makes both.
+  - Two flaws of the solid cars turned up and are mended: a tapped car that rolled back a hair took itself for the car ahead, and a driver who nudges in vain now backs off instead of pinning the other one to a wall.
+  - A wild driver in 40 cities never jumped, stayed on the roads, and was back in lane within a minute of letting go. The network protocol is version 5.
+  - **To check by hand:** how steering feels, and how the two sounds sound.
 
 ---
 

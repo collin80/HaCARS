@@ -121,6 +121,7 @@ fn parse_input(spec: &str) -> Option<VecDeque<(f32, Deed)>> {
             "B" => KeyCode::KeyB,
             "D" => KeyCode::KeyD,
             "H" => KeyCode::KeyH,
+            "K" => KeyCode::KeyK,
             "P" => KeyCode::KeyP,
             _ => return None,
         })
@@ -237,7 +238,11 @@ impl Plugin for DevToolsPlugin {
         if let Ok(road) = std::env::var("HACARS_FOLLOW") {
             app.insert_resource(Follow(road)).add_systems(Update, follow_on);
         }
-        if let Some(script) = std::env::var("HACARS_INPUT").ok().and_then(|s| parse_input(&s)) {
+        let input = std::env::var("HACARS_INPUT").ok();
+        if input.as_deref().is_some_and(|s| parse_input(s).is_none()) {
+            eprintln!("HACARS_INPUT ignored: there's a key or an action in it that isn't known");
+        }
+        if let Some(script) = input.and_then(|s| parse_input(&s)) {
             app.insert_resource(Script(script)).add_systems(First, act);
         }
         let Ok(spec) = std::env::var("HACARS_SHOTS") else {

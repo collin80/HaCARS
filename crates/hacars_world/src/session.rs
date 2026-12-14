@@ -531,7 +531,7 @@ impl Session {
         if self.in_sandbox() {
             self.world.release_wheel();
         } else if let Some(input) = self.world.player_input().cloned() {
-            self.world.set_player_input(DriverInput { throttle: 0.0, brake: 0.0, horn: false, ..input });
+            self.world.set_player_input(DriverInput { throttle: 0.0, brake: 0.0, horn: false, steers: false, ..input });
         }
         self.tell_others(who, "left the driver's seat");
     }

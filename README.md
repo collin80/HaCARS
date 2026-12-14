@@ -50,12 +50,13 @@ On Linux, sound needs the ALSA development files to build: `libasound2-dev` on D
 | Tab / Esc | Select the next tapped car / go back to the one in the console |
 | Esc with nothing selected | The pause menu |
 
-In parked missions you're in the driver's seat. In the sandbox, **Take the wheel** (bottom left) puts you in the seat of the selected car, which must be tapped, and **Leave it** hands it back to the autopilot. You work the pedals and everything else; the car keeps to its lane by itself and goes straight on where it can. Cars are solid: drive into one and you push it, spin it or bounce off, by weight and speed. Nothing breaks, and the speed on the bus jumps with the car. Afterwards its driver steers back to the lane.
+In parked missions you're in the driver's seat. In the sandbox, **Take the wheel** (bottom left) puts you in the seat of the selected car, which must be tapped, and **Leave it** hands it back to the autopilot. The car keeps to its lane by itself and goes straight on where it can, until you turn the wheel. Then you steer, wherever there's road or pavement, also on the wrong side. **Keep lane** (K) has the car find its lane again. Cars are solid: drive into one and you push it, spin it or bounce off, by weight and speed. Nothing breaks, and the speed on the bus jumps with the car. Afterwards its driver steers back to the lane.
 
 | Key | Action |
 |---|---|
 | Down / Up (hold) | Brake / throttle |
 | Left / Right | Steer |
+| K | Keep lane: the car steers, or you do |
 | P R N D | Gear selector |
 | H | Headlights |
 | B (hold) | Horn |

@@ -107,10 +107,20 @@ pub(super) fn driver_seat(
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Steering");
-                    ui.add(egui::Slider::new(&mut input.steering_deg, 540.0..=-540.0).suffix("°").text("(Left/Right)"));
-                    if ui.small_button("Centre").clicked() {
-                        input.steering_deg = 0.0;
+                    // While the car steers, the slider shows what it does.
+                    let shown = latest.car.state.as_ref().filter(|_| !input.steers).map(|s| s.steering_deg);
+                    let mut deg = shown.unwrap_or(input.steering_deg).round();
+                    let slider = egui::Slider::new(&mut deg, 540.0..=-540.0).suffix("°").text("(Left/Right)");
+                    if ui.add(slider).changed() {
+                        (input.steering_deg, input.steers, seat.by_keys) = (deg, true, false);
                     }
+                    if ui.small_button("Centre").clicked() {
+                        (input.steering_deg, input.steers, seat.by_keys) = (0.0, true, false);
+                    }
+                    let mut keeps = !input.steers;
+                    ui.toggle_value(&mut keeps, "Keep lane (K)")
+                        .on_hover_text("The car follows its lane by itself until you turn the wheel");
+                    input.steers = !keeps;
                 });
                 ui.horizontal(|ui| {
                     ui.label("Gear");
@@ -136,8 +146,10 @@ pub(super) fn driver_seat(
                 });
                 // (Always there in the sandbox, so that the buttons stay under the mouse.)
                 if sandbox || latest.car.speed_kph > 0.5 {
-                    ui.small(if sandbox {
-                        "The car keeps to its lane. Mind the others: they brake for you, and if you hit them, you push them."
+                    ui.small(if sandbox && input.steers {
+                        "You steer. K has the car find its lane again."
+                    } else if sandbox {
+                        "The car keeps to its lane until you steer. Others brake for you, and if you hit them, you push them."
                     } else {
                         "You're rolling! Brake, then select P."
                     });

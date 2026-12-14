@@ -145,6 +145,41 @@ impl Path {
             .build()
     }
 
+    /// The place on the path nearest to a point: how far along it is, how far the point is to
+    /// the left of it, and how far it is past the path's end or before its start.
+    pub fn nearest(&self, x: f64, y: f64) -> (f64, f64, f64) {
+        let mut best = (f64::MAX, 0.0, 0.0, 0.0);
+        for seg in &self.segments {
+            let (dx, dy) = (x - seg.start.x, y - seg.start.y);
+            let d = match seg.shape {
+                Shape::Straight => {
+                    let (fx, fy) = seg.start.forward();
+                    dx * fx + dy * fy
+                }
+                Shape::Arc { radius, angle } => {
+                    let (lx, ly) = seg.start.left();
+                    let sign = angle.signum();
+                    // From the centre, how far round from the start.
+                    let (cx, cy) = (dx - lx * radius * sign, dy - ly * radius * sign);
+                    let from = (-ly * sign).atan2(-lx * sign);
+                    let round = ((cy.atan2(cx) - from) * sign).rem_euclid(TAU);
+                    let spare = TAU - angle.abs();
+                    // In the part of the circle that isn't there, the closer end counts.
+                    if round > angle.abs() + spare / 2.0 { 0.0 } else { round * radius }
+                }
+            };
+            let d = d.clamp(0.0, seg.length);
+            let p = seg.pose_at(d);
+            let (ex, ey) = (x - p.x, y - p.y);
+            let distance = ex.hypot(ey);
+            if distance < best.0 {
+                let ((fx, fy), (lx, ly)) = (p.forward(), p.left());
+                best = (distance, seg.start_s + d, ex * lx + ey * ly, (ex * fx + ey * fy).abs());
+            }
+        }
+        (best.1, best.2, best.3)
+    }
+
     pub fn curvature_at(&self, s: f64) -> f64 {
         if s > self.length {
             return 0.0;
@@ -297,5 +332,22 @@ mod tests {
         let p = Pose2::new(0.0, 0.0, 0.0).shifted(-1.75);
         assert!(close(p.y, -1.75, 1e-12), "right of an eastbound heading is south");
         assert!(close(heading_delta(0.1, TAU - 0.1), -0.2, 1e-12));
+    }
+
+    #[test]
+    fn the_nearest_place_is_found_on_straights_and_bends() {
+        let path = Path::builder(Pose2::new(3.0, -2.0, 0.7)).straight(30.0).arc(12.0, 4.0).arc(20.0, -1.2).build();
+        for (s, p) in path.sample(1.3) {
+            for side in [-3.0, 0.0, 2.5] {
+                let at = p.shifted(side);
+                let (s2, side2, beyond) = path.nearest(at.x, at.y);
+                assert!(
+                    (s - s2).abs() < 1e-6 && (side - side2).abs() < 1e-6 && beyond < 1e-6,
+                    "{s} {side}: {s2} {side2}"
+                );
+            }
+        }
+        let (s, side, beyond) = path.nearest(3.0 - 5.0 * 0.7f64.cos(), -2.0 - 5.0 * 0.7f64.sin());
+        assert!(s == 0.0 && side.abs() < 1e-9 && (beyond - 5.0).abs() < 1e-9);
     }
 }

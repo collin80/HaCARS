@@ -1,4 +1,4 @@
-//! What the player hears: the car on camera (engine, tyres, indicators, horn) and the
+//! What the player hears: the car on camera (engine, tyres, indicators, horn), crashes near it, and the
 //! console (clicks, right and wrong answers), with quiet music behind it.
 //!
 //! It must be the car **on camera**, never the viewed tap: in the fleet missions
@@ -21,7 +21,7 @@ use crate::engine_sound::{Controls, EngineSound};
 use crate::game::Game;
 use crate::scene::world;
 use crate::settings::Settings;
-use crate::sim::world::{Body, CarId, EngineView, HornView};
+use crate::sim::world::{Body, CarId, EngineView, HornView, KnockView};
 use crate::sync::{FrameSet, Latest};
 
 /// Something the player should hear about. They're collected in `Game::cues`.
@@ -296,6 +296,77 @@ fn hear_horn(
     }
 }
 
+/// A crash, and a bump that's hardly more than a touch.
+const CRASH: &str = "sounds/crash.wav";
+const BUMP: &str = "sounds/bump.wav";
+/// From this change of speed (m/s) on it's a crash, and at this one it's as loud as it gets.
+const CRASH_MPS: f32 = 3.0;
+const LOUDEST_MPS: f32 = 9.0;
+const CRASH_LOUDNESS: f32 = 0.9;
+/// Two cars that hit each other make one sound, and so does a car that bumps along a wall.
+const CRASH_APART_SECS: f32 = 0.12;
+
+#[derive(Resource)]
+struct Crashes {
+    crash: Handle<AudioSource>,
+    bump: Handle<AudioSource>,
+}
+
+/// Counts the knocks of every car, to notice new ones.
+#[derive(Default)]
+struct KnockEar {
+    counts: HashMap<CarId, u32>,
+    rest: f32,
+}
+
+impl KnockEar {
+    /// The loudest new knock: how hard it was, and how near. `cars` are all there are, each
+    /// with how near it is. One that's seen for the first time isn't news.
+    fn listen(&mut self, cars: impl Iterator<Item = (CarId, KnockView, f32)>, dt: f32) -> Option<(f32, f32)> {
+        self.rest = (self.rest - dt).max(0.0);
+        let mut loudest: Option<(f32, f32)> = None;
+        let mut counts = HashMap::new();
+        for (id, knock, near) in cars {
+            let news = self.counts.get(&id).is_some_and(|&before| knock.count > before);
+            if news && near > 0.0 && loudest.is_none_or(|(s, n)| knock.strength * near > s * n) {
+                loudest = Some((knock.strength, near));
+            }
+            counts.insert(id, knock.count);
+        }
+        self.counts = counts;
+        let heard = loudest.filter(|_| self.rest == 0.0);
+        if heard.is_some() {
+            self.rest = CRASH_APART_SECS;
+        }
+        heard
+    }
+}
+
+/// Lets crashes be heard, anybody's, by how hard and how near they are.
+fn hear_crashes(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    latest: Res<Latest>,
+    settings: Res<Settings>,
+    crashes: Res<Crashes>,
+    camera: Single<&Transform, With<MainCamera>>,
+    mut ear: Local<KnockEar>,
+) {
+    let near = |c: &crate::sim::world::CarView| nearness(world(c.x, c.y, c.z as f32).distance(camera.translation));
+    let cars = latest.cars.iter().map(|c| (c.id, c.knocks, near(c)));
+    let Some((strength, near)) = ear.listen(cars, time.delta_secs()) else { return };
+    let source = if strength < CRASH_MPS { &crashes.bump } else { &crashes.crash };
+    let force = (strength / LOUDEST_MPS).clamp(0.12, 1.0).sqrt();
+    let volume = force * near * CRASH_LOUDNESS * master(&settings);
+    if volume < 0.005 {
+        return;
+    }
+    // Harder hits sound deeper, and no two quite the same.
+    let pitch = 1.15 - 0.25 * force + (strength * 37.0).sin() * 0.06;
+    let playback = PlaybackSettings::DESPAWN.with_volume(Volume::Linear(volume)).with_speed(pitch);
+    commands.spawn((AudioPlayer::new(source.clone()), playback));
+}
+
 /// What there is to hear of a car.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Heard {
@@ -391,7 +462,11 @@ impl Plugin for AudioPlugin {
         app.add_audio_source::<EngineSound>();
         app.add_systems(Startup, load).add_systems(
             Update,
-            ((hear_car.in_set(FrameSet::Apply), play_cues).chain(), hear_horn.in_set(FrameSet::Apply), play_music),
+            (
+                (hear_car.in_set(FrameSet::Apply), play_cues).chain(),
+                (hear_horn, hear_crashes).in_set(FrameSet::Apply),
+                play_music,
+            ),
         );
     }
 }
@@ -408,6 +483,7 @@ pub fn assets_dir() -> String {
 fn load(mut commands: Commands, server: Res<AssetServer>, mut engines: ResMut<Assets<EngineSound>>) {
     commands.insert_resource(Sounds(Cue::ALL.into_iter().map(|c| (c, server.load(c.file()))).collect()));
     commands.insert_resource(Horns(BODIES.map(|b| server.load(horn_file(b)))));
+    commands.insert_resource(Crashes { crash: server.load(CRASH), bump: server.load(BUMP) });
     // The order has nothing to do with the world, so it may differ every time.
     let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_nanos() as u64);
     commands.insert_resource(Music {
@@ -508,7 +584,7 @@ mod tests {
 
     #[test]
     fn every_sound_has_a_file() {
-        for file in Cue::ALL.map(Cue::file).into_iter().chain(BODIES.map(horn_file)).chain([ROAD]) {
+        for file in Cue::ALL.map(Cue::file).into_iter().chain(BODIES.map(horn_file)).chain([ROAD, CRASH, BUMP]) {
             let data = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(file)).expect(file);
             assert_eq!((&data[..4], &data[8..12]), (&b"RIFF"[..], &b"WAVE"[..]), "{file}");
         }
@@ -533,6 +609,18 @@ mod tests {
         assert!(!ear.listen(horn(false, 0), 0.02), "tapped again");
         assert!(ear.listen(Some((8, HornView { sounding: true, honks: 1 })), 0.02), "it was honking already");
         assert!(!ear.listen(None, 0.02));
+    }
+
+    #[test]
+    fn a_crash_is_heard_once() {
+        let knock = |count, strength| KnockView { count, strength };
+        let mut ear = KnockEar::default();
+        assert_eq!(ear.listen([(1, knock(4, 9.0), 1.0)].into_iter(), 0.02), None, "before the camera came");
+        let both = [(1, knock(5, 5.0), 1.0), (2, knock(1, 6.0), 0.9)];
+        assert_eq!(ear.listen([(1, knock(4, 9.0), 1.0), (2, knock(0, 0.0), 0.9)].into_iter(), 0.02), None);
+        assert_eq!(ear.listen(both.into_iter(), 0.02), Some((6.0, 0.9)), "two cars, one sound");
+        assert_eq!(ear.listen(both.into_iter(), 0.5), None);
+        assert_eq!(ear.listen([(1, knock(6, 2.0), 0.0)].into_iter(), 0.02), None, "too far away");
     }
 
     #[test]

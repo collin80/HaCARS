@@ -82,6 +82,8 @@ pub struct DriverInput {
     pub brake: f64,
     /// Steering wheel angle in degrees. Positive is left.
     pub steering_deg: f64,
+    /// The driver steers. Otherwise the car keeps to its lane by itself.
+    pub steers: bool,
     pub selector: GearSelector,
     pub turn_stalk: TurnStalk,
     pub hazard_switch: bool,

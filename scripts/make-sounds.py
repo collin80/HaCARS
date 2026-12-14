@@ -66,6 +66,38 @@ def knock(name, seconds, modes, noise, peak):
     save(name, out, peak)
 
 
+def crash(name, seconds, body, boom, dull, crunch, glass, peak):
+    """Two cars meeting: the thud of the bodies, sheet metal that gives way, and splinters.
+
+    `body` lists the (Hz, strength, seconds) of what rings, `boom` is the thud's strength,
+    `dull` the highest frequency (Hz) of the crunch, which lasts about `crunch` seconds.
+    """
+    rng = random.Random(23)
+    n = round(seconds * RATE)
+    # Metal doesn't bend evenly: it gives way in many small jerks, fewer and fewer.
+    jerks, t = [], 0.0
+    while t < crunch * 3:
+        jerks.append((t, rng.uniform(0.4, 1.0) * math.exp(-t / crunch), rng.uniform(0.008, 0.03)))
+        t += rng.uniform(0.006, 0.03) * (1 + 3 * t / crunch)
+    rough = [0.0] * n
+    for start, strength, length in jerks:
+        for i in range(round(start * RATE), min(n, round((start + length * 5) * RATE))):
+            rough[i] += strength * math.exp(-(i / RATE - start) / length) * rng.uniform(-1, 1)
+    k, low = 1 - math.exp(-2 * math.pi * dull / RATE), 0.0
+    tinkles = [(rng.uniform(0.04, seconds * 0.6), rng.uniform(3200, 7800), rng.uniform(0.3, 1.0)) for _ in range(glass)]
+    out = []
+    for i in range(n):
+        t = i / RATE
+        low += k * (rough[i] - low)
+        # The thud falls in pitch while it dies away.
+        s = boom * math.sin(2 * math.pi * (62 * t + 1.6 * (1 - math.exp(-t / 0.03)))) * math.exp(-t / 0.09)
+        s += 1.6 * low + sum(a * math.sin(2 * math.pi * f * t) * math.exp(-t / d) for f, a, d in body)
+        s += sum(0.10 * a * math.sin(2 * math.pi * f * (t - at)) * math.exp(-(t - at) / 0.03)
+                 for at, f, a in tinkles if 0 <= t - at < 0.2)
+        out.append(s * min(1.0, t / 0.001) * min(1.0, (seconds - t) / 0.05))
+    save(name, out, peak)
+
+
 def tune(name, notes, seconds, peak, overtones=(1.0, 0.25, 0.08)):
     """Plucked notes, each with the time it starts."""
     out = [0.0] * round(seconds * RATE)
@@ -118,6 +150,8 @@ road()
 knock("indicator_on", 0.06, [(1900, 1.0, 0.005), (3100, 0.5, 0.003), (420, 0.5, 0.012)], 0.5, 0.6)
 knock("indicator_off", 0.06, [(1350, 1.0, 0.006), (2300, 0.4, 0.003), (330, 0.5, 0.012)], 0.4, 0.5)
 knock("click", 0.04, [(1100, 1.0, 0.006), (2200, 0.3, 0.003)], 0.1, 0.4)
+crash("crash", 1.1, [(187, 0.35, 0.10), (311, 0.28, 0.13), (523, 0.20, 0.09), (842, 0.12, 0.06)], 1.5, 3800, 0.16, 16, 0.9)
+crash("bump", 0.35, [(142, 0.35, 0.05), (263, 0.2, 0.04)], 1.2, 1300, 0.03, 0, 0.7)
 tune("solved", [(0.0, 659.3), (0.09, 987.8)], 0.7, 0.5)
 tune("finished", [(0.0, 523.3), (0.12, 659.3), (0.24, 784.0), (0.36, 1046.5)], 1.3, 0.55)
 tune("wrong", [(0.0, 220.0), (0.13, 185.0)], 0.5, 0.5, (1.0, 0.4, 0.2))
