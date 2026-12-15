@@ -36,7 +36,8 @@ use surfaces::Surfaces;
 const HALF_LANE: f64 = LANE_WIDTH / 2.0;
 /// Expressway shoulder, right of the outer lane.
 const SHOULDER: f64 = 1.5;
-const ROAD_Y: f32 = 0.05;
+/// The road surface, above the ground (and above a deck). Cars stand on it.
+pub const ROAD_Y: f32 = 0.05;
 const MARK_Y: f32 = 0.07;
 const WALK_Y: f32 = 0.14;
 

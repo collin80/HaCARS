@@ -16,7 +16,7 @@ use bevy::prelude::*;
 
 use crate::camera::{CameraMode, CameraRig, Focus, MainCamera};
 use crate::daylight::Daylight;
-use crate::scene::{MeshParts, heading_rotation, light_film, world};
+use crate::scene::{MeshParts, ROAD_Y, heading_rotation, light_film, world};
 use crate::settings::{Quality, Settings};
 use crate::sim::world::{Body, CarId, CarLook, CarView};
 use crate::sync::{FrameSet, Latest};
@@ -631,7 +631,7 @@ fn sync_cars(
         let model =
             models.0.entry(view.id).or_insert_with(|| spawn_model(&mut commands, &mut assets, &mut materials, view));
         if let Ok(mut t) = transforms.get_mut(model.root) {
-            t.translation = world(view.x, view.y, view.z as f32);
+            t.translation = world(view.x, view.y, view.z as f32 + ROAD_Y);
             t.rotation = attitude(view);
         }
         for &pivot in &model.pivots {
@@ -720,7 +720,7 @@ fn aim_headlights(
         visible.set_if_neq(Visibility::Visible);
         let (height, z) = assets.shapes[&car.look.body].front_lamp;
         let ahead = attitude(car);
-        let lamp = world(car.x, car.y, car.z as f32) + ahead * Vec3::new(0.0, height, z - 0.1);
+        let lamp = world(car.x, car.y, car.z as f32 + ROAD_Y) + ahead * Vec3::new(0.0, height, z - 0.1);
         // Dipped a little, like a low beam.
         *place = Transform::from_translation(lamp).looking_to(ahead * Vec3::new(0.0, -0.06, -1.0), Vec3::Y);
     }
