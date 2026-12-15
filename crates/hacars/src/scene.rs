@@ -36,9 +36,15 @@ use surfaces::Surfaces;
 const HALF_LANE: f64 = LANE_WIDTH / 2.0;
 /// Expressway shoulder, right of the outer lane.
 const SHOULDER: f64 = 1.5;
-/// The road surface, above the ground (and above a deck). Cars stand on it.
-pub const ROAD_Y: f32 = 0.05;
+/// The road surface, above the ground (and above a deck).
+const ROAD_Y: f32 = 0.05;
 const MARK_Y: f32 = 0.07;
+/// Where cars' tyres touch: just above the markings (the highest is a stop line, at
+/// `MARK_Y + 0.003`), or the paint would cover their tyres wherever they stand on it.
+pub const TYRE_Y: f32 = MARK_Y + 0.005;
+/// Light lying on the road: above the paint, and below where tyres touch, or the bottoms of
+/// tyres show through it and cars look sunk in the road.
+pub const FILM_Y: f32 = MARK_Y + 0.004;
 const WALK_Y: f32 = 0.14;
 
 /// Converts map coordinates (x east, y north) to Bevy world coordinates.
@@ -292,22 +298,46 @@ impl MeshParts {
 
     /// A round pool of light on the ground, fading to nothing at its rim.
     pub fn light_pool(&mut self, centre: Vec3, radius: f32) {
+        self.light_pool_in_bands(centre, radius, Vec3::X, &[(f32::NEG_INFINITY, centre.y)]);
+    }
+
+    /// A pool of light on ground that is higher in some places than others: it's cut along
+    /// lines at right angles to `across` (a unit vector on the ground). Each band is
+    /// `(from, height)`: from `from` metres along `across` from the centre on, until the next
+    /// band begins, the light lies at `height`.
+    pub fn light_pool_in_bands(&mut self, centre: Vec3, radius: f32, across: Vec3, bands: &[(f32, f32)]) {
         const SIDES: u32 = 14;
         const RINGS: [(f32, f32); 3] = [(0.35, 0.8), (0.7, 0.3), (1.0, 0.0)];
-        let first = self.positions.len() as u32;
-        self.light(centre, 1.0);
-        for (r, alpha) in RINGS {
-            for i in 0..SIDES {
-                let (sin, cos) = (i as f32 / SIDES as f32 * TAU).sin_cos();
-                self.light(centre + Vec3::new(cos, 0.0, -sin) * r * radius, alpha);
-            }
-        }
+        // The disc as triangles: where each corner is from the centre, and how bright.
+        let ring = |k: usize, i: u32| {
+            let (r, alpha) = RINGS[k];
+            let (sin, cos) = (i as f32 / SIDES as f32 * TAU).sin_cos();
+            (Vec3::new(cos, 0.0, -sin) * r * radius, alpha)
+        };
+        let mut triangles = Vec::new();
         for i in 0..SIDES {
             let j = (i + 1) % SIDES;
-            self.indices.extend([first, first + 1 + i, first + 1 + j]);
-            for ring in 0..RINGS.len() as u32 - 1 {
-                let (a, b) = (first + 1 + ring * SIDES, first + 1 + (ring + 1) * SIDES);
-                self.indices.extend([a + i, b + i, b + j, a + i, b + j, a + j]);
+            triangles.push([(Vec3::ZERO, 1.0), ring(0, i), ring(0, j)]);
+            for k in 0..RINGS.len() - 1 {
+                triangles.push([ring(k, i), ring(k + 1, i), ring(k + 1, j)]);
+                triangles.push([ring(k, i), ring(k + 1, j), ring(k, j)]);
+            }
+        }
+        for (n, &(from, height)) in bands.iter().enumerate() {
+            let to = bands.get(n + 1).map_or(f32::INFINITY, |b| b.0);
+            for triangle in &triangles {
+                // Keep what's between the two lines, and lay it at the band's height.
+                let kept = clip(clip(triangle.to_vec(), across, from, 1.0), across, to, -1.0);
+                if kept.len() < 3 {
+                    continue;
+                }
+                let first = self.positions.len() as u32;
+                for (at, alpha) in kept.iter() {
+                    self.light(Vec3::new(centre.x + at.x, height, centre.z + at.z), *alpha);
+                }
+                for k in 1..kept.len() as u32 - 1 {
+                    self.indices.extend([first, first + k, first + k + 1]);
+                }
             }
         }
     }
@@ -375,6 +405,28 @@ impl MeshParts {
     fn is_empty(&self) -> bool {
         self.indices.is_empty()
     }
+}
+
+/// The part of a flat polygon (corners with a brightness) on one side of a line: where
+/// `side * (at · across - line)` is at least 0.
+fn clip(polygon: Vec<(Vec3, f32)>, across: Vec3, line: f32, side: f32) -> Vec<(Vec3, f32)> {
+    if !line.is_finite() {
+        return polygon;
+    }
+    let inside = |p: &(Vec3, f32)| side * (p.0.dot(across) - line);
+    let mut kept = Vec::new();
+    for (k, a) in polygon.iter().enumerate() {
+        let b = &polygon[(k + 1) % polygon.len()];
+        let (da, db) = (inside(a), inside(b));
+        if da >= 0.0 {
+            kept.push(*a);
+        }
+        if (da >= 0.0) != (db >= 0.0) {
+            let t = da / (da - db);
+            kept.push((a.0.lerp(b.0, t), a.1 + (b.1 - a.1) * t));
+        }
+    }
+    kept
 }
 
 pub fn flat(materials: &mut Assets<StandardMaterial>, color: Color) -> Handle<StandardMaterial> {
@@ -1110,6 +1162,9 @@ fn spawn_city(
             let s_here = s;
             s += every;
             let high = net.elevation(id, s_here).0 as f32;
+            // Streets have pavements; expressways have shoulders and grass.
+            let road_kind = &net.roads[lane.road];
+            let street = matches!(road_kind.kind, RoadKind::Street | RoadKind::Avenue) && road_kind.deck.is_none();
             let blocked = match &net.roads[lane.road].deck {
                 None => places::under_a_deck(net, foot.x, foot.y),
                 Some(_) => places::near_a_ramp(net, (foot.x, foot.y, f64::from(high)), 4.5),
@@ -1124,7 +1179,20 @@ fn spawn_city(
             let head = p.shifted(offset + 1.2);
             bulbs.cuboid(world(head.x, head.y, high + 5.82), Vec3::new(0.5, 0.08, 0.26), p.heading as f32 + FRAC_PI_2);
             let lit = p.shifted(offset + 2.0);
-            pools.light_pool(world(lit.x, lit.y, high + WALK_Y + 0.02), if high > 0.0 { 7.0 } else { 11.0 });
+            let centre = world(lit.x, lit.y, high + FILM_Y);
+            let road = high + FILM_Y;
+            if street {
+                // On the road it lies low, under the tyres; on the pavements on top of them.
+                // The kerbs, measured from this lane's middle, and then from the pool's.
+                let left = (world(p.shifted(1.0).x, p.shifted(1.0).y, 0.0) - world(p.x, p.y, 0.0)).normalize();
+                let kerbs =
+                    [HALF_LANE - STREET_HALF_WIDTH, HALF_LANE + STREET_HALF_WIDTH].map(|k| (k - offset - 2.0) as f32);
+                let pavement = high + WALK_Y + 0.02;
+                let bands = [(f32::NEG_INFINITY, pavement), (kerbs[0], road), (kerbs[1], pavement)];
+                pools.light_pool_in_bands(centre, 11.0, left, &bands);
+            } else {
+                pools.light_pool(centre, if high > 0.0 { 7.0 } else { 11.0 });
+            }
         }
     }
 

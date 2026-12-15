@@ -16,7 +16,7 @@ use bevy::prelude::*;
 
 use crate::camera::{CameraMode, CameraRig, Focus, MainCamera};
 use crate::daylight::Daylight;
-use crate::scene::{MeshParts, ROAD_Y, heading_rotation, light_film, world};
+use crate::scene::{FILM_Y, MeshParts, TYRE_Y, heading_rotation, light_film, world};
 use crate::settings::{Quality, Settings};
 use crate::sim::world::{Body, CarId, CarLook, CarView};
 use crate::sync::{FrameSet, Latest};
@@ -357,14 +357,14 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
             let d = Design::of(body);
             let [paint, glass, trim, plate] = d.parts().map(|p| meshes.add(p.build()));
             let mut beam = MeshParts::default();
-            beam.headlight_beam(d.front_lamp.1, 0.17);
+            beam.headlight_beam(d.front_lamp.1, FILM_Y - TYRE_Y);
             let (ry, rz) = d.rear_lamp;
             let mut halo = MeshParts::default();
             for side in [-1.0, 1.0] {
                 halo.lamp_halo(Vec3::new(side * (d.half_width - 0.33), ry, rz + 0.04), 0.85, 0.45);
             }
             let mut road_glow = MeshParts::default();
-            road_glow.light_pool(Vec3::new(0.0, 0.17, rz + 0.8), 2.0);
+            road_glow.light_pool(Vec3::new(0.0, FILM_Y - TYRE_Y, rz + 0.8), 2.0);
             let shape = Shape {
                 beam: meshes.add(beam.build()),
                 halo: meshes.add(halo.build()),
@@ -645,7 +645,7 @@ fn sync_cars(
         let model =
             models.0.entry(view.id).or_insert_with(|| spawn_model(&mut commands, &mut assets, &mut materials, view));
         if let Ok(mut t) = transforms.get_mut(model.root) {
-            t.translation = world(view.x, view.y, view.z as f32 + ROAD_Y);
+            t.translation = world(view.x, view.y, view.z as f32 + TYRE_Y);
             t.rotation = attitude(view);
         }
         for &pivot in &model.pivots {
@@ -734,7 +734,7 @@ fn aim_headlights(
         visible.set_if_neq(Visibility::Visible);
         let (height, z) = assets.shapes[&car.look.body].front_lamp;
         let ahead = attitude(car);
-        let lamp = world(car.x, car.y, car.z as f32 + ROAD_Y) + ahead * Vec3::new(0.0, height, z - 0.1);
+        let lamp = world(car.x, car.y, car.z as f32 + TYRE_Y) + ahead * Vec3::new(0.0, height, z - 0.1);
         // Dipped a little, like a low beam.
         *place = Transform::from_translation(lamp).looking_to(ahead * Vec3::new(0.0, -0.06, -1.0), Vec3::Y);
     }
