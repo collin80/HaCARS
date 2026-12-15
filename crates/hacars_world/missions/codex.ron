@@ -7,6 +7,17 @@
         real_world: Some("ip -details link show vcan0      # a Linux CAN interface\ncandump vcan0                    # watch everything on it"),
     ),
     (
+        id: "wheel-speed",
+        title: "Wheel speed",
+        body: "Cars measure their speed by counting how fast the wheels turn, usually at each wheel, and the brake module works out one vehicle speed from them. That's only the car's speed while the wheels roll. A locked wheel reads zero however fast the car slides, and a spinning one reads too much. ABS watches for wheels that slow down faster than a car can, and lets the brakes off until they turn again: on the bus that shows as a speed that saws up and down during a hard stop.",
+    ),
+    (
+        id: "crash-unlock",
+        title: "Crash unlock",
+        body: "After a collision many cars unlock their doors and switch on the hazards, so rescuers can get in. Something has to report the crash: an accelerometer, which reads a sharp pulse of several g (1 g is 9.81 m/s²) where ordinary driving stays under one. If that report is an unprotected message, anyone on the bus can send it. A plausible crash also changes the car's speed, which a receiver can check.",
+        real_world: Some("cansend vcan0 1B0#90E80000         # -60.00 m/s2: -6000 is 0xE890, little-endian"),
+    ),
+    (
         id: "ecu",
         title: "ECU",
         body: "Electronic Control Unit: a small computer in the car. Engine, ABS (brakes), body control (lights, locks), instrument cluster, steering column, infotainment... a modern car has dozens. Each sends some messages and listens to others.",

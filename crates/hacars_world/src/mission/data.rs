@@ -189,6 +189,24 @@ pub enum Check {
     KeyReadRefused,
     /// Install a software update in one of the car's ECUs.
     InstallUpdate,
+    /// Do something at the wheel of the mission car.
+    Drive(Feat),
+}
+
+/// Something a driver does, which the car shows only by what it really does.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Feat {
+    /// Brake so hard that the wheels lock, at this speed (km/h) or more.
+    LockWheels { from_kph: f64 },
+}
+
+impl Feat {
+    /// Whether the car is doing it now.
+    pub fn done(self, s: &vehicle_sim::VehicleState) -> bool {
+        match self {
+            Self::LockWheels { from_kph } => s.wheels_locked && s.speed_kph() >= from_kph,
+        }
+    }
 }
 
 impl Check {

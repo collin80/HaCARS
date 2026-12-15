@@ -39,6 +39,9 @@ pub struct VehicleOutputs {
     pub doors_locked: bool,
     /// The speed above which the body module locks the doors.
     pub auto_lock_kph: u8,
+    /// The body module heard a crash: the doors stay unlocked and the hazards on until the
+    /// car is in Park.
+    pub crashed: bool,
     /// What the instrument cluster displays. These can differ from reality.
     pub cluster_speed_kph: f64,
     pub cluster_rpm: f64,
@@ -103,6 +106,9 @@ pub const BLINK_HALF_PERIOD: Duration = Duration::from_millis(333);
 pub const BLINK_CANCEL_DELAY: Duration = Duration::from_millis(15);
 /// The body controller locks the doors above this speed, unless reconfigured.
 pub const AUTO_LOCK_KPH: u8 = 15;
+/// An acceleration (m/s²) that only a crash makes: about 5 g. Ordinary driving stays
+/// under 1 g, and the tyres can't give more.
+pub const CRASH_MPS2: f64 = 49.0;
 
 /// Body control module: lights, indicators and door locks, all driven by
 /// what it *receives* on the bus.
@@ -131,6 +137,8 @@ pub struct BodyControlModule {
     blink_timer: Duration,
     doors_locked: bool,
     auto_lock_kph: u8,
+    /// It heard a crash, and hasn't been parked since.
+    crashed: bool,
 }
 
 impl Default for BodyControlModule {
@@ -158,7 +166,13 @@ impl BodyControlModule {
             blink_timer: Duration::ZERO,
             doors_locked: false,
             auto_lock_kph: AUTO_LOCK_KPH,
+            crashed: false,
         }
+    }
+
+    /// Hazards from the switch, or because of a crash.
+    fn hazards(&self) -> bool {
+        self.hazard || self.crashed
     }
 
     fn blinking(&self) -> bool {
@@ -213,14 +227,22 @@ impl Ecu for BodyControlModule {
         if let Some(h) = spec.read(frame, Semantic::HornSwitch) {
             self.horn_switch = h != 0.0;
         }
+        // After a crash the doors open, so that help can get in, and stay open.
+        for semantic in [Semantic::LongitudinalAccel, Semantic::LateralAccel] {
+            if spec.read(frame, semantic).is_some_and(|a| a.abs() >= CRASH_MPS2) {
+                self.crashed = true;
+                self.doors_locked = false;
+            }
+        }
         if let Some(speed) = spec.read(frame, Semantic::VehicleSpeed) {
-            if speed > f64::from(self.auto_lock_kph) {
+            if speed > f64::from(self.auto_lock_kph) && !self.crashed {
                 self.doors_locked = true;
             }
         }
         if let Some(gear) = spec.read(frame, Semantic::GearPosition) {
             if Gear::from_code(gear as u8) == Some(Gear::Park) {
                 self.doors_locked = false;
+                self.crashed = false;
             }
         }
     }
@@ -240,9 +262,9 @@ impl Ecu for BodyControlModule {
             self.horn = false;
             self.horn_off_since = None;
         }
-        if self.hazard || self.stalk != TurnStalk::Off {
+        if self.hazards() || self.stalk != TurnStalk::Off {
             self.held_stalk = self.stalk;
-            self.held_hazard = self.hazard;
+            self.held_hazard = self.hazards();
             self.off_since = None;
         } else if self.blinking() {
             let since = *self.off_since.get_or_insert(now);
@@ -294,6 +316,7 @@ impl Ecu for BodyControlModule {
         out.honks = self.honks;
         out.doors_locked = self.doors_locked;
         out.auto_lock_kph = self.auto_lock_kph;
+        out.crashed = self.crashed;
     }
 }
 

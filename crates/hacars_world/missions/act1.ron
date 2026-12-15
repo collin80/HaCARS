@@ -161,6 +161,46 @@ Tip: slow time down with [ or pause with Space whenever you need to.",
 The first byte is byte 0 and the order is big-endian, so the start bit is 0 × 8 + 7 = 7. The rest was new: nobody told you which bytes to look at. You found them because they moved with the car, and the radar gun gave you the scale.",
         ),
         (
+            id: "a1-skid",
+            title: "Locked up",
+            scenario: Parked,
+            codex: ["wheel-speed"],
+            intro: [
+                (speaker: John, text: "The radar gun and the car agreed all of last lesson. Make them disagree. You don't need to send a thing: drive, and stand on the brake."),
+            ],
+            briefing: "You're in the driver's seat of the Sparrow on Market Ave. Drive off, get up to speed, then press the brake all the way down and hold it.
+
+Your speed signal from the last mission is saved in the Signals tab, with its live value. Watch it next to the radar gun while you stop, or plot the two together in the Plot tab. Pause (Space) whenever you want a closer look.",
+            objectives: [
+                (
+                    prompt: "Stop as hard as the brakes allow, from at least 40 km/h.",
+                    check: Drive(LockWheels(from_kph: 40.0)),
+                    hints: [
+                        "Select D, then hold Up until the radar gun says 50 or so.",
+                        "Then hold Down, and keep holding it. Easing on gently isn't enough: the pedal has to go all the way down.",
+                        "If the tyres don't screech, you were too slow or let go too soon. Drive off and try again.",
+                    ],
+                ),
+                (
+                    prompt: "While the tyres screeched, what speed did the car tell its bus (km/h)?",
+                    check: Number(answer: 0.0, tolerance: 0.5),
+                    hints: [
+                        "Your speed signal is in the Signals tab, with its live value. The cluster in the top left shows it too.",
+                        "In the Plot tab, plot your speed signal against radar speed and stop hard again. Pause during the skid.",
+                        "The radar gun still says the car is moving. Read your signal, not the radar.",
+                    ],
+                ),
+            ],
+            debrief: "A car doesn't know its speed. It counts how fast its wheels turn and works the speed out from that. Locked wheels don't turn, so for as long as the skid lasts, the car believes it's standing still. So does everything that listens to 1A4: the cluster, the door locks, and any recorder that logs the bus.
+
+The bus carries what sensors measure, and that isn't always what happens. Only the radar gun looks at the car from outside.
+
+Locking up also stops you later. From 100 km/h, a skid takes about 49 m and braking just short of it about 39 m, because sliding rubber grips less than rolling rubber. ABS exists for that: it lets the brakes off a dozen times a second, so the wheels keep turning. On a car with ABS this speed signal would saw up and down instead of falling to zero. The Sparrow has none.",
+            outro: [
+                (speaker: John, text: "Remember that the next time someone shows you a log and says the car was standing still."),
+            ],
+        ),
+        (
             id: "a1-revs",
             title: "Revs",
             scenario: Parked,

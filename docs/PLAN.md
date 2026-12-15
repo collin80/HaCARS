@@ -547,6 +547,10 @@ hacars/
   - Two signals, `LongitudinalAccel` and `LateralAccel` (m/s², forwards and left positive), sent by the brake module: the Kestrels in `1B0` ABS_Accel at 50 Hz, the Lanner in free bytes of its signed `0B2`, generated makes in a message of their own, made after all their other dice. A test checks that the first 200 generated makes are otherwise what they were.
   - Forwards it feels the change of speed; sideways, the turn the steering asks for, up to the tyres' grip. Knocks from outside (`Vehicle::knock`, now with the sideways change of speed) come as pulses, smoothed over 50 ms as a sensor does: a 6 m/s knock reads up to about 12 g, ordinary traffic never more than half a g.
   - The Sparrow now has 8 IDs, which Act 0 asks about. The Act 1 debrief calls 1A4's sender the brake module, since the Sparrow has no ABS.
+- **2026-12-14: Two missions about them: *Locked up* (Act 1) and *Rescue mode* (Act 2).**
+  - *Locked up*, after *Speedometer*: drive the Sparrow, stand on the brake, and read the car's own speed during the skid: 0, while the radar gun says otherwise. A new kind of check, `Check::Drive(Feat)`, watches what the driver really does (`Feat::LockWheels`); a `Cause` goal only counts forged effects.
+  - *Rescue mode*, after *Gauge lies*: the body module now unlocks the doors and switches on the hazards when it hears 5 g or more from the accelerometer, and keeps them so until the car is in Park (`VehicleOutputs::crashed`), or the next speed frame would lock them again. The player finds `1B0`'s signal and sends one forged crash to a moving car. The Merlin's gateway doesn't route `1B0` to its body bus, so there it can't happen; the Lanner's accelerometer is in its signed `0B2`.
+  - Codex: *Wheel speed* and *Crash unlock*. Tests play both by their hints over six seeds; driving never comes near a crash. `net::VERSION` is 7.
 
 ---
 

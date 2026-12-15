@@ -149,6 +149,47 @@ Spoofing the speed also tripped the body module's auto-lock. On a real car, a li
             ],
         ),
         (
+            id: "a2-rescue",
+            title: "Rescue mode",
+            scenario: Driving,
+            codex: ["crash-unlock"],
+            intro: [
+                (speaker: Kestrel, text: "In a collision, every Kestrel unlocks its doors and switches on its hazard lights, so that help can reach the occupants without delay."),
+                (speaker: John, text: "Kind of them. Find out who tells the doors there's been a crash."),
+            ],
+            briefing: "The autopilot is driving the Sparrow through town. Above 15 km/h the body module locks the doors. After a crash it unlocks them, switches on the hazards, and keeps them that way until the car is parked.
+
+Something has to tell it there's been a crash: an accelerometer, which feels every change of speed. Find its signal, then make the body module believe in a crash that never happened.",
+            objectives: [
+                (
+                    prompt: "Define the car's forwards acceleration (m/s²) and submit it.",
+                    check: FindSignal(["LongitudinalAccel"]),
+                    hints: [
+                        "Acceleration is near zero at a steady speed, goes below zero when the car brakes and above when it pulls away. Plot candidates against the brake pedal.",
+                        "It's a newer ID next to the brake module's 1A4, sent 50 times a second. It goes below zero, so it's signed.",
+                        "1B0, bytes 0 and 1: start bit 0, length 16, little-endian, signed, scale 0.01. Gentle braking reads about -2 m/s².",
+                    ],
+                ),
+                (
+                    prompt: "Unlock the doors while the car drives, and keep them unlocked for three seconds.",
+                    check: Cause(goal: DoorsUnlocked, hold: 3.0),
+                    hints: [
+                        "A crash is a short, violent change of speed: several times the pull of gravity, which is 9.81 m/s². Wait until the car is moving and its doors have locked.",
+                        "In Transmit, build 1B0 with your signal set to -60. Nothing checks this message: no counter, no checksum.",
+                        "One frame is enough, sent once. The body module acts on the first crash it hears, and the real accelerometer can't take it back.",
+                    ],
+                ),
+            ],
+            debrief: "1B0 is ABS_Accel, the brake module's accelerometer: forwards in bytes 0 and 1, sideways in bytes 2 and 3, both signed, in hundredths of a m/s². The body module takes anything past 49 m/s² (5 g) for a crash. Ordinary driving stays under 1 g.
+
+Unlocking the doors after a crash is a good idea. Trusting a message anyone on the bus can send is not. And a cheap check was missing: a real 6 g crash changes the car's speed, while yours changed nothing. A body module that also listened to 1A4 would have known.
+
+Real cars usually wire the airbag module straight to the door locks, or protect the message. Not all of them have.",
+            outro: [
+                (speaker: John, text: "A box under a dashboard, a car at a red light, doors that open by themselves. Write it up properly. Kestrel will want to call it theoretical."),
+            ],
+        ),
+        (
             id: "a2-sealed",
             title: "Signed & sealed",
             scenario: Parked,

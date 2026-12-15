@@ -933,6 +933,12 @@ impl Session {
                     }
                     continue;
                 }
+                Check::Drive(feat) => {
+                    if !active.done[i] && scene.state.is_some_and(|s| feat.done(s)) {
+                        newly_done.push(i);
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             if active.done[i] {
@@ -1087,6 +1093,30 @@ mod tests {
         session.tick_goals(&scene(&locked(true)), 0.5);
         session.tick_goals(&scene(&locked(false)), 0.5);
         assert_eq!(held(&session), 0.5);
+    }
+
+    #[test]
+    fn locking_the_wheels_counts_when_it_really_happens() {
+        use vehicle_sim::{DriverInput, GearSelector};
+        let mut session = playing("a1-skid");
+        let done = |g: &Session| g.mission.as_ref().unwrap().done[0];
+        let run = |session: &mut Session, ms: u32| {
+            for _ in 0..ms / 10 {
+                run(session, 10);
+                session.tick(Duration::from_millis(10));
+            }
+        };
+        let pedals =
+            |throttle, brake| DriverInput { selector: GearSelector::Drive, throttle, brake, ..Default::default() };
+        // Stood still, the pedal down is nothing.
+        session.handle(ME, Command::Drive(pedals(0.0, 1.0)));
+        run(&mut session, 2000);
+        assert!(!done(&session));
+        session.handle(ME, Command::Drive(pedals(1.0, 0.0)));
+        run(&mut session, 12_000);
+        session.handle(ME, Command::Drive(pedals(0.0, 1.0)));
+        run(&mut session, 2000);
+        assert!(done(&session), "done once the tyres screech");
     }
 
     #[test]

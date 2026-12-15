@@ -64,3 +64,59 @@ fn honk() {
         assert!(!view(&p).horn.sounding, "it stops with the frames");
     }
 }
+
+/// *Rescue mode*: find the accelerometer, then one forged crash unlocks a moving car.
+#[test]
+fn rescue_mode() {
+    for seed in 0..6 {
+        let mut p = Play::start("a2-rescue", seed);
+        // Until the autopilot is moving and the doors have locked.
+        let mut waited = 0;
+        while !p.world.active_snapshot().outputs.doors_locked {
+            p.run(500);
+            waited += 1;
+            assert!(waited < 120, "seed {seed}: the doors never lock");
+        }
+        // The last hint of the first objective.
+        let mine = PlayerSignal {
+            id: "1B0".into(),
+            start_bit: 0,
+            length: 16,
+            signed: true,
+            scale: 0.01,
+            ..Default::default()
+        };
+        let Check::FindSignal(names) = p.check(0) else { panic!() };
+        let accepted: Vec<Semantic> = names.iter().filter_map(|n| semantic(n)).collect();
+        let layout = p.world.active_full().unwrap().vehicle.layout();
+        assert_eq!(grade_signal(layout, &accepted, &mine), Verdict::Correct);
+        // Ordinary driving is nothing like a crash.
+        p.log.clear();
+        p.run(20_000);
+        let def = mine.to_def().unwrap();
+        let felt: Vec<f64> = p
+            .log
+            .iter()
+            .filter(|e| e.frame.id() == CanId::Standard(0x1B0))
+            .map(|e| def.decode(e.frame.data()).unwrap())
+            .collect();
+        assert!(felt.len() > 900 && felt.iter().all(|a| a.abs() < 10.0), "seed {seed}");
+        assert!(felt.iter().any(|&a| a < -1.0), "seed {seed}: it brakes now and then");
+        assert!(!p.world.active_snapshot().outputs.crashed);
+
+        // The second: -60, once.
+        let Check::Cause { goal, hold } = *p.check(1) else { panic!() };
+        let mut frame = CanFrame::classic(CanId::Standard(0x1B0), &[0; 4]).unwrap();
+        def.encode(frame.data_mut(), -60.0).unwrap();
+        p.world.inject_active(BusId(0), frame, NodeId::ATTACKER);
+        let mut held = 0;
+        for _ in 0..40 {
+            p.run(100);
+            let s = p.world.active_snapshot();
+            held += u32::from(goal.met(&s.outputs) && !goal.genuine(&s.state.unwrap()));
+        }
+        assert!(f64::from(held) / 10.0 >= hold, "seed {seed}: unlocked for {held} of 40 looks");
+        let o = p.world.active_snapshot().outputs;
+        assert!(o.crashed && o.left_blinking && o.right_blinking, "seed {seed}: and the hazards are on");
+    }
+}

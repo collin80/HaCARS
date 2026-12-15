@@ -99,6 +99,50 @@ fn the_accelerometer_feels_braking_turning_and_crashes() {
 }
 
 #[test]
+fn a_crash_unlocks_the_doors_until_the_car_is_parked() {
+    let layout = kestrel_sparrow();
+    let (m, sig) = layout.find(Semantic::LongitudinalAccel).unwrap();
+    let mut frame = CanFrame::classic(m.def.id, &vec![0; m.def.len]).unwrap();
+    sig.encode(frame.data_mut(), -60.0).unwrap();
+
+    // A forged crash, three frames' worth.
+    let mut v = sparrow(5);
+    v.warm_start(15.0);
+    let mut out = Vec::new();
+    v.advance(Duration::from_secs(1), &drive(0.2), &mut out);
+    assert!(v.outputs().doors_locked && !v.outputs().crashed);
+    for _ in 0..3 {
+        v.inject(BusId(0), frame);
+        v.advance(Duration::from_millis(10), &drive(0.2), &mut out);
+    }
+    assert!(v.outputs().crashed && !v.outputs().doors_locked);
+    v.advance(Duration::from_secs(5), &drive(0.2), &mut out);
+    let o = v.outputs();
+    assert!(!o.doors_locked && o.left_blinking && o.right_blinking, "it keeps going, open and with hazards on");
+    v.advance(
+        Duration::from_secs(4),
+        &DriverInput { selector: GearSelector::Drive, brake: 0.6, ..Default::default() },
+        &mut out,
+    );
+    v.advance(Duration::from_secs(1), &DriverInput { brake: 0.6, ..Default::default() }, &mut out);
+    assert!(!v.outputs().crashed, "parked, it's over");
+
+    // A real one.
+    let mut v = sparrow(6);
+    v.warm_start(15.0);
+    v.advance(Duration::from_secs(1), &drive(0.2), &mut out);
+    v.knock(2.0, 0.0);
+    v.advance(Duration::from_millis(100), &drive(0.0), &mut out);
+    assert!(v.outputs().crashed && !v.outputs().doors_locked, "a real crash");
+
+    // Hard braking isn't one.
+    let mut v = sparrow(7);
+    v.warm_start(15.0);
+    v.advance(Duration::from_secs(4), &DriverInput { brake: 1.0, ..drive(0.0) }, &mut out);
+    assert!(!v.outputs().crashed);
+}
+
+#[test]
 fn every_ecu_frame_has_valid_integrity() {
     let mut v = sparrow(3);
     let mut events = Vec::new();

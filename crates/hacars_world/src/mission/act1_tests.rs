@@ -34,3 +34,51 @@ fn start_bits() {
         assert_eq!(grade_number(answer, tolerance, &(4 * 8 + 7).to_string()), Verdict::Correct);
     }
 }
+
+/// *Locked up*: drive, stand on the brake, and the car's own speed drops to zero while
+/// the radar gun says otherwise.
+#[test]
+fn locked_up() {
+    use vehicle_sim::{DriverInput, GearSelector, Semantic};
+
+    use super::data::Feat;
+
+    for seed in 0..6 {
+        let mut p = Play::start("a1-skid", seed);
+        let Check::Drive(feat) = *p.check(0) else { panic!() };
+        let Feat::LockWheels { from_kph } = feat;
+        p.run(500);
+        // As the hints say: D, then Up until the radar says 50 or so.
+        let drive = DriverInput { selector: GearSelector::Drive, throttle: 1.0, ..Default::default() };
+        p.world.set_player_input(drive.clone());
+        let mut waited = 0;
+        while p.world.active_snapshot().speed_kph < 52.0 {
+            p.run(100);
+            waited += 1;
+            assert!(waited < 200, "seed {seed}: it never gets to 50 km/h");
+        }
+        p.world.set_player_input(DriverInput { throttle: 0.0, brake: 1.0, ..drive });
+        let (m, speed) = {
+            let layout = p.world.active_full().unwrap().vehicle.layout();
+            let (m, s) = layout.find(Semantic::VehicleSpeed).unwrap();
+            (m.def.id, s.clone())
+        };
+        let (mut done, mut told) = (false, Vec::new());
+        p.log.clear();
+        for _ in 0..40 {
+            p.run(10);
+            let state = p.world.active_full().unwrap().vehicle.state().clone();
+            done |= feat.done(&state);
+            let last = p.log.iter().rev().find(|e| e.frame.id() == m);
+            if let Some(last) = last.filter(|_| state.wheels_locked) {
+                told.push((speed.decode(last.frame.data()).unwrap(), state.speed_kph()));
+            }
+        }
+        assert!(done, "seed {seed}: the wheels lock from {from_kph} km/h or more");
+        // A frame or two from before the skid may still be the latest at first.
+        let skid: Vec<_> = told.iter().skip(3).collect();
+        assert!(skid.len() > 5 && skid.iter().all(|&&(bus, real)| bus == 0.0 && real > 10.0), "seed {seed}: {told:?}");
+        let Check::Number { answer, tolerance } = *p.check(1) else { panic!() };
+        assert_eq!(grade_number(answer, tolerance, "0"), Verdict::Correct);
+    }
+}

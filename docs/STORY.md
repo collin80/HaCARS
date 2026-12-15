@@ -93,6 +93,7 @@ The red Sparrow is the Range's training car. Light and friendly, one line per mi
 | Lights on | One switch, one bit. Write it down. |
 | Start bits | Paperwork before the first drive: the right bytes, started at the wrong end, give a wrong speed. |
 | Speedometer | First drive. The radar gun is the only thing here that can't be lied to. |
+| Locked up | Make the radar and the car disagree without sending a thing: stand on the brake, and the car believes it's standing still. "Remember that the next time someone shows you a log." |
 | Revs | John warns about lookalikes: cause and effect. |
 | Which way? | Short. John isn't in; he left a note. |
 | Gear selector | Afterwards you ask about your predecessor. John changes the subject to the bits you found. |
@@ -107,6 +108,7 @@ It's fun until the last mission.
 | All at once | More fun. |
 | Honk | An old van from an auction, and nobody wrote down where its horn is. A light moment before the dials start to lie. The text doesn't say what the horn plays: that's for the player to hear. |
 | Gauge lies | John: who else believes that number? (The door locks do.) |
+| Rescue mode | Kestrel's statement: after a crash, every Kestrel unlocks its doors and switches on its hazards. John: find out who tells the doors. One forged crash opens a moving car. "Kestrel will want to call it theoretical", which is what it did to Hilda's report. |
 | Signed & sealed | Same lesson, other lock. "A checksum stops noise. It doesn't stop people." |
 | Hazards at speed | **The incident.** Yesterday a Tramline Sparrow flashed its hazards and showed 200 km/h on a quiet street, moments after a passenger got in. Anton says it's a faulty cluster. Show him it can be done on purpose. |
 

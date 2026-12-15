@@ -10,7 +10,7 @@ use hacars_world::session::Failure;
 
 use crate::camera::Focus;
 use crate::game::{Game, Start};
-use crate::mission::data::{Check, Goal};
+use crate::mission::data::{Check, Feat, Goal};
 use crate::sim::world::CarId;
 use crate::sync::{Capture, Latest};
 
@@ -195,6 +195,11 @@ pub(super) fn mission_card(
                             active.held[i].min(*hold as f32),
                             hold
                         )));
+                    }
+                    Check::Drive(Feat::LockWheels { from_kph }) => {
+                        ui.weak(format!(
+                            "You have the pedals (Down to brake). Done when the wheels lock at {from_kph:.0} km/h or more."
+                        ));
                     }
                     Check::InstallUpdate => {
                         ui.horizontal_wrapped(|ui| {
