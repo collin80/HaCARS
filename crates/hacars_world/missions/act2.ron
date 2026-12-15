@@ -66,7 +66,7 @@ You can type 25F#0000040000000000 by hand, or let the frame builder do the bit-t
             ],
             debrief: "Hazards are both indicators at once, driven by a single bit in the body-control request. Encoding a value into the right bits is the everyday job of a frame builder: you say \"HazardSwitch = 1\" and it works out that byte 2 becomes 04.
 
-25F has no counter and no checksum, so it's an easy target. The next messages won't be.",
+25F has no counter and no checksum, so it's an easy target.",
             outro: [
                 (speaker: John, text: "Did anything in that message say who sent it? No. Keep that in mind."),
             ],
@@ -109,7 +109,7 @@ Then honk again without touching the wheel: send the frame yourself. Honking wit
 
 The message only says that the horn button is pressed. What you hear is up to whoever fitted the horn. The bus has no idea, and no capture would have told you. Some things you only learn by trying them on the real car.
 
-Like the stalk and the hazard switch, the horn has no counter and no checksum. The next message does.",
+Like the stalk and the hazard switch, the horn has no counter and no checksum. The next mission won't be so easy.",
             outro: [
                 (speaker: John, text: "I signed for that van. Nobody mentioned the horn. It stays in the garage, and it stays quiet."),
             ],
