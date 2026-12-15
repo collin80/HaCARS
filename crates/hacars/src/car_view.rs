@@ -63,6 +63,8 @@ struct CarModel {
     wheels: Vec<Entity>,
     lamps: Vec<(Entity, Lamp, Glow)>,
     beam: Entity,
+    halo: Entity,
+    road_glow: Entity,
     /// Its headlights are lighting the road.
     shining: bool,
     tap_pin: Entity,
@@ -96,6 +98,8 @@ struct CarAssets {
     red_on: Handle<StandardMaterial>,
     red_tail: Handle<StandardMaterial>,
     red_dim: Handle<StandardMaterial>,
+    red_halo: Handle<StandardMaterial>,
+    red_road: Handle<StandardMaterial>,
     beam: Handle<StandardMaterial>,
     paints: HashMap<[u32; 3], Handle<StandardMaterial>>,
 }
@@ -104,6 +108,9 @@ struct CarAssets {
 /// Car-local axes: forward is -Z, right +X, up +Y.
 struct Shape {
     beam: Handle<Mesh>,
+    /// The glow round the brake lamps, and the red they throw on the road after dark.
+    halo: Handle<Mesh>,
+    road_glow: Handle<Mesh>,
     paint: Handle<Mesh>,
     glass: Handle<Mesh>,
     trim: Handle<Mesh>,
@@ -339,8 +346,17 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
             let [paint, glass, trim, plate] = d.parts().map(|p| meshes.add(p.build()));
             let mut beam = MeshParts::default();
             beam.headlight_beam(d.front_lamp.1, 0.17);
+            let (ry, rz) = d.rear_lamp;
+            let mut halo = MeshParts::default();
+            for side in [-1.0, 1.0] {
+                halo.lamp_halo(Vec3::new(side * (d.half_width - 0.33), ry, rz + 0.04), 0.85, 0.45);
+            }
+            let mut road_glow = MeshParts::default();
+            road_glow.light_pool(Vec3::new(0.0, 0.17, rz + 0.8), 2.0);
             let shape = Shape {
                 beam: meshes.add(beam.build()),
+                halo: meshes.add(halo.build()),
+                road_glow: meshes.add(road_glow.build()),
                 paint,
                 glass,
                 trim,
@@ -389,9 +405,12 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         head_off: matte(&mut materials, Color::srgb(0.75, 0.75, 0.72)),
         amber_on: glow(&mut materials, Color::srgb(1.0, 0.55, 0.0)),
         amber_off: matte(&mut materials, Color::srgb(0.45, 0.28, 0.05)),
-        red_on: glow(&mut materials, Color::srgb(1.0, 0.05, 0.05)),
+        // Past 1.0 for brightness, but not so far that the tonemapper bleaches it pink.
+        red_on: glow(&mut materials, Color::LinearRgba(LinearRgba::rgb(2.2, 0.0, 0.0))),
         red_tail: matte(&mut materials, Color::srgb(0.45, 0.04, 0.04)),
         red_dim: glow(&mut materials, Color::srgb(0.50, 0.03, 0.03)),
+        red_halo: light_film(&mut materials, Color::srgba(1.0, 0.08, 0.04, 0.85)),
+        red_road: light_film(&mut materials, Color::srgba(1.0, 0.05, 0.03, 0.12)),
         beam: light_film(&mut materials, Color::srgba(1.0, 0.95, 0.80, 0.30)),
         paints: HashMap::new(),
     });
@@ -400,8 +419,8 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
             Headlight,
             SpotLight {
                 color: Color::srgb(1.0, 0.95, 0.82),
-                intensity: 900_000.0,
-                range: 45.0,
+                intensity: 1_600_000.0,
+                range: 70.0,
                 inner_angle: 0.15,
                 outer_angle: 0.42,
                 ..default()
@@ -526,6 +545,18 @@ fn spawn_model(
             bevy::light::NotShadowCaster,
         ))
         .id();
+    let [halo, road_glow] = [(&shape.halo, &a.red_halo), (&shape.road_glow, &a.red_road)].map(|(mesh, material)| {
+        commands
+            .spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::default(),
+                Visibility::Hidden,
+                ChildOf(root),
+                bevy::light::NotShadowCaster,
+            ))
+            .id()
+    });
     let tap_pin = commands
         .spawn((
             Mesh3d(a.pin.clone()),
@@ -545,7 +576,19 @@ fn spawn_model(
             bevy::light::NotShadowCaster,
         ))
         .id();
-    CarModel { look: view.look.clone(), root, pivots, wheels, lamps, beam, shining: false, tap_pin, beacon }
+    CarModel {
+        look: view.look.clone(),
+        root,
+        pivots,
+        wheels,
+        lamps,
+        beam,
+        halo,
+        road_glow,
+        shining: false,
+        tap_pin,
+        beacon,
+    }
 }
 
 fn lamp_material(a: &CarAssets, kind: Lamp, glow: Glow) -> Handle<StandardMaterial> {
@@ -631,6 +674,12 @@ fn sync_cars(
         if let Ok(mut vis) = visibility.get_mut(model.beam) {
             vis.set_if_neq(show(model.shining));
         }
+        if let Ok(mut vis) = visibility.get_mut(model.halo) {
+            vis.set_if_neq(show(l.brake));
+        }
+        if let Ok(mut vis) = visibility.get_mut(model.road_glow) {
+            vis.set_if_neq(show(l.brake && daylight.dark()));
+        }
         if let Ok(mut vis) = visibility.get_mut(model.tap_pin) {
             vis.set_if_neq(show(view.tapped));
         }
@@ -673,7 +722,7 @@ fn aim_headlights(
         let ahead = attitude(car);
         let lamp = world(car.x, car.y, car.z as f32) + ahead * Vec3::new(0.0, height, z - 0.1);
         // Dipped a little, like a low beam.
-        *place = Transform::from_translation(lamp).looking_to(ahead * Vec3::new(0.0, -0.09, -1.0), Vec3::Y);
+        *place = Transform::from_translation(lamp).looking_to(ahead * Vec3::new(0.0, -0.06, -1.0), Vec3::Y);
     }
 }
 

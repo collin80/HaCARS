@@ -290,7 +290,7 @@ impl MeshParts {
     }
 
     /// A round pool of light on the ground, fading to nothing at its rim.
-    fn light_pool(&mut self, centre: Vec3, radius: f32) {
+    pub fn light_pool(&mut self, centre: Vec3, radius: f32) {
         const SIDES: u32 = 14;
         const RINGS: [(f32, f32); 3] = [(0.35, 0.8), (0.7, 0.3), (1.0, 0.0)];
         let first = self.positions.len() as u32;
@@ -311,11 +311,31 @@ impl MeshParts {
         }
     }
 
+    /// The glow round a lit lamp: an upright oval facing backwards (+Z), fading out at its rim.
+    pub fn lamp_halo(&mut self, centre: Vec3, width: f32, height: f32) {
+        const SIDES: u32 = 16;
+        const RINGS: [(f32, f32); 2] = [(0.4, 0.55), (1.0, 0.0)];
+        let first = self.positions.len() as u32;
+        self.light(centre, 1.0);
+        for (r, alpha) in RINGS {
+            for i in 0..SIDES {
+                let (sin, cos) = (i as f32 / SIDES as f32 * TAU).sin_cos();
+                self.light(centre + Vec3::new(cos * width, sin * height, 0.0) * r * 0.5, alpha);
+            }
+        }
+        for i in 0..SIDES {
+            let j = (i + 1) % SIDES;
+            self.indices.extend([first, first + 1 + i, first + 1 + j]);
+            let (a, b) = (first + 1, first + 1 + SIDES);
+            self.indices.extend([a + i, b + i, b + j, a + i, b + j, a + j]);
+        }
+    }
+
     /// What headlights draw on the road: a fan from `z` forwards (-Z).
     pub fn headlight_beam(&mut self, z: f32, height: f32) {
         // How far ahead, how wide to each side, how bright.
         const ROWS: [(f32, f32, f32); 5] =
-            [(0.3, 0.9, 0.0), (3.0, 1.6, 0.8), (9.0, 2.9, 0.6), (17.0, 4.4, 0.25), (27.0, 6.0, 0.0)];
+            [(0.3, 0.9, 0.0), (4.0, 1.7, 0.8), (13.0, 3.3, 0.6), (25.0, 5.2, 0.3), (40.0, 7.0, 0.0)];
         const ACROSS: [(f32, f32); 5] = [(-1.0, 0.0), (-0.55, 0.8), (0.0, 1.0), (0.55, 0.8), (1.0, 0.0)];
         let first = self.positions.len() as u32;
         for (ahead, width, bright) in ROWS {
