@@ -71,6 +71,15 @@ struct CarModel {
     beacon: Entity,
 }
 
+/// The cone over a tapped car (or its beacon from above), which the UI writes the tap's name in.
+#[derive(Component)]
+pub struct TapPin {
+    pub car: CarId,
+    /// The cone's size, in metres.
+    pub radius: f32,
+    pub height: f32,
+}
+
 #[derive(Resource, Default)]
 struct CarModels(HashMap<CarId, CarModel>);
 
@@ -328,6 +337,9 @@ struct SelectionRing;
 struct SelectionBeacon;
 
 const WHEEL_RADIUS: f32 = 0.33;
+/// The radius and height of the cone over a tapped car, and of its beacon in the overview.
+const PIN: (f32, f32) = (0.35, 0.8);
+const BEACON: (f32, f32) = (6.0, 18.0);
 const TRACK_HALF: f32 = 0.82;
 
 fn glow(materials: &mut Assets<StandardMaterial>, color: Color) -> Handle<StandardMaterial> {
@@ -387,8 +399,8 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         spokes: meshes.add(spokes.build()),
         big_lamp: meshes.add(Cuboid::new(0.34, 0.13, 0.05)),
         small_lamp: meshes.add(Cuboid::new(0.12, 0.09, 0.05)),
-        pin: meshes.add(Cone::new(0.35, 0.8)),
-        beacon: meshes.add(Cone::new(6.0, 18.0)),
+        pin: meshes.add(Cone::new(PIN.0, PIN.1)),
+        beacon: meshes.add(Cone::new(BEACON.0, BEACON.1)),
         glass: materials.add(StandardMaterial {
             base_color: Color::srgb(0.08, 0.11, 0.15),
             perceptual_roughness: 0.12,
@@ -561,6 +573,7 @@ fn spawn_model(
         .spawn((
             Mesh3d(a.pin.clone()),
             MeshMaterial3d(a.tap_glow.clone()),
+            TapPin { car: view.id, radius: PIN.0, height: PIN.1 },
             Transform::from_xyz(0.0, shape.roof_y + 1.0, 0.0).with_rotation(Quat::from_rotation_x(PI)),
             Visibility::Hidden,
             ChildOf(root),
@@ -571,6 +584,7 @@ fn spawn_model(
         .spawn((
             Mesh3d(a.beacon.clone()),
             MeshMaterial3d(a.tap_glow.clone()),
+            TapPin { car: view.id, radius: BEACON.0, height: BEACON.1 },
             Transform::from_rotation(Quat::from_rotation_x(PI)),
             Visibility::Hidden,
             bevy::light::NotShadowCaster,
@@ -728,7 +742,11 @@ fn aim_headlights(
 
 type Marker<'a> = (&'a mut Transform, &'a mut Visibility);
 
+/// How much the selection ring grows and shrinks (a fraction of its size), and how often (Hz).
+const RING_PULSE: (f32, f32) = (0.08, 0.8);
+
 fn place_markers(
+    time: Res<Time>,
     latest: Res<Latest>,
     focus: Res<Focus>,
     rig: Res<CameraRig>,
@@ -740,6 +758,8 @@ fn place_markers(
     match selected {
         Some(v) => {
             t.translation = world(v.x, v.y, v.z as f32 + 0.09);
+            let (size, hz) = RING_PULSE;
+            t.scale = Vec3::splat(1.0 + size * (time.elapsed_secs() * hz * std::f32::consts::TAU).sin());
             vis.set_if_neq(Visibility::Visible);
         }
         None => {

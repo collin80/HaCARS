@@ -21,6 +21,7 @@ pub mod fleet;
 mod lessons;
 mod mission;
 mod palette;
+mod pins;
 mod seat;
 mod settings;
 mod story;
@@ -63,7 +64,7 @@ impl Plugin for UiPlugin {
             .insert_resource(fleet::TapNotes::default())
             .add_systems(Startup, (spawn_ui_camera, badge::load, faces::load))
             .add_systems(Update, (badge::prepare, faces::prepare))
-            .add_systems(EguiPrimaryContextPass, draw_ui);
+            .add_systems(EguiPrimaryContextPass, (draw_ui, pins::draw.after(draw_ui)));
     }
 }
 
