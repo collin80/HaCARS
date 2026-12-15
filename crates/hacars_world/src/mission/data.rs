@@ -484,6 +484,8 @@ pub fn semantic(name: &str) -> Option<Semantic> {
         "GearPosition" => GearPosition,
         "VehicleSpeed" => VehicleSpeed,
         "BrakePedal" => BrakePedal,
+        "LongitudinalAccel" => LongitudinalAccel,
+        "LateralAccel" => LateralAccel,
         "SteeringAngle" => SteeringAngle,
         "TurnStalk" => TurnStalk,
         "HazardSwitch" => HazardSwitch,

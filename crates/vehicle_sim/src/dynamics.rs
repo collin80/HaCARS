@@ -4,6 +4,10 @@
 //! rises with throttle and falls with brake and drag, the automatic gearbox
 //! shifts, RPM follows the gear, the engine warms up, and the odometer counts.
 //! Steering is passed through. Lateral motion belongs to the game world.
+//!
+//! The brakes can ask for more than the tyres can give. Then the wheels lock and the
+//! car slides, which stops it more slowly than braking just short of that, unless
+//! the car has ABS: that lets the brakes off whenever the wheels begin to stop.
 
 use crate::state::{DriverInput, Gear, GearSelector, VehicleState};
 
@@ -14,7 +18,14 @@ pub struct VehicleParams {
     pub max_drive_force_n: f64,
     /// Engine power, the limit at high speed.
     pub max_power_w: f64,
+    /// What the brakes ask of the tyres with the pedal down.
     pub max_brake_force_n: f64,
+    /// Tyre grip as a share of the car's weight: the most before the wheels lock...
+    pub peak_grip: f64,
+    /// ...and what's left while they slide.
+    pub sliding_grip: f64,
+    /// The brakes have ABS. The make decides: see `VehicleLayout::abs`.
+    pub abs: bool,
     /// Aerodynamic drag force = drag_coeff * v².
     pub drag_coeff: f64,
     pub rolling_resistance_n: f64,
@@ -26,6 +37,9 @@ pub struct VehicleParams {
     pub redline_rpm: f64,
     /// Most steering-wheel travel either way, in degrees.
     pub max_steering_deg: f64,
+    /// Steering-wheel turns per road-wheel turn.
+    pub steering_ratio: f64,
+    pub wheelbase_m: f64,
 }
 
 impl Default for VehicleParams {
@@ -35,7 +49,10 @@ impl Default for VehicleParams {
             mass_kg: 1350.0,
             max_drive_force_n: 5200.0,
             max_power_w: 90_000.0,
-            max_brake_force_n: 11_000.0,
+            max_brake_force_n: 16_000.0,
+            peak_grip: 1.0,
+            sliding_grip: 0.8,
+            abs: false,
             drag_coeff: 0.42,
             rolling_resistance_n: 180.0,
             wheel_radius_m: 0.31,
@@ -45,6 +62,8 @@ impl Default for VehicleParams {
             idle_rpm: 750.0,
             redline_rpm: 6500.0,
             max_steering_deg: 540.0,
+            steering_ratio: 15.0,
+            wheelbase_m: 2.6,
         }
     }
 }
@@ -55,6 +74,51 @@ impl VehicleParams {
         let wheel_rpm = speed_mps.abs() / (2.0 * std::f64::consts::PI * self.wheel_radius_m) * 60.0;
         wheel_rpm * ratio * self.final_drive
     }
+}
+
+const G: f64 = 9.81;
+/// What holds a car in Park.
+const PARK_HOLD_N: f64 = 11_000.0;
+/// Below this speed (m/s) wheels don't lock: the car stops.
+const ROLLING_MPS: f64 = 0.3;
+/// How often the ABS lets the brakes off and on again.
+const ABS_HZ: f64 = 12.0;
+/// How far the wheels fall behind the car before the ABS lets go, as a share of its speed.
+const ABS_MOST_SLIP: f64 = 0.25;
+/// How long the accelerometer takes to follow (s). A knock that changes the speed by Δv
+/// then reads as a pulse of about Δv / ACCEL_SECS.
+const ACCEL_SECS: f64 = 0.05;
+
+/// The force (N) the brakes slow the car with, and how much its wheels slip: the share
+/// of its speed they fall behind by, 1 when they are locked. Updates the lock and the ABS.
+fn brakes(state: &mut VehicleState, params: &VehicleParams, dt: f64) -> (f64, f64) {
+    let v = state.speed_mps;
+    let demand = state.brake * params.max_brake_force_n;
+    let weight = params.mass_kg * G;
+    let (peak, sliding) = (params.peak_grip * weight, params.sliding_grip * weight);
+    if v.abs() < ROLLING_MPS {
+        (state.wheels_locked, state.abs_active) = (false, false);
+        return (demand, 0.0);
+    }
+    if params.abs && demand > peak {
+        // Pressure builds until the wheels begin to slip, then it's let off and they catch up.
+        state.wheels_locked = false;
+        if !state.abs_active {
+            (state.abs_active, state.abs_phase) = (true, 0.0);
+        }
+        state.abs_phase = (state.abs_phase + dt * ABS_HZ).fract();
+        let force = peak * (0.8 + 0.2 * state.abs_phase);
+        return (force, ABS_MOST_SLIP * state.abs_phase);
+    }
+    state.abs_active = false;
+    // Once locked, a wheel only turns again when the brake lets it: when it holds
+    // less than the road pulls the wheel round with.
+    if demand > peak {
+        state.wheels_locked = true;
+    } else if demand < sliding {
+        state.wheels_locked = false;
+    }
+    if state.wheels_locked { (sliding, 1.0) } else { (demand, 0.0) }
 }
 
 /// Advances the state by `dt` seconds.
@@ -89,8 +153,9 @@ pub fn step(state: &mut VehicleState, input: &DriverInput, params: &VehicleParam
         Gear::Reverse => traction(-1.0, 0.5),
         Gear::Park | Gear::Neutral => 0.0,
     };
-    let park_lock = if state.gear == Gear::Park { params.max_brake_force_n } else { 0.0 };
-    let opposing = state.brake * params.max_brake_force_n
+    let park_lock = if state.gear == Gear::Park { PARK_HOLD_N } else { 0.0 };
+    let (braking, slip) = brakes(state, params, dt);
+    let opposing = braking
         + park_lock
         + params.drag_coeff * v * v
         + if v.abs() > 1e-3 { params.rolling_resistance_n } else { 0.0 };
@@ -101,11 +166,24 @@ pub fn step(state: &mut VehicleState, input: &DriverInput, params: &VehicleParam
     let slow = opposing / params.mass_kg * dt;
     new_v = if new_v > 0.0 { (new_v - slow).max(0.0) } else { (new_v + slow).min(0.0) };
     state.speed_mps = new_v;
+    state.wheel_mps = new_v * (1.0 - slip);
+
+    // What the accelerometer feels: the change of speed, and turning, as the steering
+    // and the tyres allow. Locked wheels don't steer.
+    let road_wheel = (state.steering_deg / params.steering_ratio).to_radians();
+    let most = params.peak_grip * G;
+    let turning =
+        if state.wheels_locked { 0.0 } else { (v * v * road_wheel.tan() / params.wheelbase_m).clamp(-most, most) };
+    let felt = [(new_v - v + state.jolt[0]) / dt, turning + state.jolt[1] / dt];
+    state.jolt = [0.0; 2];
+    for (sensed, felt) in state.accel.iter_mut().zip(felt) {
+        *sensed += (felt - *sensed) * (dt / ACCEL_SECS).min(1.0);
+    }
     state.odometer_km += new_v.abs() * dt / 1000.0;
 
-    // Automatic gearbox.
+    // Automatic gearbox. It turns with the wheels: while they are locked, the engine idles.
     if let Gear::Drive(n) = state.gear {
-        let rpm = params.engine_rpm_at(new_v, params.gear_ratios[n as usize - 1]);
+        let rpm = params.engine_rpm_at(state.wheel_mps, params.gear_ratios[n as usize - 1]);
         let upshift_at = 2200.0 + state.throttle * 3500.0;
         state.gear = if rpm > upshift_at && n < 5 {
             Gear::Drive(n + 1)
@@ -120,10 +198,10 @@ pub fn step(state: &mut VehicleState, input: &DriverInput, params: &VehicleParam
     let throttle_rev = params.idle_rpm + state.throttle * 1500.0;
     let target_rpm = match state.gear {
         Gear::Drive(n) => params
-            .engine_rpm_at(new_v, params.gear_ratios[n as usize - 1])
+            .engine_rpm_at(state.wheel_mps, params.gear_ratios[n as usize - 1])
             .max(throttle_rev) // torque converter slip at low speed
             .max(params.idle_rpm),
-        Gear::Reverse => params.engine_rpm_at(new_v, params.reverse_ratio).max(throttle_rev),
+        Gear::Reverse => params.engine_rpm_at(state.wheel_mps, params.reverse_ratio).max(throttle_rev),
         Gear::Park | Gear::Neutral => params.idle_rpm + state.throttle * (params.redline_rpm - params.idle_rpm) * 0.9,
     }
     .min(params.redline_rpm);
@@ -164,6 +242,83 @@ mod tests {
         run(&mut s, &input, 5.0);
         assert_eq!(s.speed_mps, 0.0);
         assert_eq!(s.gear, Gear::Drive(1));
+    }
+
+    /// Brakes from 100 km/h with the pedal at `pedal`: how far the car goes before it stops,
+    /// and whether its wheels locked or its ABS worked on the way.
+    fn stop_from_100(pedal: f64, abs: bool) -> (f64, bool, bool) {
+        let p = VehicleParams { abs, ..VehicleParams::default() };
+        let mut s = VehicleState::parked(0.0);
+        s.gear = Gear::Drive(4);
+        s.speed_mps = 100.0 / 3.6;
+        let input = DriverInput { selector: GearSelector::Drive, brake: pedal, ..Default::default() };
+        let (mut metres, mut locked, mut abs_worked) = (0.0, false, false);
+        for _ in 0..20_000 {
+            step(&mut s, &input, &p, 0.001);
+            metres += s.speed_mps * 0.001;
+            locked |= s.wheels_locked;
+            abs_worked |= s.abs_active;
+        }
+        assert_eq!(s.speed_mps, 0.0);
+        (metres, locked, abs_worked)
+    }
+
+    #[test]
+    fn the_hardest_stop_is_just_short_of_locking() {
+        let (firm, locked, _) = stop_from_100(0.8, false);
+        assert!(!locked);
+        // About 1 g: 39 m.
+        assert!((37.0..42.0).contains(&firm), "{firm}");
+        let (skid, locked, abs_worked) = stop_from_100(1.0, false);
+        assert!(locked && !abs_worked);
+        // About 0.8 g: 49 m.
+        assert!((46.0..52.0).contains(&skid), "{skid}");
+        let (abs, locked, abs_worked) = stop_from_100(1.0, true);
+        assert!(!locked && abs_worked);
+        assert!(firm < abs && abs < skid, "{firm} {abs} {skid}");
+        // A gentle stop is what it was.
+        let (gentle, locked, abs_worked) = stop_from_100(0.3, true);
+        assert!(!locked && !abs_worked && gentle > 80.0, "{gentle}");
+    }
+
+    #[test]
+    fn locked_wheels_stand_still_until_the_pedal_eases() {
+        let p = VehicleParams::default();
+        let mut s = VehicleState::parked(0.0);
+        s.gear = Gear::Drive(4);
+        s.speed_mps = 25.0;
+        let mut input = DriverInput { selector: GearSelector::Drive, brake: 1.0, ..Default::default() };
+        for _ in 0..500 {
+            step(&mut s, &input, &p, 0.001);
+        }
+        assert!(s.wheels_locked && s.speed_mps > 15.0 && s.wheel_mps == 0.0);
+        assert!(s.engine_rpm < p.idle_rpm + 100.0, "the engine idles: {}", s.engine_rpm);
+        // Less, but still more than the sliding tyres can take: it stays locked.
+        input.brake = 0.75;
+        step(&mut s, &input, &p, 0.001);
+        assert!(s.wheels_locked);
+        input.brake = 0.6;
+        step(&mut s, &input, &p, 0.001);
+        assert!(!s.wheels_locked && s.wheel_mps == s.speed_mps);
+    }
+
+    #[test]
+    fn abs_wheels_keep_turning_but_slip() {
+        let p = VehicleParams { abs: true, ..VehicleParams::default() };
+        let mut s = VehicleState::parked(0.0);
+        s.gear = Gear::Drive(4);
+        s.speed_mps = 25.0;
+        let input = DriverInput { selector: GearSelector::Drive, brake: 1.0, ..Default::default() };
+        let mut slips = Vec::new();
+        for _ in 0..1000 {
+            step(&mut s, &input, &p, 0.001);
+            slips.push(1.0 - s.wheel_mps / s.speed_mps);
+        }
+        assert!(s.abs_active && !s.wheels_locked);
+        assert!(slips.iter().all(|&x| (0.0..=ABS_MOST_SLIP).contains(&x)));
+        // It lets go about 12 times a second.
+        let releases = slips.windows(2).filter(|w| w[1] < w[0] - 0.1).count();
+        assert!((10..=13).contains(&releases), "{releases}");
     }
 
     #[test]

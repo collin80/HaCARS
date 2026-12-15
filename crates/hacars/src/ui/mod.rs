@@ -574,6 +574,12 @@ fn bridge_label(ui: &mut Ui, status: &BridgeStatus, bus: Option<&str>) {
     }
 }
 
+/// Every picture, for the tests.
+#[cfg(test)]
+pub fn pictures() -> impl Iterator<Item = &'static str> {
+    faces::FILES.into_iter().map(|(_, file)| file).chain([badge::FILE])
+}
+
 /// The HUD over the top-left of the 3-D view. Returns its bottom edge.
 fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &Game, notes: &fleet::TapNotes) -> f32 {
     let car = &latest.car;
@@ -669,8 +675,18 @@ fn cluster_readout(ui: &mut Ui, latest: &Latest) {
         Some(vehicle_sim::Gear::Drive(n)) => format!("D{n}"),
         None => "–".to_string(),
     };
+    // The car works out its speed from its wheels. When they slide, it's honestly wrong.
+    let skid = latest.car.state.as_ref().and_then(|s| {
+        if s.wheels_locked {
+            Some(("wheels locked", "The brakes hold the wheels still, so they say the car stands"))
+        } else if s.abs_active {
+            Some(("ABS", "The ABS lets the brakes off whenever the wheels begin to lock"))
+        } else {
+            None
+        }
+    });
     // A lie if the cluster and the true (radar) speed disagree by a lot.
-    let lying = (o.cluster_speed_kph - latest.car.speed_kph).abs() > 8.0;
+    let lying = skid.is_none() && (o.cluster_speed_kph - latest.car.speed_kph).abs() > 8.0;
     ui.separator();
     ui.horizontal(|ui| {
         let speed = RichText::new(format!("Cluster: {:5.0} km/h", o.cluster_speed_kph)).monospace().size(15.0);
@@ -678,6 +694,9 @@ fn cluster_readout(ui: &mut Ui, latest: &Latest) {
             .on_hover_text("What the dashboard shows, decoded from the bus");
         if lying {
             ui.colored_label(bad(), "LIE");
+        }
+        if let Some((what, why)) = skid {
+            ui.colored_label(warn(), what).on_hover_text(why);
         }
     });
     ui.label(

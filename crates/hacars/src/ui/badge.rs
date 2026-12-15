@@ -7,7 +7,7 @@ use bevy::render::render_resource::TextureFormat;
 use bevy_egui::egui::{self, Color32, LayerId, Mesh, Pos2, Stroke, TextureId, pos2};
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 
-const FILE: &str = "images/BecauseWeCAN.jpeg";
+pub(super) const FILE: &str = "images/BecauseWeCAN.jpeg";
 /// How much of the picture's width the badge's radius takes. Its centre is the picture's.
 const RADIUS: f32 = 0.432;
 /// The colour of the badge's rim, which hides the cut edge.

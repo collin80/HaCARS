@@ -38,6 +38,11 @@ Builds and runs on Linux and on macOS (Apple Silicon, M1 and later). The SocketC
 
 For smooth play, use a release build: `cargo run --release -p hacars`. On an M1 MacBook Air it runs at over 120 fps in full HD with Normal graphics. On a weaker machine, try Low in the settings. `HACARS_FPS="20,chase"` measures yours.
 
+**A release for Linux** comes from `packaging/linux/build.sh`, which needs only podman or docker. It puts two files in `dist/`, for 64-bit x86 distributions from 2022 on (glibc 2.35):
+
+- `HaCARs-<version>-x86_64.AppImage`: the game in one file. Make it executable and start it.
+- `hacars-<version>-linux-x86_64.tar.xz`: the game, the server and the CLI. Run `./hacars` from the folder, or `./install.sh` to have it in the menu.
+
 On Linux, sound needs the ALSA development files to build: `libasound2-dev` on Debian and Ubuntu, `alsa-lib-devel` on Fedora, `alsa-lib` on Arch.
 
 | Key | Action |
@@ -50,7 +55,7 @@ On Linux, sound needs the ALSA development files to build: `libasound2-dev` on D
 | Tab / Esc | Select the next tapped car / go back to the one in the console |
 | Esc with nothing selected | The pause menu |
 
-In parked missions you're in the driver's seat. In the sandbox, **Take the wheel** (bottom left) puts you in the seat of the selected car, which must be tapped, and **Leave it** hands it back to the autopilot. The car keeps to its lane by itself and goes straight on where it can, until you turn the wheel. Then you steer, wherever there's road or pavement, also on the wrong side. **Keep lane** (K) has the car find its lane again. Cars are solid: drive into one and you push it, spin it or bounce off, by weight and speed. Nothing breaks, and the speed on the bus jumps with the car. Afterwards its driver steers back to the lane.
+In parked missions you're in the driver's seat. In the sandbox, **Take the wheel** (bottom left) puts you in the seat of the selected car, which must be tapped, and **Leave it** hands it back to the autopilot. The car keeps to its lane by itself and goes straight on where it can, until you turn the wheel. Then you steer, wherever there's road or pavement, also on the wrong side. **Keep lane** (K) has the car find its lane again. Cars are solid: drive into one and you push it, spin it or bounce off, by weight and speed. Nothing breaks, and the speed on the bus jumps with the car. Afterwards its driver steers back to the lane. Brake hard enough and the wheels lock: the tyres screech, the car slides on without steering, and since it measures its speed with its wheels, the cluster and the speed on the bus drop to 0. Easing off stops it sooner. Some makes have ABS, which lets the brakes off and on a dozen times a second instead: the wheel speeds on the bus dip in step with it.
 
 | Key | Action |
 |---|---|

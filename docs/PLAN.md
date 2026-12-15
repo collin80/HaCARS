@@ -199,7 +199,7 @@ hacars/
 | **M5** | Fleet & Gateway | Act 3 (gateway, ISO-TP/UDS, security access, IDS) + Act 4 fleet missions; procedural makes; story writing begins | Acts 0–4 playable as training missions |
 | **M6** | Modern Architecture | Act 5: CAN FD gameplay, E2E profiles, authenticated messages, deeper UDS; FD over the bridge | The professional-level content is playable |
 | **M7** | Story & Polish | Campaign story layered onto missions, audio, day/night, save/load, settings, DBC export | Ready to show other people |
-| **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14) | Release builds on all three platforms |
+| **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14). *Linux packages built 2026-12-13* | Release builds on all three platforms |
 | **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Built 2026-12-12* | Everything in the game can be reached without command-line options or a restart |
 | **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Built; the campaign is still to be played on a Pi* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
 | **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Not scheduled* | A room of people can compete for an afternoon with nobody looking after the server |
@@ -529,6 +529,24 @@ hacars/
   - After the debrief of the last mission left in an act comes a window of its own, with a fanfare (`act_done.wav`), how many hints the act took, and what John and others think of the player's work (`Act::praise`). It leads on to the next act, or to the ending.
   - It comes once, whichever mission was the last to be done, and not when one is played again (`Game::note_act`). The lines stay in the Story window.
   - The mission files changed, so a server and its games have to be updated together.
+- **2026-12-13: M8, the Linux part: packages.**
+  - `packaging/linux/build.sh` makes an archive (game, server, CLI, `install.sh` for the menu) and an AppImage (the game alone). It builds in an Ubuntu 22.04 container with a pinned Rust: a build made on an up-to-date Fedora needs its glibc and starts nowhere else.
+  - The assets are in one pack file, as planned in §14: `hacars.pak`, an uncompressed ZIP of what `packaging/assets.txt` lists. The large portraits stay out. It's read into memory at the start (`pack.rs`), with Bevy's own memory reader, so there's no reader of ours.
+  - `packaging/third-party.py` collects the licences of all libraries from their sources into `THIRD-PARTY.txt`.
+  - **Left in M8:** packages for macOS, where the game is known to build and run, and for Windows, and Linux on ARM. `pack.py`, `third-party.py` and `assets.txt` are for all of them.
+- **2026-12-14: Brakes that can lock, and ABS on some makes.**
+  - The brakes ask for up to 1.2 g, the tyres give 1.0 g before the wheels lock and 0.8 g while they slide (`dynamics.rs`). So a stamp on the pedal stops a car later than a firm press, as on real asphalt. The wheels turn again only when the pedal holds less than the sliding tyres pull.
+  - The car measures its speed with its wheels (`VehicleState::wheel_mps`): wheel speeds, vehicle speed and the cluster read 0 during a skid, and the engine idles. The HUD calls that "wheels locked", not a lie.
+  - ABS is part of a make (`VehicleLayout::abs`): not in the Sparrow, in the Merlin and the Lanner, and drawn for generated makes after all their other dice, so known makes keep their signals. It cycles at 12 Hz, letting the wheels slip up to a quarter of the car's speed.
+  - The autopilot's pedal is scaled to the stronger brakes and never presses past 80%, so traffic drives as before and never locks. Only a driver can make tyres screech, so hearing one gives no tap away.
+  - A locked car can't steer and its wheels stand still in the scene. Tyres screech (`screech.wav`, from `make-sounds.py`) for any car near the camera; with ABS they chatter.
+  - `VehicleState` and `CarView` changed: `net::VERSION` is 6.
+  - **Not yet:** a car that keeps to its lane stays on it even when locked; only one the player steers slides straight on. Wheels don't slip sideways, so cornering too fast doesn't screech.
+  - The first screech was steady tones over loud hiss and sounded like neither. Now it's noise through narrow resonances (850 Hz and two overtones) whose pitch drifts and warbles by itself, as a tread does that sticks and slips, over a quiet low scrub.
+- **2026-12-14: An accelerometer on the bus, for crash detection in later missions.**
+  - Two signals, `LongitudinalAccel` and `LateralAccel` (m/s², forwards and left positive), sent by the brake module: the Kestrels in `1B0` ABS_Accel at 50 Hz, the Lanner in free bytes of its signed `0B2`, generated makes in a message of their own, made after all their other dice. A test checks that the first 200 generated makes are otherwise what they were.
+  - Forwards it feels the change of speed; sideways, the turn the steering asks for, up to the tyres' grip. Knocks from outside (`Vehicle::knock`, now with the sideways change of speed) come as pulses, smoothed over 50 ms as a sensor does: a 6 m/s knock reads up to about 12 g, ordinary traffic never more than half a g.
+  - The Sparrow now has 8 IDs, which Act 0 asks about. The Act 1 debrief calls 1A4's sender the brake module, since the Sparrow has no ABS.
 
 ---
 

@@ -11,8 +11,10 @@ use vehicle_sim::{DriverInput, GearSelector, TurnStalk};
 /// Steering wheel turns per road-wheel turn.
 pub const STEERING_RATIO: f64 = 15.0;
 pub const WHEELBASE_M: f64 = 2.6;
-/// Full brake pedal decelerates the car at about this rate (m/s²).
-const FULL_BRAKE_DECEL: f64 = 8.1;
+/// Full brake pedal would decelerate the car at about this rate (m/s²)...
+const FULL_BRAKE_DECEL: f64 = 11.85;
+/// ...if the tyres held. Drivers in traffic never press so hard that the wheels lock.
+const MOST_BRAKE: f64 = 0.8;
 /// Seconds parked with the engine idling before the drive starts.
 const START_SECS: f64 = 3.0;
 
@@ -101,7 +103,7 @@ impl Autopilot {
                 if elapsed < START_SECS - 1.0 {
                     input.selector = GearSelector::Park;
                 } else {
-                    input.brake = 0.4;
+                    input.brake = 0.28;
                 }
                 input.turn_stalk = TurnStalk::Off;
                 return input;
@@ -122,8 +124,8 @@ pub fn steering_wheel_deg(path_curvature: f64) -> f64 {
 /// Acceleration (m/s²) → (throttle, brake), tuned to the reference car.
 pub fn pedals(v: f64, accel: f64, foot: Foot) -> (f64, f64) {
     if foot.braking() {
-        let hold = if v < 0.3 && accel <= 0.0 { 0.4 } else { Foot::LIGHT };
-        (0.0, (-accel / FULL_BRAKE_DECEL * 1.1).clamp(hold, 1.0))
+        let hold = if v < 0.3 && accel <= 0.0 { 0.28 } else { Foot::LIGHT };
+        (0.0, (-accel / FULL_BRAKE_DECEL * 1.1).clamp(hold, MOST_BRAKE))
     } else if accel >= 0.0 {
         ((0.05 + 0.004 * v + 0.25 * accel).clamp(0.0, 0.8), 0.0)
     } else {
@@ -153,8 +155,8 @@ mod tests {
             foot.update(10.0, v, accel);
             pedals(v, accel, foot)
         };
-        assert_eq!(pedals(0.0, -1.0), (0.0, 0.4), "holds still");
-        assert!(pedals(10.0, -4.0).1 > 0.5);
+        assert_eq!(pedals(0.0, -1.0), (0.0, 0.28), "holds still");
+        assert!(pedals(10.0, -4.0).1 > 0.3);
         assert!(pedals(10.0, 1.0).0 > 0.25);
         assert_eq!(pedals(10.0, -0.1), (0.0, 0.0));
     }

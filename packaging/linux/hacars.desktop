@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=HaCARs
+GenericName=Car hacking game
+Comment=Learn to reverse engineer the CAN bus of simulated cars
+Exec=hacars
+Icon=hacars
+Terminal=false
+Categories=Game;Simulation;
+Keywords=CAN;car;automotive;reverse engineering;candump;
+StartupWMClass=hacars

@@ -1,0 +1,31 @@
+# The asset files in a release (hacars.pak), by their path in crates/hacars/assets/.
+# The large portraits aren't in it: the game only shows the faces cut out of them.
+images/BecauseWeCAN.jpeg
+images/faces/anton.jpeg
+images/faces/brandt.jpeg
+images/faces/hilda.jpeg
+images/faces/john.jpeg
+images/faces/kestrel.jpeg
+images/faces/narrator.jpeg
+images/faces/unsigned.jpeg
+sounds/99instrumentals-acoustic-guitar-648253.mp3
+sounds/act_done.wav
+sounds/bump.wav
+sounds/click.wav
+sounds/crash.wav
+sounds/ebunny-celtic-dream-guitar-loop-647116.mp3
+sounds/failed.wav
+sounds/finished.wav
+sounds/horn_hatchback.wav
+sounds/horn_sedan.wav
+sounds/horn_van.wav
+sounds/horn_wagon.wav
+sounds/indicator_off.wav
+sounds/indicator_on.wav
+sounds/musicdream-emotional-dramatic-chamber-strings-648291.mp3
+sounds/osynthw-80s-vice-synthwave-647709.mp3
+sounds/road.wav
+sounds/screech.wav
+sounds/solved.wav
+sounds/Two_Magic_Wires.mp3
+sounds/wrong.wav

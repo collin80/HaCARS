@@ -177,7 +177,7 @@ impl Vehicle {
         let rx = vec![first; layout.buses.len()];
         let buses = layout.buses.iter().enumerate().map(|(i, b)| Bus::with_id(BusId(i as u8), b.config)).collect();
         Ok(Self {
-            params: config.params,
+            params: VehicleParams { abs: layout.abs, ..config.params },
             state: VehicleState::parked(config.odometer_km),
             ecus,
             buses,
@@ -212,6 +212,7 @@ impl Vehicle {
     pub fn warm_start(&mut self, speed_mps: f64) {
         let s = &mut self.state;
         s.speed_mps = speed_mps.max(0.0);
+        s.wheel_mps = s.speed_mps;
         s.coolant_c = 88.0;
         s.intake_air_c = 31.0;
         s.headlight_switch = true;
@@ -222,9 +223,16 @@ impl Vehicle {
         s.engine_rpm = self.params.engine_rpm_at(s.speed_mps, ratios[gear as usize - 1]).max(self.params.idle_rpm);
     }
 
-    /// Something outside changed its speed: it was hit, or is being pushed.
-    pub fn knock(&mut self, speed_mps: f64) {
-        self.state.speed_mps = speed_mps;
+    /// Something outside changed its speed: it was hit, or is being pushed. `sideways_mps`
+    /// is how much faster that makes it go to its left.
+    pub fn knock(&mut self, speed_mps: f64, sideways_mps: f64) {
+        let s = &mut self.state;
+        s.jolt[0] += speed_mps - s.speed_mps;
+        s.jolt[1] += sideways_mps;
+        // The wheels keep slipping as they did: locked ones stay still.
+        let slip = if s.speed_mps.abs() > 1e-6 { 1.0 - s.wheel_mps / s.speed_mps } else { 0.0 };
+        s.speed_mps = speed_mps;
+        s.wheel_mps = speed_mps * (1.0 - slip.clamp(0.0, 1.0));
     }
 
     pub fn now(&self) -> SimTime {

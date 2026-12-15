@@ -11,7 +11,7 @@ use crate::mission::data::Speaker;
 pub(super) const SIZE: f32 = 48.0;
 /// Every speaker has a picture. Kestrel is a company, so it has its emblem.
 /// `Unsigned` mustn't look like anybody: who it is comes out later.
-const FILES: [(Speaker, &str); 7] = [
+pub(super) const FILES: [(Speaker, &str); 7] = [
     (Speaker::Narrator, "images/faces/narrator.jpeg"),
     (Speaker::Kestrel, "images/faces/kestrel.jpeg"),
     (Speaker::John, "images/faces/john.jpeg"),

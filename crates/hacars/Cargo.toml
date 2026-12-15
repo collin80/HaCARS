@@ -15,6 +15,7 @@ bevy = { version = "0.20.1", default-features = false, features = ["3d", "bevy_a
 bevy_egui = "0.43.1"
 serde = { version = "1.0.230", features = ["derive"] }
 ron = "0.12.3"
+zip = { version = "9.9.0", default-features = false }
 
 [lints]
 workspace = true

@@ -220,12 +220,14 @@ fn every_make_can_be_made_to_honk() {
     }
 }
 
-/// Players have notes about the makes from before there were horns. They must stay true.
+/// Players have notes about the makes from before there were horns and accelerometers.
+/// They must stay true.
 #[test]
-fn the_horn_changed_nothing_else() {
+fn the_horn_and_the_accelerometer_changed_nothing_else() {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64; // FNV-1a
     for (_, l) in layouts(0..200) {
         let mut db = l.signal_db();
+        db.messages.retain(|m| !m.signals.iter().any(|s| s.name == "LongitudinalAccel"));
         for m in &mut db.messages {
             m.signals.retain(|s| s.name != "HornSwitch");
         }

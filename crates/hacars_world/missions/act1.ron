@@ -30,7 +30,7 @@ If that's too busy, use the Diff tab: record a baseline while you do nothing, th
                     ],
                 ),
             ],
-            debrief: "1A4 is ABS_Status, from the anti-lock braking module. Byte 2 is the brake pedal: 00 when released, up to C8 (200 × 0.5 = 100%) when pressed hard.
+            debrief: "1A4 is ABS_Status, from the brake module. Byte 2 is the brake pedal: 00 when released, up to C8 (200 × 0.5 = 100%) when pressed hard.
 
 Two other bytes in 1A4 change by themselves: a rolling counter and a checksum. You'll need both in Act 2.
 

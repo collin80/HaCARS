@@ -54,6 +54,65 @@ def road():
     save("road", highpass_loop(mixed, 90), 0.6)
 
 
+def periodic(rng, seconds, waves, t):
+    """Slow wandering that comes round in `seconds`: `waves` are (times round, depth)."""
+    return sum(depth * math.cos(2 * math.pi * k * t / seconds + at) for (k, depth), at in zip(waves, rng))
+
+
+def resonate(samples, hz, q, gain=1.0):
+    """Rings at `hz` (a list, one for each sample) when anything shakes it: a band-pass with
+    a peak of `gain`. Run twice round, like `lowpass_loop`, so the loop has no seam."""
+    b0 = a1 = a2 = 0.0
+    x1 = x2 = y1 = y2 = 0.0
+    out = []
+    for _ in range(2):
+        out = []
+        for s, f in zip(samples, hz):
+            w = 2 * math.pi * f / RATE
+            alpha = math.sin(w) / (2 * q)
+            norm = 1 + alpha
+            b0, a1, a2 = alpha / norm, -2 * math.cos(w) / norm, (1 - alpha) / norm
+            y = b0 * (s - x2) - a1 * y1 - a2 * y2
+            x2, x1, y2, y1 = x1, s, y1, y
+            out.append(gain * y)
+    return out
+
+
+def screech():
+    """Tyres sliding on asphalt. The tread sticks and slips on the road so fast that it rings
+    like a bowed string: noise through narrow resonances, whose pitch wavers by itself, with
+    the dry scrub of rubber under it. Three seconds that repeat without a seam: everything
+    that changes comes round a whole number of times in them."""
+    seconds = 3
+    n = RATE * seconds
+    rng = random.Random(23)
+    noise = [rng.uniform(-1, 1) for _ in range(n)]
+    angles = [rng.uniform(0, 2 * math.pi) for _ in range(12)]
+    times = [i / RATE for i in range(n)]
+    # The pitch drifts, and warbles quickly as the grip comes and goes.
+    drift = [(1, 0.045), (2, 0.03), (5, 0.015)]
+    warble = [(19, 0.012), (29, 0.008), (41, 0.005)]
+    pitch = [880 * (1 + periodic(angles[:3], seconds, drift, t) + periodic(angles[3:6], seconds, warble, t))
+             for t in times]
+    # The ring of the tread, and two overtones of it.
+    squeal = [0.0] * n
+    for multiple, q, loud in [(1, 110, 1.0), (2, 90, 0.5), (3, 80, 0.18)]:
+        ring = resonate(noise, [multiple * f for f in pitch], q)
+        squeal = [a + loud * b for a, b in zip(squeal, ring)]
+    loud = rms(squeal)
+    # It swells and fades, now and then almost letting go.
+    swell = [0.65 + 0.35 * periodic(angles[6:9], seconds, [(2, 0.5), (7, 0.3), (13, 0.2)], t) for t in times]
+    squeal = [a / loud * b for a, b in zip(squeal, swell)]
+    # The rubber scraping the road: rough, quiet, and only low.
+    scrub = highpass_loop(lowpass_loop(lowpass_loop(lowpass_loop(noise, 500), 600), 700), 80)
+    loud = rms(scrub)
+    save("screech", [q + 0.08 * x / loud for q, x in zip(squeal, scrub)], 0.6)
+
+
+def rms(samples):
+    return math.sqrt(sum(s * s for s in samples) / len(samples))
+
+
 def knock(name, seconds, modes, noise, peak):
     """Something short and hard: a relay, a button."""
     rng = random.Random(11)
@@ -149,6 +208,7 @@ def air_horn_tune(name, beat, notes):
 
 OUT.mkdir(parents=True, exist_ok=True)
 road()
+screech()
 knock("indicator_on", 0.06, [(1900, 1.0, 0.005), (3100, 0.5, 0.003), (420, 0.5, 0.012)], 0.5, 0.6)
 knock("indicator_off", 0.06, [(1350, 1.0, 0.006), (2300, 0.4, 0.003), (330, 0.5, 0.012)], 0.4, 0.5)
 knock("click", 0.04, [(1100, 1.0, 0.006), (2200, 0.3, 0.003)], 0.1, 0.4)

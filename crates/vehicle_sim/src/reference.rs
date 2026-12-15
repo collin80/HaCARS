@@ -41,6 +41,7 @@ pub fn kestrel_sparrow() -> VehicleLayout {
         routes: Vec::new(),
         diag: kestrel_diag(),
         ids: None,
+        abs: false,
     }
 }
 
@@ -78,6 +79,7 @@ pub fn kestrel_merlin() -> VehicleLayout {
         ],
         diag: kestrel_diag(),
         ids: Some(IdsSpec::default()),
+        abs: true,
     };
     open_to_diagnostics(&mut layout);
     layout
@@ -186,6 +188,17 @@ fn kestrel_messages() -> Vec<MessageSpec> {
             .signal(le("ABS_Checksum", 56, 8).range(0.0, 255.0), Checksum)
             .checksum(ChecksumSpec { algorithm: ChecksumAlgorithm::CRC8_SAE_J1850, byte_index: 7, data_id: Some(0xA4) })
             .receiver_checks(true),
+        // The brake module's accelerometer, for stability control and crash detection.
+        MessageSpec::new(id(0x1B0), "ABS_Accel", 4, EcuKind::Abs, ms(20))
+            .jitter(us(300))
+            .signal(
+                le("LongitudinalAccel", 0, 16).signed().scale_offset(0.01, 0.0).range(-327.68, 327.67).unit("m/s2"),
+                Value(LongitudinalAccel),
+            )
+            .signal(
+                le("LateralAccel", 16, 16).signed().scale_offset(0.01, 0.0).range(-327.68, 327.67).unit("m/s2"),
+                Value(LateralAccel),
+            ),
         // Steering column: signed angle, stalk bitfield, no protection.
         // This is the first injection target ("Blink").
         MessageSpec::new(id(0x25F), "SCM_Switches", 8, EcuKind::SteeringColumn, ms(20))

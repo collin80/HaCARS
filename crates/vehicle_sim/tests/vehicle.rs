@@ -56,6 +56,48 @@ fn bus_carries_true_speed_and_rpm() {
     assert!(v.outputs().doors_locked, "auto-lock above 15 km/h");
 }
 
+/// What the accelerometer on the bus said, oldest first.
+fn accelerometer(events: &[BusEvent], semantic: Semantic) -> Vec<f64> {
+    let layout = kestrel_sparrow();
+    let (m, sig) = layout.find(semantic).unwrap();
+    events.iter().filter(|e| e.frame.id() == m.def.id).map(|e| sig.decode(e.frame.data()).unwrap()).collect()
+}
+
+#[test]
+fn the_accelerometer_feels_braking_turning_and_crashes() {
+    let mut v = sparrow(4);
+    let mut events = Vec::new();
+    v.advance(Duration::from_secs(2), &DriverInput::default(), &mut events);
+    let still = accelerometer(&events, Semantic::LongitudinalAccel);
+    assert!(still.len() > 90 && still.iter().all(|&a| a == 0.0), "parked: {still:?}");
+
+    v.warm_start(20.0);
+    events.clear();
+    v.advance(Duration::from_secs(1), &DriverInput { brake: 0.5, ..drive(0.0) }, &mut events);
+    let braking = *accelerometer(&events, Semantic::LongitudinalAccel).last().unwrap();
+    assert!((-6.5..-5.0).contains(&braking), "half the pedal: {braking} m/s²");
+
+    // A steady bend to the left, 30 m round: the road wheels turn by atan(2.6 m / 30 m).
+    events.clear();
+    let bend = DriverInput { steering_deg: 74.3, throttle: 0.25, ..drive(0.0) };
+    v.advance(Duration::from_secs(1), &bend, &mut events);
+    let speed = v.state().speed_mps;
+    let sideways = *accelerometer(&events, Semantic::LateralAccel).last().unwrap();
+    assert!((sideways - speed * speed / 30.0).abs() < 0.6, "{sideways} m/s² at {speed} m/s");
+
+    // Hit from behind and from the right: 6 m/s faster, and 3 m/s to the left.
+    events.clear();
+    v.knock(v.state().speed_mps + 6.0, 3.0);
+    v.advance(Duration::from_millis(200), &bend, &mut events);
+    let ahead = accelerometer(&events, Semantic::LongitudinalAccel);
+    let left = accelerometer(&events, Semantic::LateralAccel);
+    let most = |a: &[f64]| a.iter().copied().fold(0.0, f64::max);
+    assert!(most(&ahead) > 80.0 && most(&left) > 40.0, "a crash is a pulse of several g: {ahead:?} {left:?}");
+    events.clear();
+    v.advance(Duration::from_millis(500), &bend, &mut events);
+    assert!(accelerometer(&events, Semantic::LongitudinalAccel).last().unwrap().abs() < 5.0, "and it passes");
+}
+
 #[test]
 fn every_ecu_frame_has_valid_integrity() {
     let mut v = sparrow(3);

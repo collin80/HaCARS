@@ -100,6 +100,22 @@ pub struct DriverInput {
 pub struct VehicleState {
     /// Signed: negative when reversing.
     pub speed_mps: f64,
+    /// How fast the wheels roll, as a speed on the road (m/s, signed like `speed_mps`).
+    /// Slower than the car when they slip, and 0 while they're locked. The wheel-speed
+    /// sensors read this, and so does everything that works out the car's speed from them.
+    pub wheel_mps: f64,
+    /// The brakes hold the wheels still while the car slides on.
+    pub wheels_locked: bool,
+    /// The ABS is letting the brakes off and on again, so the wheels keep turning.
+    pub abs_active: bool,
+    /// Where the ABS is in one of its cycles, 0..1.
+    pub abs_phase: f64,
+    /// What an accelerometer in the car feels, forwards and to the left (m/s²), smoothed
+    /// as the sensor smooths it.
+    pub accel: [f64; 2],
+    /// Changes of speed from outside since the last step, forwards and to the left (m/s):
+    /// a knock, a push. The accelerometer feels them in the next.
+    pub jolt: [f64; 2],
     pub engine_rpm: f64,
     /// 0..=1
     pub throttle: f64,
@@ -125,6 +141,12 @@ impl VehicleState {
     pub fn parked(odometer_km: f64) -> Self {
         Self {
             speed_mps: 0.0,
+            wheel_mps: 0.0,
+            wheels_locked: false,
+            abs_active: false,
+            abs_phase: 0.0,
+            accel: [0.0; 2],
+            jolt: [0.0; 2],
             engine_rpm: 750.0,
             throttle: 0.0,
             brake: 0.0,
@@ -145,6 +167,11 @@ impl VehicleState {
 
     pub fn speed_kph(&self) -> f64 {
         self.speed_mps.abs() * 3.6
+    }
+
+    /// The speed the wheels say, in km/h: what a car measures it is going.
+    pub fn wheel_kph(&self) -> f64 {
+        self.wheel_mps.abs() * 3.6
     }
 }
 

@@ -21,11 +21,11 @@ Your tap is plugged into this parked car's bus. The ID view on the right shows o
             objectives: [
                 (
                     prompt: "How many different IDs are on this car's bus?",
-                    check: Number(answer: 7.0, tolerance: 0.0),
+                    check: Number(answer: 8.0, tolerance: 0.0),
                     hints: [
                         "The ID view has one row per ID.",
                         "Count the rows in the ID view, or read the count at the top of the tap panel.",
-                        "The tap panel says \"7 IDs\".",
+                        "The tap panel says \"8 IDs\".",
                     ],
                 ),
                 (
@@ -38,7 +38,7 @@ Your tap is plugged into this parked car's bus. The ID view on the right shows o
                     ],
                 ),
             ],
-            debrief: "This car has 7 IDs. 0C4 comes from the engine 100 times a second; the others come 50, 20, 10, 2 or even once a second. Fast messages carry things that change quickly (engine speed, wheel speed); slow ones carry things that don't (the odometer, the fuel level).
+            debrief: "This car has 8 IDs. 0C4 comes from the engine 100 times a second; the others come 50, 20, 10, 2 or even once a second. Fast messages carry things that change quickly (engine speed, wheel speed); slow ones carry things that don't (the odometer, the fuel level).
 
 Low IDs also win when two ECUs start talking at the same moment: the lower ID goes first. That's why the most urgent messages get the lowest IDs.",
         ),

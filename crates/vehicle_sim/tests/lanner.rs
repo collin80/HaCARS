@@ -641,8 +641,12 @@ fn a_classic_bus_takes_no_fd_frames() {
 
 #[test]
 fn wheels_on_the_outside_of_a_bend_turn_faster() {
-    let state =
-        vehicle_sim::VehicleState { speed_mps: 10.0, steering_deg: 90.0, ..vehicle_sim::VehicleState::parked(0.0) };
+    let state = vehicle_sim::VehicleState {
+        speed_mps: 10.0,
+        wheel_mps: 10.0,
+        steering_deg: 90.0,
+        ..vehicle_sim::VehicleState::parked(0.0)
+    };
     let wheel = |i| Semantic::WheelSpeed(i).sensor_value(&state);
     assert!(wheel(0) < 36.0 && wheel(1) > 36.0 && wheel(2) < 36.0 && wheel(3) > 36.0);
 }

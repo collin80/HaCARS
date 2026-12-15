@@ -418,7 +418,7 @@ fn sandbox(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings: &mut 
 }
 
 /// What the game uses itself, and the licence of each. (A test compares this with `Cargo.toml`.)
-const LIBRARIES: [(&str, &str, &str); 8] = [
+const LIBRARIES: [(&str, &str, &str); 9] = [
     ("bevy", "the game engine", "MIT or Apache 2.0"),
     ("bevy_egui", "egui inside Bevy", "MIT"),
     ("egui", "the console and menus", "MIT or Apache 2.0"),
@@ -427,6 +427,7 @@ const LIBRARIES: [(&str, &str, &str); 8] = [
     ("postcard", "messages to and from a server", "MIT or Apache 2.0"),
     ("socketcan", "the bridge to real CAN tools, on Linux", "MIT"),
     ("libc", "the same", "MIT or Apache 2.0"),
+    ("zip", "the file with the sounds and pictures", "MIT"),
 ];
 
 fn credits(ui: &mut Ui, height: f32) {
@@ -436,7 +437,7 @@ fn credits(ui: &mut Ui, height: f32) {
         ui.label("All cars, makes, IDs and algorithms in it are made up.");
         ui.add_space(8.0);
         ui.strong("Built with");
-        ui.label("Rust, and these libraries, which in turn use many more:");
+        ui.label("Rust, and these libraries, which in turn use many more. A release lists them all in THIRD-PARTY.txt:");
         for (name, what, licence) in LIBRARIES {
             ui.horizontal_wrapped(|ui| {
                 ui.monospace(name);

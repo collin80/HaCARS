@@ -85,6 +85,11 @@ pub enum Semantic {
     WheelSpeed(u8),
     /// %
     BrakePedal,
+    /// m/s², forwards positive: what an accelerometer in the car feels. A crash is a sharp
+    /// pulse of several g.
+    LongitudinalAccel,
+    /// m/s², to the left positive.
+    LateralAccel,
     /// Degrees, positive is left.
     SteeringAngle,
     /// See [`crate::TurnStalk::code`].
@@ -117,13 +122,16 @@ impl Semantic {
             Self::CoolantTemp => s.coolant_c,
             Self::IntakeAirTemp => s.intake_air_c,
             Self::GearPosition => f64::from(s.gear.code()),
-            Self::VehicleSpeed => s.speed_kph(),
+            // Worked out from the wheels, as real cars do: a locked wheel says the car stands.
+            Self::VehicleSpeed => s.wheel_kph(),
             Self::WheelSpeed(i) => {
                 // Positive steering is left, where the left wheels are on the inside.
                 let outside = if i % 2 == 0 { -1.0 } else { 1.0 };
-                s.speed_kph() * (1.0 + outside * s.steering_deg * 0.0004)
+                s.wheel_kph() * (1.0 + outside * s.steering_deg * 0.0004)
             }
             Self::BrakePedal => s.brake * 100.0,
+            Self::LongitudinalAccel => s.accel[0],
+            Self::LateralAccel => s.accel[1],
             Self::SteeringAngle => s.steering_deg,
             Self::TurnStalk => f64::from(s.turn_stalk.code()),
             Self::HazardSwitch => flag(s.hazard_switch),
@@ -350,6 +358,8 @@ pub struct VehicleLayout {
     pub diag: Vec<DiagSpec>,
     /// The gateway's intrusion detection, if it has any.
     pub ids: Option<IdsSpec>,
+    /// Whether its brakes have ABS. Without it, a hard stop locks the wheels.
+    pub abs: bool,
 }
 
 impl VehicleLayout {

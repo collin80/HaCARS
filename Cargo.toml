@@ -17,5 +17,12 @@ serde = { version = "1.0.230", features = ["derive"] }
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# What players get: smaller, and slower to build.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true
+
 [profile.dev.package."*"]
 opt-level = 2

@@ -104,6 +104,7 @@ impl Make {
             routes: Vec::new(),
             diag,
             ids: None,
+            abs: false,
         };
         let mut large = VehicleLayout {
             model: models[1].into(),
@@ -117,6 +118,11 @@ impl Make {
         // have taken about a make must stay true.
         let mut small = small;
         g.add_horn(&mut small.messages);
+        large.messages.clone_from(&small.messages);
+        // After everything else too, for the same reason.
+        small.abs = g.chance(0.3);
+        large.abs = g.chance(0.8);
+        g.add_accelerometer(&mut small.messages);
         large.messages.clone_from(&small.messages);
         Self { name: name.into(), small, large }
     }
@@ -156,6 +162,9 @@ fn encodings(semantic: Semantic) -> &'static [Encoding] {
         }
         Odometer => &[(24, 0.1, 0.0, false), (20, 1.0, 0.0, false), (32, 0.1, 0.0, false), (32, 0.01, 0.0, false)],
         GearPosition => &[(3, 1.0, 0.0, false), (4, 1.0, 0.0, false)],
+        LongitudinalAccel | LateralAccel => {
+            &[(16, 0.01, 0.0, true), (16, 0.02, 0.0, true), (12, 0.1, 0.0, true), (16, 0.01, -320.0, false)]
+        }
         TurnStalk => &[(2, 1.0, 0.0, false)],
         HazardSwitch | HeadlightSwitch | HornSwitch | LeftIndicatorLamp | RightIndicatorLamp | HeadlightsOn
         | DoorsLocked | DoorOpen(_) => &[(1, 1.0, 0.0, false)],
@@ -171,6 +180,7 @@ fn label(semantic: Semantic) -> (String, &'static str) {
         CoolantTemp | IntakeAirTemp => "degC",
         SteeringAngle => "deg",
         Odometer => "km",
+        LongitudinalAccel | LateralAccel => "m/s2",
         _ => "",
     };
     let name = match semantic {
@@ -386,6 +396,23 @@ impl Generator {
         let (label, _) = label(Semantic::HornSwitch);
         let signal = SignalDef::little_endian(label, start, 1).range(0.0, 1.0);
         *m = m.clone().signal(signal, SignalRole::Value(Semantic::HornSwitch));
+    }
+
+    /// The brake module's accelerometer, in a message of its own.
+    fn add_accelerometer(&mut self, messages: &mut Vec<MessageSpec>) {
+        use Semantic::{LateralAccel, LongitudinalAccel};
+        let n = 1 + messages.iter().filter(|m| m.sender == EcuKind::Abs).count();
+        let r = Recipe {
+            sender: EcuKind::Abs,
+            band: (0x080, 0x280),
+            periods_ms: &[10, 20],
+            values: vec![LongitudinalAccel, LateralAccel],
+            protected: false,
+            counter: self.chance(0.5),
+            constants: 0,
+        };
+        let id = self.id(r.band);
+        messages.push(self.message(id, &format!("ABS_{n}"), &r));
     }
 
     fn buses(&mut self) -> Vec<BusSpec> {

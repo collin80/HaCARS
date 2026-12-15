@@ -14,6 +14,7 @@ mod devtools;
 mod engine_sound;
 mod game;
 mod online;
+mod pack;
 mod saves;
 mod scene;
 mod settings;
@@ -194,6 +195,7 @@ fn main() -> AppExit {
     let teammate = devtools::Teammate::asked_for(&sim);
     drop(sim); // it ends with its links
     let mut app = App::new();
+    pack::open(&mut app);
     if let Some(teammate) = teammate {
         app.insert_resource(teammate);
     }
@@ -203,12 +205,14 @@ fn main() -> AppExit {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "HaCARs".into(),
+                        // The desktop finds the icon by this: it's the name of the .desktop file.
+                        name: Some("hacars".into()),
                         resolution: (1600u32, 900u32).into(),
                         ..default()
                     }),
                     ..default()
                 })
-                .set(AssetPlugin { file_path: audio::assets_dir(), ..default() }),
+                .set(AssetPlugin { file_path: pack::assets_dir(), ..default() }),
         )
         .add_plugins(EguiPlugin::default())
         .insert_resource(shortcut)

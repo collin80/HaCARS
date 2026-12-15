@@ -63,7 +63,7 @@ fn flood_speed(v: &mut Vehicle, bus: BusId) -> f64 {
 fn each_bus_carries_its_own_ecus_and_what_is_routed() {
     let mut v = merlin(1);
     let events = run(&mut v, 5);
-    assert_eq!(ids_on(&events, POWERTRAIN), [0x0C4, 0x12E, 0x1A4, 0x25F].into());
+    assert_eq!(ids_on(&events, POWERTRAIN), [0x0C4, 0x12E, 0x1A4, 0x1B0, 0x25F].into());
     assert_eq!(ids_on(&events, BODY), [0x0C4, 0x1A4, 0x25F, 0x3D1, 0x4F0, 0x6B0].into());
     assert_eq!(ids_on(&events, INFOTAINMENT), [0x1A4, 0x3D1, 0x4F0, 0x6B0].into());
     assert!(events.windows(2).all(|w| w[0].timestamp <= w[1].timestamp), "in time order");

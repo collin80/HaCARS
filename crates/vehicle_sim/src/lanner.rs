@@ -92,6 +92,7 @@ pub fn kestrel_lanner() -> VehicleLayout {
         ],
         diag,
         ids: Some(IdsSpec::default()),
+        abs: true,
     };
     open_to_diagnostics(&mut layout);
     layout
@@ -130,6 +131,7 @@ fn messages() -> Vec<MessageSpec> {
     let percent = |s: SignalDef| s.scale_offset(0.4, 0.0).range(0.0, 100.0).unit("%");
     let celsius = |s: SignalDef| s.scale_offset(1.0, -40.0).range(-40.0, 215.0).unit("degC");
     let kph = |s: SignalDef| s.scale_offset(0.01, 0.0).range(0.0, 655.35).unit("km/h");
+    let accel = |s: SignalDef| s.signed().scale_offset(0.01, 0.0).range(-327.68, 327.67).unit("m/s2");
     let flag = |name: &str, bit| SignalDef::little_endian(name, bit, 1);
 
     vec![
@@ -153,6 +155,8 @@ fn messages() -> Vec<MessageSpec> {
             .signal(kph(be("WheelSpeedRR", 10, 16)), Value(WheelSpeed(3)))
             .signal(kph(be("VehicleSpeed", 14, 16)), Value(VehicleSpeed))
             .signal(le("BrakePedal", 18, 8).scale_offset(0.5, 0.0).range(0.0, 100.0).unit("%"), Value(BrakePedal))
+            .signal(accel(le("LongitudinalAccel", 20, 16)), Value(LongitudinalAccel))
+            .signal(accel(le("LateralAccel", 22, 16)), Value(LateralAccel))
             .signal(le("ABS_Config", 24, 32), Constant(0x0003_C5A0)),
         // On the older cars the switches had no protection at all.
         authenticated(0x1C3, "SCM_Switches", 16, EcuKind::SteeringColumn, 20, 0x9D04)

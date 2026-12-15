@@ -227,6 +227,9 @@ pub struct CarView {
     pub engine: EngineView,
     pub horn: HornView,
     pub knocks: KnockView,
+    /// How far its wheels fall behind the road under braking, as a share of its speed:
+    /// 1 when they are locked, and in between while ABS works.
+    pub tyre_slip: f32,
     pub look: CarLook,
     pub plate: String,
     pub tapped: bool,
@@ -464,6 +467,7 @@ impl Car {
         let (v, slip) = body.speeds();
         let loose = self.loose.get_or_insert_with(Loose::default);
         let hit = (v - self.v).hypot(slip - loose.slip);
+        let sideways = slip - loose.slip;
         (loose.slip, loose.spin, loose.touched) = (slip, body.spin, t);
         loose.side += x * l.0 + y * l.1;
         if let Some(at) = &mut loose.free {
@@ -482,7 +486,7 @@ impl Car {
         }
         self.v = v;
         if let Some(full) = self.full.as_deref_mut() {
-            full.vehicle.knock(v);
+            full.vehicle.knock(v, sideways);
         }
         if loose.free.is_none() {
             self.go_along(net, x * f.0 + y * f.1);
@@ -1883,6 +1887,14 @@ impl World {
                         HornView { sounding: o.horn, honks: o.honks }
                     }),
                     knocks: car.knocks,
+                    tyre_slip: car.full.as_ref().map_or(0.0, |full| {
+                        let st = full.vehicle.state();
+                        if st.speed_mps.abs() < 0.3 {
+                            0.0
+                        } else {
+                            (1.0 - st.wheel_mps / st.speed_mps).clamp(0.0, 1.0) as f32
+                        }
+                    }),
                     look: car.look.clone(),
                     plate: car.plate.clone(),
                     tapped: car.tapped() && !self.anonymous_taps,
@@ -2055,7 +2067,13 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
     }
 
     let travelled = car.v * dts;
-    car.wheel_spin = (car.wheel_spin + travelled / WHEEL_RADIUS_M).rem_euclid(std::f64::consts::TAU);
+    // Locked wheels neither turn nor steer: the car slides on the way it was going.
+    let (rolled, wheel) = match car.full.as_deref() {
+        Some(full) if full.vehicle.state().wheels_locked => (0.0, 0.0),
+        Some(full) => (full.vehicle.state().wheel_mps * dts, wheel),
+        None => (travelled, wheel),
+    };
+    car.wheel_spin = (car.wheel_spin + rolled / WHEEL_RADIUS_M).rem_euclid(std::f64::consts::TAU);
     if car.full.is_none() {
         car.odometer_km += travelled.abs() / 1000.0;
     }
@@ -2064,7 +2082,7 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
         loose.free = Some(at);
         car.v = v;
         if let Some(full) = car.full.as_deref_mut() {
-            full.vehicle.knock(v);
+            full.vehicle.knock(v, 0.0);
         }
         car.measure(net);
         return;
@@ -2076,7 +2094,7 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
             let (ds, v) = loose.roll(car.v, wheel, k, dts);
             car.v = v;
             if let Some(full) = car.full.as_deref_mut() {
-                full.vehicle.knock(v);
+                full.vehicle.knock(v, 0.0);
             }
             ds
         }
@@ -2130,7 +2148,8 @@ mod tests {
     /// The player can take over on the move, drive badly, and hand the car back.
     #[test]
     fn the_wheel_changes_hands() {
-        for seed in 0..6 {
+        // Seed 7's car is a Sparrow, which has no ABS. The others have it.
+        for seed in (0..6).chain([7]) {
             let mut world = World::new(city(), seed, 30);
             let mut out = Vec::new();
             let mut run = |world: &mut World, secs: u32| {
@@ -2151,6 +2170,22 @@ mod tests {
             run(&mut world, 8);
             assert!(world.car(id).unwrap().v > 8.0, "seed {seed}: the pedals work");
             world.set_player_input(DriverInput { throttle: 0.0, brake: 1.0, ..held.clone() });
+            let mut frames = Vec::new();
+            for _ in 0..300 {
+                world.step(Duration::from_millis(1), &mut frames);
+            }
+            let view = |world: &World| world.views().into_iter().find(|v| v.id == id).unwrap();
+            let (before, abs) = (view(&world), world.car(id).unwrap().full.as_ref().unwrap().vehicle.layout().abs);
+            world.step(Duration::from_millis(1), &mut frames);
+            let after = view(&world);
+            if abs {
+                assert!(after.tyre_slip > 0.0 && after.tyre_slip <= 0.25, "seed {seed}: {}", after.tyre_slip);
+                assert_ne!(before.wheel_spin, after.wheel_spin, "seed {seed}: with ABS they turn");
+            } else {
+                assert_eq!(after.tyre_slip, 1.0, "seed {seed}: locked");
+                assert_eq!(before.wheel_spin, after.wheel_spin, "seed {seed}: locked wheels don't turn");
+            }
+            assert!(after.speed_kph > 10.0, "seed {seed}: it slides on");
             run(&mut world, 8);
             assert_eq!(world.car(id).unwrap().v, 0.0);
             let gear = [GearSelector::Park, GearSelector::Reverse][seed as usize % 2];
@@ -2721,6 +2756,30 @@ mod report {
         println!("[changes, too soon], untapped and tapped: {changes:?}");
         assert!(changes[0][0] > 100 && changes[1][0] > 10, "they do brake: {changes:?}");
         assert!(changes[0][1] + changes[1][1] == 0, "{changes:?}, such as {example:?}");
+    }
+
+    /// Crash detection will watch the accelerometer: ordinary driving must never look like
+    /// a crash. Tapped cars on their rails, through bends, lane changes and junctions.
+    #[test]
+    fn ordinary_driving_feels_like_no_crash() {
+        let mut world = World::new(Arc::new(RoadNetwork::city(1)), 2, 40);
+        let ids: Vec<CarId> = world.cars().iter().map(|c| c.id).take(6).collect();
+        for &id in &ids {
+            world.tap(id).unwrap();
+        }
+        let mut most = [0.0f64; 2];
+        for _ in 0..12_000 {
+            world.step(Duration::from_millis(10), &mut Vec::new());
+            for car in world.cars().iter().filter(|c| c.knocks.count == 0) {
+                if let Some(full) = &car.full {
+                    let a = full.vehicle.state().accel;
+                    most = [most[0].max(a[0].abs()), most[1].max(a[1].abs())];
+                }
+            }
+        }
+        println!("most forwards and sideways: {most:?} m/s²");
+        assert!(most[0] < 9.0 && most[1] < 8.0, "{most:?}");
+        assert!(most[1] > 1.0, "they do turn");
     }
 
     #[test]

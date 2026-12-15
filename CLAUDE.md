@@ -33,6 +33,10 @@ cargo build -p hacars
 HACARS_DATA_DIR=/tmp/hacars HACARS_MISSION=a4-getaway HACARS_SHOTS="10,chase,ids,/tmp/a.png" target/debug/hacars
 ```
 
+### Releases
+
+`packaging/linux/build.sh` builds the Linux archive and AppImage in a container (Ubuntu 22.04, because a program needs at least the C library it was built with) and puts them in `dist/`. A release has its assets in one file, `hacars.pak`, next to the program; `pack.rs` reads it, and falls back to the loose files. **A new asset has to be listed in `packaging/assets.txt`** (a test checks it). macOS and Windows packages are still to do.
+
 ## Architecture
 
 Dependencies go one way: `can_core` (frames, signals, buses, DBC, ISO-TP/UDS) → `vehicle_sim` (a car and its ECUs) → `hacars_world` (traffic, taps, missions, grading) → `hacars` (the game). `hacars_cli` needs only `vehicle_sim`, and `hacars_server` only `hacars_world`. `can_bridge` connects `can_core` buses to SocketCAN for both programs.

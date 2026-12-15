@@ -8,7 +8,6 @@
 //! `assets/sounds/`, made by `scripts/make-sounds.py`. The game works without them, and without a sound device.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::audio::{AddAudioSource, Volume};
@@ -378,6 +377,52 @@ fn hear_crashes(
     commands.spawn((AudioPlayer::new(source.clone()), playback));
 }
 
+/// Tyres sliding under hard braking. Heard from any car near the camera, like crashes.
+/// (Only someone at the wheel brakes so hard: the traffic never does, so it gives
+/// nothing away about which car is tapped.)
+const SCREECH: &str = "sounds/screech.wav";
+const SCREECH_LOUDNESS: f32 = 0.75;
+
+#[derive(Component)]
+struct Screech;
+
+/// How loud tyres squeal (0 to 1) that slip by `slip` (see `CarView::tyre_slip`) at
+/// `speed_kph`, and how fast to play it.
+fn squeal(slip: f32, speed_kph: f32) -> (f32, f32) {
+    // Tyres always slip a little. They squeal past that, so ABS makes them chatter.
+    let sliding = ((slip - 0.05) / 0.2).clamp(0.0, 1.0);
+    let fast = (speed_kph / 60.0).clamp(0.0, 1.0);
+    (sliding * fast.sqrt(), 0.85 + 0.25 * fast)
+}
+
+fn hear_screech(
+    time: Res<Time>,
+    latest: Res<Latest>,
+    settings: Res<Settings>,
+    camera: Single<&Transform, With<MainCamera>>,
+    mut sinks: Query<&mut AudioSink, With<Screech>>,
+    mut now: Local<f32>,
+) {
+    let (loud, pitch) = latest
+        .cars
+        .iter()
+        .filter(|c| c.tyre_slip > 0.0)
+        .map(|c| {
+            let (loud, pitch) = squeal(c.tyre_slip, c.speed_kph as f32);
+            (loud * nearness(world(c.x, c.y, c.z as f32).distance(camera.translation)), pitch)
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap_or((0.0, 1.0));
+    let loud = if latest.control.paused { 0.0 } else { loud };
+    // It starts at once and dies away a little more slowly.
+    let rate = if loud > *now { 40.0 } else { 12.0 };
+    *now += (loud - *now) * (time.delta_secs() * rate).min(1.0);
+    for mut sink in &mut sinks {
+        sink.set_volume(Volume::Linear(*now * SCREECH_LOUDNESS * master(&settings)));
+        sink.set_speed(pitch);
+    }
+}
+
 /// What there is to hear of a car.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Heard {
@@ -475,19 +520,10 @@ impl Plugin for AudioPlugin {
             Update,
             (
                 (hear_car.in_set(FrameSet::Apply), play_cues).chain(),
-                (hear_horn, hear_crashes).in_set(FrameSet::Apply),
+                (hear_horn, hear_crashes, hear_screech).in_set(FrameSet::Apply),
                 play_music,
             ),
         );
-    }
-}
-
-/// Where the asset files are: next to the program, or in the source tree while developing.
-pub fn assets_dir() -> String {
-    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("assets")));
-    match beside {
-        Some(dir) if dir.is_dir() => dir.to_string_lossy().into_owned(),
-        _ => Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").to_string_lossy().into_owned(),
     }
 }
 
@@ -504,6 +540,8 @@ fn load(mut commands: Commands, server: Res<AssetServer>, mut engines: ResMut<As
     });
     let road = PlaybackSettings::LOOP.with_volume(Volume::SILENT);
     commands.spawn((Hum::Road, AudioPlayer::new(server.load(ROAD)), road));
+    let screech = PlaybackSettings::LOOP.with_volume(Volume::SILENT);
+    commands.spawn((Screech, AudioPlayer::new(server.load(SCREECH)), screech));
 
     let controls = Controls::new(VehicleParams::default().idle_rpm as f32, 0.0);
     // Not `LOOP`: it never ends by itself.
@@ -589,13 +627,23 @@ fn play_cues(
     }
 }
 
+/// Every sound and song, for the tests.
+#[cfg(test)]
+pub fn files() -> impl Iterator<Item = &'static str> {
+    let effects = Cue::ALL.map(Cue::file).into_iter().chain(BODIES.map(horn_file)).chain([ROAD, SCREECH, CRASH, BUMP]);
+    effects.chain([SONG]).chain(TRACKS.map(|(file, _)| file))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
     fn every_sound_has_a_file() {
-        for file in Cue::ALL.map(Cue::file).into_iter().chain(BODIES.map(horn_file)).chain([ROAD, CRASH, BUMP]) {
+        for file in Cue::ALL.map(Cue::file).into_iter().chain(BODIES.map(horn_file)).chain([ROAD, SCREECH, CRASH, BUMP])
+        {
             let data = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(file)).expect(file);
             assert_eq!((&data[..4], &data[8..12]), (&b"RIFF"[..], &b"WAVE"[..]), "{file}");
         }
