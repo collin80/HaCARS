@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mission::data::Campaign;
 use crate::mission::progress::Progress;
-use crate::mission::score::{self, ScoreSheet};
+use crate::mission::score;
 use crate::net::clean_name;
 use crate::sim::cities::City;
 
@@ -74,12 +74,24 @@ pub enum Phase {
 pub struct EventInfo {
     pub name: String,
     pub phase: Phase,
+    /// The server's clock, in seconds since 1970. The player's may be wrong.
+    pub now: u64,
     pub challenges: Vec<String>,
     pub player: String,
     /// Lets somebody in as this player.
     pub team_code: String,
     /// The challenges that this player solved before anybody else.
     pub firsts: Vec<String>,
+}
+
+/// A line of the leaderboard.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rank {
+    pub name: String,
+    pub points: u32,
+    /// How many challenges they have solved, and when the last one, by [`Event::now`].
+    pub solved: u32,
+    pub reached: Option<u64>,
 }
 
 /// A player, as the standings have them.
@@ -106,8 +118,28 @@ struct Standings {
 
 struct State {
     standings: Standings,
+    /// See [`Event::ranking`].
+    ranking: Vec<Rank>,
+    ranked: u64,
     unsaved: bool,
     closing: bool,
+}
+
+impl State {
+    /// Puts the players in order. Who got to the same points earlier is ahead.
+    fn rank(&mut self) {
+        let mut players: Vec<(&String, &Record, u32)> =
+            self.standings.players.iter().map(|(n, p)| (n, p, score::total(&p.progress.sheet))).collect();
+        players.sort_by_key(|(_, p, points)| (std::cmp::Reverse(*points), p.reached));
+        let rank = |(name, p, points): (&String, &Record, u32)| Rank {
+            name: name.clone(),
+            points,
+            solved: p.progress.sheet.values().filter(|s| s.solved.is_some()).count() as u32,
+            reached: (p.reached > 0).then_some(p.reached / 1000),
+        };
+        self.ranking = players.into_iter().map(rank).collect();
+        self.ranked += 1;
+    }
 }
 
 pub struct Event {
@@ -179,8 +211,9 @@ impl Event {
             players: BTreeMap::new(),
             firsts: BTreeMap::new(),
         });
-        let state = Mutex::new(State { standings, unsaved: false, closing: false });
-        Ok(Self { plan, starts, ends, file, state, changed: Condvar::new() })
+        let mut state = State { standings, ranking: Vec::new(), ranked: 0, unsaved: false, closing: false };
+        state.rank();
+        Ok(Self { plan, starts, ends, file, state: Mutex::new(state), changed: Condvar::new() })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -261,6 +294,7 @@ impl Event {
         let progress = Progress { name: name.into(), makes_seed: *seed, welcomed: true, ..Default::default() };
         let record = Record { code, progress, waits: BTreeMap::new(), reached: 0 };
         players.insert(name.into(), record);
+        state.rank();
         self.note(&mut state);
         true
     }
@@ -282,7 +316,11 @@ impl Event {
     pub(crate) fn keep(&self, player: &str, progress: &Progress, waits: BTreeMap<String, u64>) {
         let mut state = self.lock();
         let Some(record) = state.standings.players.get_mut(player) else { return };
+        let before = score::total(&record.progress.sheet);
         (record.progress, record.waits) = (progress.clone(), waits);
+        if score::total(&progress.sheet) != before {
+            state.rank();
+        }
         self.note(&mut state);
     }
 
@@ -306,6 +344,7 @@ impl Event {
         EventInfo {
             name: self.plan.name.clone(),
             phase,
+            now: self.now(),
             challenges: self.plan.challenges.clone(),
             player: player.into(),
             team_code: players.get(player).map(|p| p.code.clone()).unwrap_or_default(),
@@ -318,14 +357,15 @@ impl Event {
         Progress { makes_seed: 0, ..progress.clone() }
     }
 
-    /// Every player with their points, the leader first. Who got there earlier is ahead.
-    pub fn ranking(&self) -> Vec<(String, u32)> {
+    /// Every player, the leader first, and a number that grows with every change to it.
+    pub fn ranking(&self) -> (u64, Vec<Rank>) {
         let state = self.lock();
-        let points = |sheet: &ScoreSheet| score::total(sheet);
-        let mut all: Vec<_> =
-            state.standings.players.iter().map(|(n, p)| (points(&p.progress.sheet), p.reached, n.clone())).collect();
-        all.sort_by_key(|(points, reached, _)| (std::cmp::Reverse(*points), *reached));
-        all.into_iter().map(|(points, _, name)| (name, points)).collect()
+        (state.ranked, state.ranking.clone())
+    }
+
+    /// The server's clock, in seconds since 1970.
+    pub fn now(&self) -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
     }
 
     /// Saves after every change until [`close`](Self::close) is called. Says when that
@@ -421,6 +461,35 @@ pub(crate) fn random() -> u64 {
     RandomState::new().build_hasher().finish()
 }
 
+/// "ends in 1 h 20 min".
+pub fn phase_text(phase: Phase) -> String {
+    match phase {
+        Phase::Before(secs) => format!("begins in {}", span(secs)),
+        Phase::Open(Some(secs)) => format!("ends in {}", span(secs)),
+        Phase::Open(None) => "open".into(),
+        Phase::Over => "over".into(),
+    }
+}
+
+fn span(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min", secs.div_ceil(60)),
+        3600..172_800 => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
+        _ => format!("{} days", secs / 86_400),
+    }
+}
+
+/// "12 min ago", for something that happened at `then`.
+pub fn ago(now: u64, then: u64) -> String {
+    match now.saturating_sub(then) / 60 {
+        0 => "just now".into(),
+        minutes @ 1..60 => format!("{minutes} min ago"),
+        minutes @ 60..2880 => format!("{} h ago", minutes / 60),
+        minutes => format!("{} days ago", minutes / 1440),
+    }
+}
+
 /// Reads "2026-12-20 10:00 +01:00", or "2026-12-20 09:00 Z".
 fn parse_time(text: &str) -> Result<SystemTime, String> {
     let wrong = || format!("{text:?} isn't a time like \"2026-12-20 10:00 +01:00\"");
@@ -498,6 +567,14 @@ mod tests {
     }
 
     #[test]
+    fn says_how_long() {
+        assert_eq!([59, 61, 3540, 4800, 200_000].map(span), ["59 s", "2 min", "59 min", "1 h 20 min", "2 days"]);
+        let said = [0, 59, 60, 3600, 200_000].map(|secs| ago(1_000_000, 1_000_000 - secs));
+        assert_eq!(said, ["just now", "just now", "1 min ago", "1 h ago", "2 days ago"]);
+        assert_eq!(ago(5, 10), "just now");
+    }
+
+    #[test]
     fn it_opens_and_closes() {
         let plan =
             Plan { starts: Some("2026-12-20 10:00 Z".into()), ends: Some("2026-12-20 12:00 Z".into()), ..test_plan() };
@@ -547,7 +624,14 @@ mod tests {
             event.keep(name, &progress, BTreeMap::new());
             std::thread::sleep(Duration::from_millis(3));
         }
-        assert_eq!(event.ranking(), [("Red".into(), 110), ("Blue".into(), 110)]);
+        let (version, ranking) = event.ranking();
+        let lines: Vec<_> = ranking.iter().map(|r| (r.name.as_str(), r.points, r.solved)).collect();
+        assert_eq!(lines, [("Red", 110, 1), ("Blue", 110, 1)]);
+        assert!(ranking.iter().all(|r| r.reached.is_some()));
+        // Saving a signal doesn't make it new for everybody.
+        let (progress, _) = event.resume("Red").unwrap();
+        event.keep("Red", &progress, BTreeMap::new());
+        assert_eq!(event.ranking().0, version);
         assert_eq!((event.info("Red").firsts.len(), event.info("Blue").firsts.len()), (1, 0));
     }
 

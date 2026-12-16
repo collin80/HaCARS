@@ -73,6 +73,7 @@ impl Plugin for GamePlugin {
             reset: false,
             show_missions: false,
             show_codex: false,
+            show_ranking: false,
             show_story: false,
             show_ending: false,
             show_act: None,
@@ -160,6 +161,8 @@ pub struct Game {
     reset: bool,
     pub show_missions: bool,
     pub show_codex: bool,
+    /// The event's leaderboard.
+    pub show_ranking: bool,
     /// The story so far.
     pub show_story: bool,
     pub show_ending: bool,
@@ -248,6 +251,7 @@ impl Game {
         self.opened = None;
         (self.pending, self.asked, self.team_news) = (None, None, None);
         self.requests.clear();
+        self.show_ranking = false;
         self.online = Online { on: online, ..Default::default() };
     }
 
@@ -754,6 +758,7 @@ mod tests {
             reset: false,
             show_missions: false,
             show_codex: false,
+            show_ranking: false,
             show_story: false,
             show_ending: false,
             show_act: None,

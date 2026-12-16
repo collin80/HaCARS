@@ -167,8 +167,9 @@ impl Link for NetLink {
         let events = std::mem::take(&mut state.latest.events);
         let news = std::mem::take(&mut state.latest.news);
         let notebook = state.latest.notebook.take();
+        let ranking = state.latest.ranking.take();
         let mut update = state.latest.clone();
-        (update.events, update.news, update.notebook) = (events, news, notebook);
+        (update.events, update.news, update.notebook, update.ranking) = (events, news, notebook, ranking);
         update.events_dropped += state.lost;
         state.smoother.apply(&mut update, Instant::now());
         drop(state);
@@ -361,5 +362,6 @@ fn take(shared: &Shared, mut new: Update) {
         new.news = news;
         new.notebook = new.notebook.or_else(|| old.notebook.take());
     }
+    new.ranking = new.ranking.or_else(|| old.ranking.take());
     *old = new;
 }

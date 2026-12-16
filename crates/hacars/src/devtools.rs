@@ -10,6 +10,7 @@
 //! plot, or `codex`, `settings`, `story`, `ending`, `act` (the end of the mission's act) or `menu` (opens that window) or `debrief` (completes the mission).
 //! `title`, `new`, `missions`, `load`, `sandbox`, `join` and `credits` go to the title screen and that page of it;
 //! `continue` then goes on with the last save, and `elsewhere` starts the sandbox in the next city.
+//! `ranking` opens the leaderboard, if it's an event's.
 //! The game exits one second after the last shot.
 //!
 //! `HACARS_FPS="20,chase"` measures the frame rate from that camera instead: at
@@ -348,6 +349,7 @@ enum View {
     Taps,
     Settings,
     Story,
+    Ranking,
     Ending,
     Act,
     Menu,
@@ -483,6 +485,7 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "ending" => View::Ending,
                     "act" => View::Act,
                     "menu" => View::Menu,
+                    "ranking" => View::Ranking,
                     "title" => View::Title(Page::Main),
                     "new" => View::Title(Page::NewGame),
                     "missions" => View::Title(Page::Missions),
@@ -558,6 +561,7 @@ fn take_shots(
             View::Taps => notes.show_manager = true,
             View::Settings => ui.settings.open = true,
             View::Story => game.show_story = true,
+            View::Ranking => game.show_ranking = true,
             View::Ending => game.show_ending = true,
             View::Act => {
                 let act = game.active.as_ref().and_then(|a| game.campaign.mission(&a.state.id)).map(|(a, _)| a.number);

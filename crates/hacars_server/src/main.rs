@@ -12,6 +12,7 @@ use hacars_world::event::{Event, Phase};
 use hacars_world::net::PORT;
 use hacars_world::net::load::{Load, measure};
 use hacars_world::net::server::{Config, Server};
+use hacars_world::net::web::Web;
 
 const HELP: &str = "\
 hacars_server: runs HaCARs for players on other computers
@@ -28,6 +29,8 @@ OPTIONS:
                           (default 8)
         --event <FILE>    Hold a competition: challenges for points, with the rules in this
                           file. The standings are kept next to it
+        --web <PORT>      Show the event's leaderboard as a web page on this port, for a
+                          projector or a phone
         --measure         Don't serve anybody. Find out how many teams this computer can
                           take, with clients of its own. It takes a few minutes
     -h, --help            Show this help
@@ -56,12 +59,13 @@ struct Args {
     port: u16,
     config: Config,
     event: Option<PathBuf>,
+    web: Option<u16>,
     measure: bool,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     let config = Config { log: true, ..Config::default() };
-    let mut args = Args { listen: None, port: PORT, config, event: None, measure: false };
+    let mut args = Args { listen: None, port: PORT, config, event: None, web: None, measure: false };
     fn number<T: std::str::FromStr>(flag: &str, v: Option<String>) -> Result<T, String> {
         let v = v.ok_or(format!("{flag} needs a value"))?;
         v.parse().map_err(|_| format!("invalid {flag} value {v:?}"))
@@ -74,18 +78,22 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
             "--clients" => args.config.max_clients = number("--clients", it.next())?,
             "--teams" => args.config.max_teams = number("--teams", it.next())?,
             "--event" => args.event = Some(it.next().ok_or("--event needs a file")?.into()),
+            "--web" => args.web = Some(number("--web", it.next())?),
             "--measure" => args.measure = true,
             other => return Err(format!("unknown argument {other:?} (try --help)")),
         }
     }
+    if args.web.is_some() && args.event.is_none() {
+        return Err("--web shows the leaderboard of an event, so it needs --event".into());
+    }
     Ok(Some(args))
 }
 
-fn listen(args: &Args) -> std::io::Result<TcpListener> {
+fn listen(args: &Args, port: u16) -> std::io::Result<TcpListener> {
     match &args.listen {
-        Some(address) => TcpListener::bind((address.trim_matches(['[', ']']), args.port)),
+        Some(address) => TcpListener::bind((address.trim_matches(['[', ']']), port)),
         // On Linux this takes IPv4 as well. Where there's no IPv6 at all, take that alone.
-        None => TcpListener::bind(("::", args.port)).or_else(|_| TcpListener::bind(("0.0.0.0", args.port))),
+        None => TcpListener::bind(("::", port)).or_else(|_| TcpListener::bind(("0.0.0.0", port))),
     }
 }
 
@@ -180,7 +188,21 @@ fn main() -> ExitCode {
             }
         }
     }
-    match listen(&args).and_then(|listener| Server::start(listener, args.config)) {
+    // Kept until the server ends.
+    let mut _web = None;
+    if let Some((port, event)) = args.web.zip(args.config.event.clone()) {
+        match listen(&args, port).and_then(|listener| Web::start(listener, event)) {
+            Ok(web) => {
+                println!("leaderboard: http://<this computer>:{}/", web.addr().port());
+                _web = Some(web);
+            }
+            Err(e) => {
+                eprintln!("error: can't show the leaderboard on port {port}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    match listen(&args, args.port).and_then(|listener| Server::start(listener, args.config)) {
         Ok(server) => {
             println!("listening on {}", server.addr());
             server.wait();
@@ -208,6 +230,8 @@ mod tests {
         assert!(!args.measure && parse("--measure").unwrap().unwrap().measure);
         assert!(parse("--port 99999").is_err() && parse("--nonsense").is_err() && parse("--teams").is_err());
         assert_eq!(parse("--event cup.ron").unwrap().unwrap().event, Some("cup.ron".into()));
+        assert_eq!(parse("--web 8080 --event cup.ron").unwrap().unwrap().web, Some(8080));
+        assert!(parse("--web 8080").is_err());
         assert!(parse("--help").unwrap().is_none());
     }
 }

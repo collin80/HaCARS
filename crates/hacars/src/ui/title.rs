@@ -136,7 +136,7 @@ pub(super) fn title_screen(
                 ui.label(RichText::new("HaCARs").size(52.0).strong());
                 ui.label(RichText::new("Every car talks. Learn to listen.").color(NORMAL));
                 ui.add_space(16.0);
-                event::banner(ui, latest);
+                event::banner(ui, game, latest);
                 team(ui, game, latest);
                 match title.page {
                     Page::Main => quit = main_page(ui, game, latest.event.is_some(), title, settings_open),

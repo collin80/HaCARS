@@ -129,11 +129,13 @@ Or choose "Join a server" on the title screen. Whoever names the same team plays
 ```
 
 ```sh
-cargo run --release -p hacars_server -- --event cup.ron --teams 16 --clients 64
+cargo run --release -p hacars_server -- --event cup.ron --teams 16 --clients 64 --web 8080
 cargo run --release -p hacars -- --connect pi.local --name Ann --team Red --code kestrel
 ```
 
-A new team enters with the event's code and gets a code of its own. Teammates join with that one, and it's the way back in from any computer. The first team to solve a challenge gets 10% more for it. The server keeps the points, in `cup.standings.ron` next to the event's file, so a restart or a power cut loses none. That file also has every team's code, in case one is forgotten, and the number all answers follow from, so keep it to yourself. The times go by the server's clock, so check it on a Pi without a network. There's no leaderboard in the game yet.
+A new team enters with the event's code and gets a code of its own. Teammates join with that one, and it's the way back in from any computer. The first team to solve a challenge gets 10% more for it. The server keeps the points, in `cup.standings.ron` next to the event's file, so a restart or a power cut loses none. That file also has every team's code, in case one is forgotten, and the number all answers follow from, so keep it to yourself. The times go by the server's clock, so check it on a Pi without a network.
+
+The **leaderboard** is a window in the game. With `--web 8080` the server also shows it as a web page, at `http://pi.local:8080/`, for a projector or a phone. It keeps itself up to date. With the same points, the team that had them first is ahead.
 
 The bridge to real tools is on the player's computer: `candump vcan0` there shows the bus that player is looking at.
 

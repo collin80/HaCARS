@@ -202,7 +202,7 @@ hacars/
 | **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14). *Linux packages built 2026-12-13* | Release builds on all three platforms |
 | **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Built 2026-12-12* | Everything in the game can be reached without command-line options or a restart |
 | **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Built; the campaign is still to be played on a Pi* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
-| **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Started 2026-12-15: challenges and points, events on the server* | A room of people can compete for an afternoon with nobody looking after the server |
+| **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Built 2026-12-15: challenges and points, events on the server, the leaderboard. A trial with people is still to come* | A room of people can compete for an afternoon with nobody looking after the server |
 | **M12** | Horn | Every car has a horn, switched by one bit on its bus (§16). *Built 2026-12-13* | A frame sent by the player honks a car, a van plays *La Cucaracha*, and the Act 2 mission *Honk* can be finished |
 
 **M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
@@ -607,7 +607,13 @@ hacars/
   - Before and after the event nothing can be started, and answers, hints and goals don't count.
   - `net::VERSION` is 9.
   - **Known gaps:** the hints are still in the program, for anybody to read without paying. Nothing is encrypted, so codes can be overheard on the network. The service's folder for events (`StateDirectory`) hasn't been tried on a Pi.
-  - **Next: the leaderboard.** `Event::ranking` has the order already.
+- **2026-12-15: M11: the leaderboard** (step 3 of §15.3): rank, team, points, challenges solved, and how long ago the last one was.
+  - In the game it's a window, opened from the top bar or the title screen, with one's own team in green (`ui/event.rs`). The server sends it only when it has changed. "Ago" goes by the server's clock, which every update carries.
+  - For a projector or a phone it's a web page, with `--web 8080` (`net/web.rs`), instead of a full-screen view in the game. It's a few lines on the standard library's sockets, serves nothing but the page and its script, and needs no player and no code. The text grows to fill the screen.
+  - The page fetches itself every 3 seconds. If the server is gone it keeps the last standings and says "no connection", because a reload would end at the browser's error page.
+  - Tried with ten teams in Chromium at 1920x1080 and at a phone's size, and the refresh and the lost connection through a proxy.
+  - `net::VERSION` is 10.
+  - **Next: a trial with a few people**, on a Pi. That's the last step.
 
 ---
 
@@ -853,7 +859,7 @@ The wait matters: a bus has only a few dozen IDs, so without one, guessing beats
 
 **The leaderboard** shows rank, name, points, challenges solved and the time of the last one. It's a window in the game, and a full-screen view for a projector that needs no player. A plain web page from the server would also do for that, and works on a phone.
 
-**Steps:** points and limits on one's own computer *(done 2026-12-15)*, then events and players on the server *(done 2026-12-15)*, then the leaderboard, then a trial with a few people.
+**Steps:** points and limits on one's own computer *(done 2026-12-15)*, then events and players on the server *(done 2026-12-15)*, then the leaderboard *(done 2026-12-15)*, then a trial with a few people.
 
 ### 15.4 Later still: a shared world
 

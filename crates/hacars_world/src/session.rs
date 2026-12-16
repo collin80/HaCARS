@@ -182,8 +182,9 @@ struct Client {
     connection: u32,
     /// What it hasn't been told yet.
     news: Vec<News>,
-    /// The version of the notebook it has.
+    /// The version of the notebook it has, and of the leaderboard.
     notebook: u64,
+    ranking: u64,
 }
 
 pub struct Session {
@@ -324,6 +325,7 @@ impl Session {
             connection: 0,
             news: Vec::new(),
             notebook: 0,
+            ranking: 0,
         });
         self.tell_others(id, "joined");
         id
@@ -343,7 +345,7 @@ impl Session {
         let Some(client) = self.client_mut(id).filter(|c| c.away != away) else { return };
         client.away = away;
         // What was on its way to it may be lost.
-        client.notebook = 0;
+        (client.notebook, client.ranking) = (0, 0);
         if away {
             self.leave_seat(id);
         }
@@ -620,6 +622,10 @@ impl Session {
         // An empty notebook must never reach someone who'd save it over a real one.
         let changed = (self.playing || self.event.is_some())
             && std::mem::replace(&mut client.notebook, self.notebook_version) != self.notebook_version;
+        let ranking = self.event.as_ref().and_then(|(event, _)| {
+            let (version, ranking) = event.ranking();
+            (std::mem::replace(&mut client.ranking, version) != version).then_some(ranking)
+        });
         self.forget_seen();
 
         let world = &self.world;
@@ -647,6 +653,7 @@ impl Session {
             flees_at: self.flees_at,
             mission: self.mission.clone(),
             event: self.event.as_ref().map(|(event, player)| event.info(player)),
+            ranking,
             control: self.control.clone(),
             bridges: Vec::new(),
             tx_jobs: tx.map(|tx| tx.views()).unwrap_or_default(),
@@ -1253,14 +1260,18 @@ mod tests {
         std::thread::sleep(Duration::from_millis(3)); // the earlier one is ahead
         say(&mut blue, id.clone());
         // 10 for the hint, and 10 for being first.
-        assert_eq!(event.ranking(), [("Red".into(), 100), ("Blue".into(), 100)]);
+        let points = || event.ranking().1.into_iter().map(|r| (r.name, r.points)).collect::<Vec<_>>();
+        assert_eq!(points(), [("Red".into(), 100), ("Blue".into(), 100)]);
+        // Everybody hears of it, once.
+        assert_eq!(blue.update(ME).unwrap().ranking.unwrap().len(), 2);
+        assert!(blue.update(ME).unwrap().ranking.is_none());
         assert_eq!(event.info("Red").firsts, ["c-brake"]);
 
         // Nothing is paid twice, and leaving the game loses nothing.
         red.handle(ME, start(1, Play::Nothing));
         red.handle(ME, challenge("c-brake"));
         say(&mut red, id);
-        assert_eq!(event.ranking()[0], ("Red".into(), 100));
+        assert_eq!(points()[0], ("Red".into(), 100));
     }
 
     #[test]

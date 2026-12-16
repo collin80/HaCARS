@@ -17,7 +17,7 @@ use can_bridge::BridgeStats;
 use can_core::{BusEvent, BusId, CanFrame, SimTime};
 use vehicle_sim::DriverInput;
 
-use crate::event::EventInfo;
+use crate::event::{EventInfo, Rank};
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::session::{Failure, MissionState, SimControl};
 use crate::sim::cities::City;
@@ -281,6 +281,8 @@ pub struct Update {
     pub mission: Option<MissionState>,
     /// The competition that this is part of.
     pub event: Option<EventInfo>,
+    /// Its leaderboard, only when that has changed.
+    pub ranking: Option<Vec<Rank>>,
     pub control: SimControl,
     /// Each client has its own, so they're not sent.
     #[serde(skip)]

@@ -244,6 +244,7 @@ fn draw_ui(
         }
         let edited = settings::settings_window(&ctx, game, state, &edited);
         settings.set_if_neq(edited);
+        event::window(&ctx, game, &latest);
         note_and_click(&ctx, game);
         camera.viewport = None;
         return Ok(());
@@ -354,6 +355,7 @@ fn draw_ui(
     }
     mission::windows(&ctx, game, &latest);
     story::windows(&ctx, game);
+    event::window(&ctx, game, &latest);
     let edited = settings::settings_window(&ctx, game, state, &settings);
     settings.set_if_neq(edited);
     if title::pause_menu(&ctx, game, &latest, &mut state.title.ending, &mut state.settings.open) {
@@ -460,6 +462,9 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bo
         if campaign && ui.button(list).clicked() {
             game.show_missions = !game.show_missions;
         }
+        if latest.event.is_some() && ui.button("Leaderboard").clicked() {
+            game.show_ranking = !game.show_ranking;
+        }
         if ui.button("Codex").on_hover_text("Everything you've learned, with real-world commands").clicked() {
             game.show_codex = !game.show_codex;
         }
@@ -535,7 +540,7 @@ fn team_labels(ui: &mut Ui, latest: &Latest) {
             ui.label(format!("Team {team}")).on_hover_text(format!("On {server}"));
             if let Some(info) = &latest.event {
                 ui.separator();
-                ui.label(format!("{}: {}", info.name, event::phase(info.phase)))
+                ui.label(format!("{}: {}", info.name, hacars_world::event::phase_text(info.phase)))
                     .on_hover_text(format!("Your team's code is {}", info.team_code));
             }
         }

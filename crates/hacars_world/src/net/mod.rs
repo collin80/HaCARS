@@ -13,6 +13,7 @@ pub mod client;
 pub mod load;
 pub mod server;
 mod smooth;
+pub mod web;
 
 use std::io::{self, Read, Write};
 use std::time::Duration;
@@ -27,7 +28,7 @@ pub const PORT: u16 = 7228;
 
 const MAGIC: [u8; 6] = *b"HaCARs";
 /// Goes up whenever a message changes, or anything a message is made of.
-pub const VERSION: u16 = 9;
+pub const VERSION: u16 = 10;
 
 /// The longest messages taken. The save and a replay go up, the traffic comes down.
 const MAX_TO_SERVER: u32 = 8 << 20;

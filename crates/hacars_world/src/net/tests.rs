@@ -266,7 +266,8 @@ fn an_event_over_the_network() {
     ann.send(Command::Hint(0));
     ann.send(Command::Answer { objective: 0, answer: Answer::Text("7FF".into()) });
     wait(&ben, "the wait", |u| u.mission.as_ref().is_some_and(|m| m.wait > 0.0 && m.hints[0] == 1));
-    assert_eq!(event.ranking(), [("Red".into(), 0)]);
+    let (_, ranking) = event.ranking();
+    assert_eq!((ranking.len(), ranking[0].points), (1, 0));
 
     // Everybody leaves, and the server forgets the team's session, but not what it cost.
     drop((ann, ben));
