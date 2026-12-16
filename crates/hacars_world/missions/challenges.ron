@@ -1,0 +1,147 @@
+// Challenges: missions for points, outside the story.
+//
+// Nothing here may be true of one make only. The cars are of makes that nobody has
+// seen before (Stranger and BigStranger), and no answer may be in this file, because
+// everybody can read it: use checks that take theirs from the car.
+[
+    (
+        id: "c-brake",
+        title: "First contact",
+        points: 100,
+        car: Stranger,
+        scenario: Parked,
+        briefing: "A teal wagon, a make you've never met, and one bus. You're in the driver's seat.
+
+Start small: which message tells the rest of the car that your foot is on the brake?",
+        objectives: [
+            (
+                prompt: "What's the ID of the message with the brake pedal in it?",
+                check: FindMessage("BrakePedal"),
+                hints: [
+                    "Change one thing and see what changes with it. You have the pedal, so leave everything else alone.",
+                    "The Diff tab does the comparing: take a baseline with your feet off the pedals, then start watching and press the brake.",
+                    "It's sent 50 or 100 times a second, and its ID is below 280. Only one such message moves with the pedal while the car stands still.",
+                ],
+            ),
+        ],
+        debrief: "One pedal, one message. That's the step all the others begin with, whoever made the car.",
+    ),
+    (
+        id: "c-papers",
+        title: "Papers, please",
+        points: 100,
+        car: BigStranger,
+        scenario: Parked,
+        briefing: "A green sedan without number plates. Its maker is nobody you know, but the law makes every maker answer some questions the same way.
+
+Ask the car who it is.",
+        objectives: [
+            (
+                prompt: "What's the car's VIN?",
+                check: Vin,
+                hints: [
+                    "The VIN isn't in the everyday traffic. You have to ask for it, in the UDS tab.",
+                    "The service is 22, read data by ID. The ID for the VIN is the same in every make.",
+                    "Ask the engine, at 7E0: 22 F1 90.",
+                ],
+            ),
+        ],
+        debrief: "IDs and signals are every maker's own secret. Diagnostics follow a standard, so that any workshop can ask. So can anybody else.",
+    ),
+    (
+        id: "c-speed",
+        title: "Speed reading",
+        points: 200,
+        car: Stranger,
+        scenario: Parked,
+        briefing: "The teal wagon again. This time, read its speed as exactly as the car does itself.
+
+Select D and go for a drive. The radar gun tells you how fast you really are.",
+        objectives: [
+            (
+                prompt: "Define the car's speed signal in the Signals tab: its bits, byte order and scale.",
+                check: FindSignal(["VehicleSpeed"]),
+                hints: [
+                    "Pull away, then watch which bytes change with the radar gun and rest at zero when you stop. Some follow your foot instead. Only speed keeps going when you lift off.",
+                    "It's 12 to 16 bits long. With the right byte order the plot is smooth, with the wrong one it jumps.",
+                    "For the scale, divide the radar speed by the raw value at a steady speed. Makers like simple steps: 0.01, 0.05, 0.1 or 0.0625, which is 1/16.",
+                ],
+            ),
+        ],
+        debrief: "Bits, byte order, scale. Keep that signal: the same make comes up again.",
+    ),
+    (
+        id: "c-horn",
+        title: "Make some noise",
+        points: 250,
+        car: Stranger,
+        scenario: Parked,
+        briefing: "Somewhere in the teal wagon's traffic is one bit that sounds the horn. Find it, then sound the horn without touching it.",
+        objectives: [
+            (
+                prompt: "Define the horn's signal in the Signals tab. It's a single bit.",
+                check: FindSignal(["HornSwitch"]),
+                hints: [
+                    "Hold B to honk, and see what changes on the bus.",
+                    "Use the Diff tab: a baseline without the horn, then watch while you hold B. If nothing shows up, untick Hide counters and try again: the bit may sit right above one.",
+                    "The horn shares a message with the indicators, the hazards and the headlights. Press those first to find the message, then hold B and look for the one bit that changes with it.",
+                ],
+            ),
+            (
+                prompt: "Sound the horn for three seconds by sending frames.",
+                check: Cause(goal: Horn, hold: 3.0),
+                hints: [
+                    "The real switches keep saying that nobody is honking. You have to be louder than they are.",
+                    "Take a frame of that message as it is, set the horn's bit, and send it repeatedly, several times faster than the car does.",
+                    "Every 4 ms is fast enough. If it has no effect, the message has a counter and a checksum: run Crack on its ID, press Use in Transmit on both, and let the counter go on from the one seen on the bus.",
+                ],
+            ),
+        ],
+        debrief: "Some makers protect their switches with a counter and a checksum, and some don't. Neither keeps out someone who can read them.",
+    ),
+    (
+        id: "c-cluster",
+        title: "Tall tale",
+        points: 400,
+        car: Stranger,
+        scenario: Parked,
+        briefing: "The teal wagon is parked, with the engine idling. Its cluster should say that it's doing 200.
+
+The cluster checks what it's told. You'll have to find out how.",
+        objectives: [
+            (
+                prompt: "Make the cluster show at least 200 km/h for three seconds.",
+                check: Cause(goal: ClusterSpeedAtLeast(200.0), hold: 3.0),
+                hints: [
+                    "You need the speed signal first. Speed reading is about the same car, and a signal that was right there is in your Signals tab.",
+                    "The message has a counter and a checksum. Run Crack on it, ideally with frames from when you were driving, and press Use in Transmit on both.",
+                    "In the frame builder pick your speed signal, type 220 and write it into the frame. Send it every 4 ms, and let the counter go on from the one seen on the bus. If frames are rejected, try Crack's next suggestion.",
+                ],
+            ),
+        ],
+        debrief: "Finding the signal, the counter and the checksum, and out-pacing the real sender: that's a whole attack, on a make that nobody had documented.",
+    ),
+    (
+        id: "c-locks",
+        title: "Trade secret",
+        points: 500,
+        car: BigStranger,
+        scenario: Parked,
+        workshop: true,
+        briefing: "The green sedan is being serviced from a distance. Every quarter of a minute a workshop's tester calls in through the radio, unlocks the body module, reads one setting and leaves: the speed at which the doors lock.
+
+Set that speed to 100 km/h. The body module takes such a change only from someone who knows the maker's secret.",
+        objectives: [
+            (
+                prompt: "Have the doors lock only at 100 km/h (hex 64) or above.",
+                check: Cause(goal: AutoLockAtLeast(100), hold: 0.5),
+                hints: [
+                    "Listen on the bus with the radio. The tester asks on an ID from 7E1 to 7E7, and the answers come 8 higher. 67 01 is followed by the seed, 27 02 by the key, and the last thing it reads, with 22, is the setting.",
+                    "The key is the seed, turned left by a few bits or not at all, then XORed with a constant. To find the turn, take two visits: seed XOR seed, turned, is key XOR key, because the constant cancels out.",
+                    "Turn a seed, XOR it with its key, and you have the constant. Then ask that ECU yourself: Extended, keep the session alive, Get seed, and send your key. Write 64 to the data ID that the tester reads.",
+                ],
+            ),
+        ],
+        debrief: "Two visits were enough. A secret rule stays secret only until somebody hears two examples of it.",
+    ),
+]

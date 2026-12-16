@@ -7,6 +7,7 @@ use can_core::{ByteOrder, CanId, MessageDef, SignalDb, SignalDef, ValueType};
 use serde::{Deserialize, Serialize};
 
 use super::data::{Act, Campaign, Choice, ChoiceOption, StoryLine, Tool, When};
+use super::score::ScoreSheet;
 use crate::sim::cities::{City, CityType};
 
 /// A signal as the player defines it in the signal editor.
@@ -105,6 +106,9 @@ pub struct Progress {
     /// The mission started last, to continue with.
     #[serde(default)]
     pub mission: Option<String>,
+    /// How the challenges went.
+    #[serde(default)]
+    pub sheet: ScoreSheet,
 }
 
 impl Progress {
@@ -315,6 +319,7 @@ mod tests {
             city_type: CityType::Country,
             played: 5,
             mission: Some("a1-first-tap".into()),
+            sheet: [("c-brake".to_string(), Default::default())].into(),
         };
         let mut p = full.clone();
         let empty = Progress {

@@ -136,6 +136,16 @@ impl CarLook {
         Self { body: Body::Sedan, color: [0.62, 0.64, 0.66], color_name: "silver" }
     }
 
+    /// A small car of another make.
+    pub fn teal_wagon() -> Self {
+        Self { body: Body::Wagon, color: [0.10, 0.50, 0.52], color_name: "teal" }
+    }
+
+    /// A large one.
+    pub fn green_sedan() -> Self {
+        Self { body: Body::Sedan, color: [0.18, 0.45, 0.25], color_name: "green" }
+    }
+
     /// Act 3's car, a Merlin.
     pub fn blue_sedan() -> Self {
         Self { body: Body::Sedan, color: [0.16, 0.30, 0.68], color_name: "blue" }

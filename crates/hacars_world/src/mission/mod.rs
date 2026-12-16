@@ -7,6 +7,7 @@
 pub mod data;
 pub mod grade;
 pub mod progress;
+pub mod score;
 
 #[cfg(test)]
 mod act1_tests;
@@ -18,3 +19,5 @@ mod act3_tests;
 mod act4_tests;
 #[cfg(test)]
 mod act5_tests;
+#[cfg(test)]
+mod challenge_tests;

@@ -29,7 +29,7 @@ impl Play {
     }
 
     pub fn start_in(city: City, id: &str, seed: u64, makes: u64) -> Self {
-        let mission = Campaign::load().unwrap().mission(id).unwrap().1.clone();
+        let mission = Campaign::load().unwrap().playable(id).unwrap().clone();
         let world = mission.setup(15, makes).build(&Arc::new(RoadNetwork::new(city)), seed);
         Self { mission, world, log: Vec::new() }
     }

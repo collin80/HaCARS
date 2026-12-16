@@ -12,6 +12,8 @@ pub enum Verdict {
     Correct,
     /// Wrong, with a reason the player can act on.
     Wrong(String),
+    /// Not an answer yet, such as a number that can't be read. It isn't held against the player.
+    Unclear(String),
 }
 
 /// Parses a typed ID. IDs are always hex, with or without `0x`.
@@ -32,7 +34,7 @@ pub fn parse_number(text: &str) -> Option<f64> {
 
 pub fn grade_id(answers: &[u32], text: &str) -> Verdict {
     match parse_id(text) {
-        None => Verdict::Wrong("Type the ID in hex, like 3D1.".into()),
+        None => Verdict::Unclear("Type the ID in hex, like 3D1.".into()),
         Some(id) if answers.contains(&id) => Verdict::Correct,
         Some(id) => Verdict::Wrong(format!("Not {id:03X}. Watch which ID changes when you do the action.")),
     }
@@ -40,7 +42,7 @@ pub fn grade_id(answers: &[u32], text: &str) -> Verdict {
 
 pub fn grade_number(answer: f64, tolerance: f64, text: &str) -> Verdict {
     match parse_number(text) {
-        None => Verdict::Wrong("Type a number (decimal, or hex starting with 0x).".into()),
+        None => Verdict::Unclear("Type a number (decimal, or hex starting with 0x).".into()),
         Some(v) if (v - answer).abs() <= tolerance + 1e-9 => Verdict::Correct,
         Some(v) => Verdict::Wrong(format!("{v} isn't it. Have another look.")),
     }
@@ -50,7 +52,7 @@ pub fn grade_number(answer: f64, tolerance: f64, text: &str) -> Verdict {
 pub fn grade_id_set(answer: &[u32], text: &str) -> Verdict {
     let words = text.split([',', ' ', ';']).filter(|w| !w.is_empty());
     let Some(given) = words.map(parse_id).collect::<Option<BTreeSet<u32>>>().filter(|g| !g.is_empty()) else {
-        return Verdict::Wrong("Type the IDs in hex, separated by spaces, like 0C4 12E.".into());
+        return Verdict::Unclear("Type the IDs in hex, separated by spaces, like 0C4 12E.".into());
     };
     let answer: BTreeSet<u32> = answer.iter().copied().collect();
     if given == answer {
@@ -72,7 +74,7 @@ pub fn grade_text<S: AsRef<str>>(answers: &[S], text: &str) -> Verdict {
     };
     let given = plain(text);
     if given.is_empty() {
-        Verdict::Wrong("Type your answer first.".into())
+        Verdict::Unclear("Type your answer first.".into())
     } else if answers.iter().any(|a| plain(a.as_ref()) == given) {
         Verdict::Correct
     } else {
@@ -87,7 +89,9 @@ pub fn grade_key(key: &[u8; 16], text: &str) -> Verdict {
     let t = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
     let hex: String = t.chars().filter(|c| c.is_ascii_hexdigit()).collect();
     if hex.len() != 32 {
-        return Verdict::Wrong("A key is 16 bytes: 32 hex digits. Read the whole thing out of the diagnostics.".into());
+        return Verdict::Unclear(
+            "A key is 16 bytes: 32 hex digits. Read the whole thing out of the diagnostics.".into(),
+        );
     }
     let given: Vec<u8> = (0..16).map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap()).collect();
     if given == key {
@@ -107,13 +111,13 @@ pub fn grade_reading(
     text: &str,
 ) -> Verdict {
     let Some(v) = parse_number(text) else {
-        return Verdict::Wrong("Type the value as a number, like 1234.5.".into());
+        return Verdict::Unclear("Type the value as a number, like 1234.5.".into());
     };
     let Some((msg, def)) = layout.find(semantic) else {
-        return Verdict::Wrong("This car doesn't have that signal.".into());
+        return Verdict::Unclear("This car doesn't have that signal.".into());
     };
     let Some(truth) = latest(msg.def.id).and_then(|f| def.decode(f.data())) else {
-        return Verdict::Wrong("Your tap hasn't seen the message yet. Give it a few seconds.".into());
+        return Verdict::Unclear("Your tap hasn't seen the message yet. Give it a few seconds.".into());
     };
     if (v - truth).abs() <= tolerance {
         Verdict::Correct
@@ -139,13 +143,13 @@ pub fn grade_placement(layout: &VehicleLayout, name: &str, answer: &PlayerSignal
 
 fn grade_against(candidates: &[(&MessageSpec, &SignalDef)], answer: &PlayerSignal) -> Verdict {
     let Some(id) = answer.can_id() else {
-        return Verdict::Wrong("Set the signal's message ID first.".into());
+        return Verdict::Unclear("Set the signal's message ID first.".into());
     };
     let Some(&(_, truth)) = candidates.iter().find(|(m, _)| m.def.id == id) else {
         return Verdict::Wrong(format!("The signal you're after isn't in ID {id}. Find the right message first."));
     };
     let Some(def) = answer.to_def() else {
-        return Verdict::Wrong("That signal doesn't fit in the frame. Check the start bit and length.".into());
+        return Verdict::Unclear("That signal doesn't fit in the frame. Check the start bit and length.".into());
     };
 
     let mine: Vec<u16> = def.bit_positions().collect();
@@ -233,7 +237,7 @@ mod tests {
         assert_eq!(set("3d1, 0x1A4"), super::Verdict::Correct);
         assert_eq!(set("1A4"), super::Verdict::Wrong("All right so far, but one is missing.".into()));
         assert_eq!(set("1A4 3D1 0C4"), super::Verdict::Wrong("0C4 isn't one of them.".into()));
-        assert!(matches!(set("1A4 zz"), super::Verdict::Wrong(_)) && matches!(set(" "), super::Verdict::Wrong(_)));
+        assert!(matches!(set("1A4 zz"), super::Verdict::Unclear(_)) && matches!(set(" "), super::Verdict::Unclear(_)));
         let text = |t| super::grade_text(&["ABS 2.07"], t) == super::Verdict::Correct;
         assert!(text("abs2.07") && text("\"ABS 2.07\"") && !text("ABS 2.08") && !text(""));
         assert_eq!(super::grade_text(&["4B4D"], "0x4b4d"), super::Verdict::Correct);
@@ -270,7 +274,7 @@ mod tests {
 
     fn wrong(v: Verdict, needle: &str) {
         match v {
-            Verdict::Wrong(m) => assert!(m.contains(needle), "{m:?} should mention {needle:?}"),
+            Verdict::Wrong(m) | Verdict::Unclear(m) => assert!(m.contains(needle), "{m:?} should mention {needle:?}"),
             Verdict::Correct => panic!("should be wrong ({needle})"),
         }
     }

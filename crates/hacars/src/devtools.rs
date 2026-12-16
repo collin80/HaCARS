@@ -480,6 +480,7 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "title" => View::Title(Page::Main),
                     "new" => View::Title(Page::NewGame),
                     "missions" => View::Title(Page::Missions),
+                    "challenges" => View::Title(Page::Challenges),
                     "load" => View::Title(Page::Load),
                     "sandbox" => View::Title(Page::Sandbox),
                     "credits" => View::Title(Page::Credits),

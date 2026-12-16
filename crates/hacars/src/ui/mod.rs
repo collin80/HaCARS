@@ -448,13 +448,17 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bo
             game.show_menu = true;
         }
         let campaign = !game.sandbox();
-        if campaign && ui.button("Missions").clicked() {
+        let list = if game.challenge() { "Challenges" } else { "Missions" };
+        if campaign && ui.button(list).clicked() {
             game.show_missions = !game.show_missions;
         }
         if ui.button("Codex").on_hover_text("Everything you've learned, with real-world commands").clicked() {
             game.show_codex = !game.show_codex;
         }
-        if campaign && ui.button("Story").on_hover_text("What people have told you so far").clicked() {
+        if campaign
+            && !game.challenge()
+            && ui.button("Story").on_hover_text("What people have told you so far").clicked()
+        {
             game.show_story = !game.show_story;
         }
         if ui.button("Settings").clicked() {

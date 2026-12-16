@@ -8,7 +8,7 @@ use can_core::BusId;
 use serde::{Deserialize, Serialize};
 
 use super::roads::RoadNetwork;
-use super::world::{Body, CarLook, KESTREL_NEXT, KESTREL_VAN, NewCar, Personality, TapDriver, World};
+use super::world::{CarLook, KESTREL_NEXT, KESTREL_VAN, NewCar, Personality, TapDriver, World};
 
 /// Kinematic cars around the mission car.
 pub const TRAFFIC: usize = 40;
@@ -37,6 +37,10 @@ pub enum MissionCar {
     Lanner,
     /// The old white van, with the Sparrow's one bus.
     SparrowVan,
+    /// The teal wagon, of a make that's different in every game: one bus.
+    Stranger,
+    /// The green sedan, of yet another make: two or three buses and a gateway.
+    BigStranger,
 }
 
 impl MissionCar {
@@ -46,6 +50,8 @@ impl MissionCar {
             Self::Merlin => CarLook::blue_sedan(),
             Self::Lanner => CarLook::silver_sedan(),
             Self::SparrowVan => CarLook::white_van(),
+            Self::Stranger => CarLook::teal_wagon(),
+            Self::BigStranger => CarLook::green_sedan(),
         }
     }
 
@@ -55,6 +61,9 @@ impl MissionCar {
             Self::Sparrow | Self::Merlin => None,
             Self::Lanner => Some(KESTREL_NEXT),
             Self::SparrowVan => Some(KESTREL_VAN),
+            // The first is Kestrel.
+            Self::Stranger => Some(1),
+            Self::BigStranger => Some(2),
         }
     }
 
@@ -170,8 +179,7 @@ impl Setup {
                     make: Some(make),
                 };
                 world.add(car(start, CarLook::red_hatchback(), TapDriver::Ai, false, 0));
-                let teal = CarLook { body: Body::Wagon, color: [0.10, 0.50, 0.52], color_name: "teal" };
-                let theirs = world.add(car(parking, teal, TapDriver::Player, true, 1));
+                let theirs = world.add(car(parking, CarLook::teal_wagon(), TapDriver::Player, true, 1));
                 world.set_active(theirs);
                 world.target_active();
                 world.spawn_traffic(traffic);

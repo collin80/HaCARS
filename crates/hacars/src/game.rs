@@ -50,7 +50,7 @@ impl Plugin for GamePlugin {
         let progress = progress.map(Progress::with_makes).unwrap_or_default();
         let start = match std::env::var("HACARS_MISSION") {
             _ if slot.is_none() => Start::Title(Page::Main),
-            Ok(id) if campaign.mission(&id).is_some() => Start::Mission(id),
+            Ok(id) if campaign.playable(&id).is_some() => Start::Mission(id),
             _ => Start::Sandbox,
         };
         app.insert_resource(Game {
@@ -178,7 +178,17 @@ pub struct Game {
 
 impl Game {
     pub fn mission(&self) -> Option<&Mission> {
-        self.active.as_ref().and_then(|a| self.campaign.mission(&a.state.id)).map(|(_, m)| m)
+        self.active.as_ref().and_then(|a| self.campaign.playable(&a.state.id))
+    }
+
+    /// Whether it's a challenge that's being played.
+    pub fn challenge(&self) -> bool {
+        self.mission().is_some_and(Mission::is_challenge)
+    }
+
+    /// The page of the title screen where what's being played was chosen.
+    pub fn list_page(&self) -> Page {
+        if self.challenge() { Page::Challenges } else { Page::Missions }
     }
 
     /// Whether no mission is being played: every tool, any car, no objectives.
@@ -187,7 +197,7 @@ impl Game {
     }
 
     pub fn tools(&self) -> BTreeSet<Tool> {
-        if self.sandbox() {
+        if self.sandbox() || self.challenge() {
             return Tool::ALL.into_iter().collect();
         }
         self.progress.tools(&self.campaign, self.active.as_ref().map(|a| a.state.id.as_str()))
@@ -202,7 +212,7 @@ impl Game {
         }
     }
 
-    /// Codex entries from finished missions and the current one (all of them in the sandbox).
+    /// Codex entries from finished missions and the current one (all of them in the sandbox and in challenges).
     pub fn codex_unlocked(&self) -> Vec<&crate::mission::data::CodexEntry> {
         let current = self.active.as_ref().map(|a| a.state.id.as_str());
         let open: BTreeSet<&str> = self
@@ -215,7 +225,11 @@ impl Game {
             })
             .map(String::as_str)
             .collect();
-        self.campaign.codex.iter().filter(|e| self.sandbox() || open.contains(e.id.as_str())).collect()
+        self.campaign
+            .codex
+            .iter()
+            .filter(|e| self.sandbox() || self.challenge() || open.contains(e.id.as_str()))
+            .collect()
     }
 
     /// Whether something is about to be started.
@@ -593,7 +607,7 @@ fn ask_to_start(mut game: ResMut<Game>, sim: Res<Sim>, latest: Res<Latest>, mut 
                 ui.title = TitleState::on(*page, game.slot);
                 return;
             }
-            Start::Title(Page::Missions) => {
+            Start::Title(Page::Missions | Page::Challenges) => {
                 (game.show_missions, game.show_menu) = (true, false);
                 return;
             }
@@ -612,7 +626,7 @@ fn ask_to_start(mut game: ResMut<Game>, sim: Res<Sim>, latest: Res<Latest>, mut 
         Start::Title(_) => (Play::Nothing, TRAFFIC),
         Start::Sandbox => (Play::Sandbox(game.car), game.free_traffic),
         Start::Mission(id) => {
-            if game.campaign.mission(id).is_none() {
+            if game.campaign.playable(id).is_none() {
                 return;
             }
             game.progress.mission = Some(id.clone());
@@ -670,7 +684,7 @@ pub fn follow(
     game.show_act = None;
     game.at_title = latest.play == Play::Nothing;
     game.active = match &latest.play {
-        Play::Mission(id) => game.campaign.mission(id).map(|(_, m)| ActiveMission::new(m)),
+        Play::Mission(id) => game.campaign.playable(id).map(ActiveMission::new),
         Play::Sandbox(car) => {
             game.car = *car;
             None
@@ -680,7 +694,7 @@ pub fn follow(
     if game.at_title {
         let page = if let Some(Start::Title(page)) = asked { page } else { Page::Main };
         ui.title = TitleState::on(page, game.slot);
-        if page != Page::Missions {
+        if !page.has_save() {
             game.close();
         }
         // Nothing of one save may show up in the next.

@@ -3,7 +3,7 @@
 use bevy_egui::egui::{self, Align2, Button, ComboBox, DragValue, Grid, RichText, ScrollArea, Slider, TextEdit, Ui};
 
 use super::badge::{self, Badge};
-use super::mission::{WELCOME, mission_list, missions_done};
+use super::mission::{WELCOME, challenge_list, mission_list, missions_done};
 use super::palette::{DIM, NORMAL, bad};
 use crate::game::{Game, Start};
 use crate::mission::data::TimeOfDay;
@@ -24,11 +24,20 @@ pub enum Page {
     NewGame,
     /// The missions of the save that's open.
     Missions,
+    /// The challenges of the round that's open.
+    Challenges,
     Load,
     Sandbox,
     /// Joining a team on a server.
     Join,
     Credits,
+}
+
+impl Page {
+    /// Whether it's about a save, which stays open while it's shown.
+    pub fn has_save(self) -> bool {
+        matches!(self, Self::Missions | Self::Challenges)
+    }
 }
 
 /// What the title screen remembers while it's shown.
@@ -46,6 +55,8 @@ pub struct TitleState {
     source: Option<u32>,
     /// The player has asked to end the team's game, and hasn't confirmed it yet.
     pub ending: bool,
+    /// The same for a new round of challenges.
+    renewing: bool,
 }
 
 impl Default for TitleState {
@@ -59,6 +70,7 @@ impl Default for TitleState {
             deleting: None,
             source: None,
             ending: false,
+            renewing: false,
         }
     }
 }
@@ -106,7 +118,7 @@ pub(super) fn title_screen(
     if title.page != Page::Load {
         title.deleting = None;
     }
-    if title.page != Page::Missions && game.slot.is_some() && !game.busy() {
+    if !title.page.has_save() && game.slot.is_some() && !game.busy() {
         // Back from the missions: this save isn't being played after all.
         game.close();
         title.stale = true;
@@ -129,6 +141,7 @@ pub(super) fn title_screen(
                     Page::Main => quit = main_page(ui, game, title, settings_open),
                     Page::NewGame => new_game(ui, game, title),
                     Page::Missions => missions(ui, screen.height(), game),
+                    Page::Challenges => challenges(ui, screen.height(), game, title),
                     Page::Load => load_game(ui, screen.height(), game, title),
                     Page::Sandbox => sandbox(ui, game, title, settings),
                     Page::Join => join(ui, game, title, settings),
@@ -149,7 +162,9 @@ pub(super) fn title_screen(
 
 /// One entry of a menu.
 fn entry(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add_sized([ui.available_width(), 34.0], Button::new(RichText::new(text).size(17.0)))
+    // The whole menu has to fit into a small window.
+    let height = if ui.ctx().viewport_rect().height() < 560.0 { 28.0 } else { 34.0 };
+    ui.add_sized([ui.available_width(), height], Button::new(RichText::new(text).size(17.0)))
 }
 
 fn main_page(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings_open: &mut bool) -> bool {
@@ -163,6 +178,7 @@ fn main_page(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings_open
     for (text, page) in [
         ("New game", Page::NewGame),
         ("Load game", Page::Load),
+        ("Challenges", Page::Challenges),
         ("Sandbox", Page::Sandbox),
         ("Join a server", Page::Join),
         ("Settings", Page::Main),
@@ -178,6 +194,13 @@ fn main_page(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings_open
             continue;
         }
         if entry(ui, text).clicked() {
+            if page == Page::Challenges {
+                match saves::dir().and_then(|dir| saves::practice(&dir)) {
+                    Ok(round) => game.open(Slot::Practice, round, Start::Title(page)),
+                    Err(e) => game.notice = Some(format!("Can't open the challenges: {e}")),
+                }
+                continue;
+            }
             title.page = page;
             *settings_open = page == Page::Main;
         }
@@ -306,6 +329,33 @@ fn missions(ui: &mut Ui, height: f32, game: &mut Game) {
     if let Some(id) = mission_list(ui, game, height * 0.45) {
         game.pending = Some(Start::Mission(id));
     }
+}
+
+fn challenges(ui: &mut Ui, height: f32, game: &mut Game, title: &mut TitleState) {
+    ui.heading("Challenges");
+    ui.label(
+        "Puzzles for points, in cars of makes you've never met. Every tool is there. Hints cost points, and a wrong \
+         answer makes you wait before the next try.",
+    );
+    ui.separator();
+    if let Some(id) = challenge_list(ui, game, height * 0.4) {
+        game.pending = Some(Start::Mission(id));
+    }
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if !title.renewing {
+            let button = ui.button("New round…").on_hover_text("Other makes of car, and no points yet");
+            title.renewing = button.clicked();
+            return;
+        }
+        ui.label("Forget these points and signals?");
+        if ui.button(RichText::new("New round").color(bad())).clicked() {
+            game.open(Slot::Practice, Progress::fresh(saves::PRACTICE, None), Start::Title(Page::Challenges));
+        }
+        if ui.button("Keep them").clicked() {
+            title.renewing = false;
+        }
+    });
 }
 
 fn load_game(ui: &mut Ui, height: f32, game: &mut Game, title: &mut TitleState) {
@@ -480,10 +530,18 @@ fn ago(seconds: u64) -> String {
     format!("{n} {unit} ago")
 }
 
+/// Back to the list that what's being played was chosen from.
+fn list_entry(ui: &mut Ui, game: &mut Game) {
+    let page = game.list_page();
+    if entry(ui, if page == Page::Challenges { "Challenges" } else { "Missions" }).clicked() {
+        game.pending = Some(Start::Title(page));
+    }
+}
+
 /// What the pause menu offers a team.
 fn team_entries(ui: &mut Ui, game: &mut Game, ending: &mut bool) {
-    if !game.sandbox() && entry(ui, "Missions").clicked() {
-        game.pending = Some(Start::Title(Page::Missions));
+    if !game.sandbox() {
+        list_entry(ui, game);
     }
     if game.slot.is_none() && entry(ui, "Save it here too").clicked() {
         game.keep_copy();
@@ -527,8 +585,8 @@ pub(super) fn pause_menu(
             if entry(ui, "Change car or city").clicked() {
                 game.pending = Some(Start::Title(Page::Sandbox));
             }
-        } else if entry(ui, "Missions").clicked() {
-            game.pending = Some(Start::Title(Page::Missions));
+        } else {
+            list_entry(ui, game);
         }
         if entry(ui, if game.online.on { "Leave the team" } else { "Main menu" }).clicked() {
             game.pending = Some(Start::Title(Page::Main));

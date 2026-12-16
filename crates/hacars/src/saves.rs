@@ -1,7 +1,7 @@
 //! The player's saves: one file each in `saves/`, named by number.
 //!
-//! The sandbox has a file there too, for when it's played without a save. It's never
-//! listed. Backups and unreadable files that `store.rs` leaves there aren't either.
+//! The sandbox has a file there too, for when it's played without a save, and so do the
+//! challenges. They're never listed. Backups and unreadable files that `store.rs` leaves there aren't either.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,8 @@ use crate::store::{self, Loaded};
 pub enum Slot {
     Save(u32),
     Sandbox,
+    /// The challenges, with their scores and the makes of this round.
+    Practice,
 }
 
 impl Slot {
@@ -22,6 +24,7 @@ impl Slot {
         match self {
             Self::Save(n) => n.to_string(),
             Self::Sandbox => "sandbox".into(),
+            Self::Practice => "practice".into(),
         }
     }
 }
@@ -82,9 +85,21 @@ pub fn delete(dir: &Path, n: u32) -> Result<(), String> {
 
 /// What the sandbox remembers when it's played without a save.
 pub fn sandbox(dir: &Path) -> Result<Progress, String> {
-    match store::load::<Progress>(dir, &Slot::Sandbox.file()) {
+    unlisted(dir, Slot::Sandbox, "Sandbox")
+}
+
+/// The round of challenges being played.
+pub fn practice(dir: &Path) -> Result<Progress, String> {
+    unlisted(dir, Slot::Practice, PRACTICE)
+}
+
+/// What a round of challenges is called.
+pub const PRACTICE: &str = "Challenges";
+
+fn unlisted(dir: &Path, slot: Slot, name: &str) -> Result<Progress, String> {
+    match store::load::<Progress>(dir, &slot.file()) {
         Loaded::Read(progress) => Ok(progress),
-        Loaded::Missing | Loaded::SetAside { .. } => Ok(Progress::fresh("Sandbox", None)),
+        Loaded::Missing | Loaded::SetAside { .. } => Ok(Progress::fresh(name, None)),
         Loaded::Stuck(why) => Err(why),
     }
 }

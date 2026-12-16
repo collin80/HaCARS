@@ -9,6 +9,7 @@ use vehicle_sim::DriverInput;
 
 use crate::link::{Answer, Command, DiagCommand, Start, TapNote, TimeCommand, TxCommand};
 use crate::mission::progress::{PlayerSignal, Progress};
+use crate::mission::score::Sheet;
 use crate::session::{MAX_SIGNALS, SPEEDS};
 use crate::sim::scenario::MAX_TRAFFIC;
 use crate::sim::tester::{ADDRESSES, Target};
@@ -65,12 +66,15 @@ pub fn check(command: &mut Command) -> Verdict {
 
 fn check_start(start: &mut Start) -> Verdict {
     start.traffic = start.traffic.min(MAX_TRAFFIC);
-    let Progress { completed, hints_used, signals, choices, name, mission, .. } = &start.progress;
-    let entries = completed.len().max(hints_used.len()).max(choices.len());
+    let Progress { completed, hints_used, signals, choices, name, mission, sheet, .. } = &start.progress;
+    let entries = completed.len().max(hints_used.len()).max(choices.len()).max(sheet.len());
     need(entries <= MAX_ENTRIES && signals.len() <= MAX_SIGNALS, "save too big")?;
     let choices = choices.iter().flat_map(|(a, b)| [a, b]);
-    let mut texts = completed.iter().chain(hints_used.keys()).chain(choices).chain(mission).chain([name]);
+    let mut texts =
+        completed.iter().chain(hints_used.keys()).chain(choices).chain(mission).chain(sheet.keys()).chain([name]);
     need(texts.all(|t| t.len() <= MAX_NAME), "save too big")?;
+    let modest = |s: &Sheet| s.hints.len() <= MAX_ENTRIES && s.hints.iter().all(|&n| n <= MAX_ENTRIES);
+    need(sheet.values().all(modest), "no such score")?;
     signals.iter().try_for_each(check_signal)
 }
 

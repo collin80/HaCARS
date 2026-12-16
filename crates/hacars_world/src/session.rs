@@ -22,6 +22,7 @@ use crate::link::{
 use crate::mission::data::{Campaign, Check, Choice, Goal, Mission, semantic};
 use crate::mission::grade::{self, Verdict};
 use crate::mission::progress::PlayerSignal;
+use crate::mission::score::Sheet;
 use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
 use crate::sim::scenario::{Scenario, Setup};
@@ -114,6 +115,8 @@ pub struct MissionState {
     pub failed: Option<Failure>,
     /// The real definitions of the signals that were asked for, once it's finished.
     pub truths: Vec<String>,
+    /// Seconds until the next answer is taken, after a wrong one in a challenge.
+    pub wait: f32,
 }
 
 impl MissionState {
@@ -127,6 +130,7 @@ impl MissionState {
             finished: false,
             failed: None,
             truths: Vec::new(),
+            wait: 0.0,
         }
     }
 }
@@ -195,6 +199,9 @@ pub struct Session {
     seen_locked: bool,
     /// The latest frame of every message on every tapped bus, for grading readings.
     frames: HashMap<(CarId, BusId, CanId), CanFrame>,
+    /// How long each challenge takes no answers, in the player's time. Starting it again
+    /// doesn't shorten that.
+    waits: HashMap<String, Duration>,
 
     clients: Vec<Client>,
     last_client: u32,
@@ -229,6 +236,7 @@ impl Session {
             flees_at: None,
             seen_locked: false,
             frames: HashMap::new(),
+            waits: HashMap::new(),
             clients: Vec::new(),
             last_client: 0,
             driver: None,
@@ -626,7 +634,7 @@ impl Session {
                 None,
             ),
             Play::Mission(id) => {
-                let Some((_, m)) = self.campaign.mission(id) else { return };
+                let Some(m) = self.campaign.playable(id) else { return };
                 let state = MissionState::new(id, m.objectives.len());
                 (Some(m.setup(start.traffic, makes_seed)), Some(state))
             }
@@ -666,9 +674,12 @@ impl Session {
             // The same save goes on. A teammate may have written in it a moment ago.
             (ours.mission, ours.welcomed) = (progress.mission, progress.welcomed);
             progress = std::mem::take(ours);
+        } else {
+            self.waits.clear();
         }
         self.playing = start.play != Play::Nothing;
         self.notebook = Notebook { progress, ..Default::default() };
+        self.resume_sheet();
         self.taps_named = 0;
         self.name_taps();
         self.run += 1;
@@ -709,7 +720,7 @@ impl Session {
 
     /// The mission being played, as it's written.
     fn definition(&self) -> Option<&Mission> {
-        Some(self.campaign.mission(&self.mission.as_ref()?.id)?.1)
+        self.campaign.playable(&self.mission.as_ref()?.id)
     }
 
     /// Whether the player may tap cars of their own choosing.
@@ -723,6 +734,10 @@ impl Session {
         if active.hints[i] < count {
             active.hints[i] += 1;
             let id = active.id.clone();
+            if self.definition().is_some_and(Mission::is_challenge) {
+                // After it's solved, they're free.
+                return self.mark(|sheet| sheet.reveal(i));
+            }
             self.write(|n| {
                 let used = n.progress.hints_used.entry(id).or_default();
                 *used = used.saturating_add(1);
@@ -733,6 +748,9 @@ impl Session {
     /// Grades the player's answer to objective `i`. One that doesn't fit the question is ignored.
     fn answer(&mut self, from: ClientId, i: usize, answer: Answer) {
         let Some(check) = self.definition().and_then(|m| m.objectives.get(i)).map(|o| o.check.clone()) else { return };
+        if self.mission.as_ref().is_some_and(|m| m.wait > 0.0 || (self.scores() && m.done[i])) {
+            return; // the player sees how long they have to wait
+        }
         let verdict = match (check, answer) {
             (check, Answer::Text(text)) => match self.grade_text(&check, &text, self.viewed(from)) {
                 Some(verdict) => verdict,
@@ -766,18 +784,23 @@ impl Session {
     fn grade_text(&self, check: &Check, text: &str, view: Option<(CarId, BusId)>) -> Option<Verdict> {
         Some(match check {
             Check::FindId(ids) => grade::grade_id(ids, text),
+            Check::FindMessage(_) | Check::ReadValue { .. } | Check::Vin | Check::ReadKey
+                if self.subject().is_none() =>
+            {
+                Verdict::Unclear("Tap the car first.".into())
+            }
             Check::Number { answer, tolerance } => grade::grade_number(*answer, *tolerance, text),
             Check::IdSet(ids) => grade::grade_id_set(ids, text),
             Check::Text(answers) => grade::grade_text(answers, text),
-            Check::ReadValue { .. } | Check::Vin | Check::ReadKey => {
-                let Some(car) = self.subject().map(|f| &f.vehicle) else {
-                    return Some(Verdict::Wrong("Tap the car first.".into()));
-                };
+            Check::FindMessage(_) | Check::ReadValue { .. } | Check::Vin | Check::ReadKey => {
+                let car = &self.subject()?.vehicle;
                 match check {
+                    Check::FindMessage(signal) => {
+                        let (message, _) = car.layout().find(semantic(signal)?)?;
+                        grade::grade_id(&[message.def.id.raw()], text)
+                    }
                     Check::ReadValue { signal, tolerance } => {
-                        let Some(sem) = semantic(signal) else {
-                            return Some(Verdict::Wrong("This objective is broken.".into()));
-                        };
+                        let sem = semantic(signal)?;
                         let latest = |id| view.and_then(|(car, bus)| self.frames.get(&(car, bus, id))).copied();
                         grade::grade_reading(car.layout(), sem, latest, *tolerance, text)
                     }
@@ -792,10 +815,11 @@ impl Session {
 
     fn grade_car(&self, check: &Check, car: Option<CarId>) -> Verdict {
         let wrong = |why: &str| Verdict::Wrong(why.into());
-        let Some(id) = car else { return wrong("Select a car first.") };
+        let unclear = |why: &str| Verdict::Unclear(why.into());
+        let Some(id) = car else { return unclear("Select a car first.") };
         let tapped = self.world.car(id).is_some_and(|c| c.tapped());
         match check {
-            Check::PickCar if !tapped => wrong("You haven't tapped that car, so how would you know?"),
+            Check::PickCar if !tapped => unclear("You haven't tapped that car, so how would you know?"),
             _ if Some(id) == self.world.target() => Verdict::Correct,
             Check::PickTap => wrong("No, that tap is on another car. Compare them when the blue sedan brakes."),
             _ => wrong("No, not that one. Read its value again, then try the next."),
@@ -804,6 +828,7 @@ impl Session {
 
     /// Marks objective `i` right or wrong, finishing the mission when all are right.
     fn record(&mut self, i: usize, verdict: Verdict) {
+        let held_against = matches!(verdict, Verdict::Wrong(_)) && self.scores();
         let Some(active) = &mut self.mission else { return };
         if active.failed.is_some() {
             return; // only a restart helps
@@ -813,7 +838,7 @@ impl Session {
                 active.feedback[i] = None;
                 (!std::mem::replace(&mut active.done[i], true)).then_some(News::Solved)
             }
-            Verdict::Wrong(why) => {
+            Verdict::Wrong(why) | Verdict::Unclear(why) => {
                 active.feedback[i] = Some(why);
                 Some(News::Wrong)
             }
@@ -823,8 +848,61 @@ impl Session {
         if let Some(news) = news {
             self.tell_all(news);
         }
+        if held_against {
+            self.mark(|sheet| sheet.wrong = sheet.wrong.saturating_add(1));
+            self.wait(&id);
+        }
         if finished {
             self.finish(id);
+        }
+    }
+
+    /// Whether what happens now counts for points: in a challenge that isn't solved yet.
+    fn scores(&self) -> bool {
+        self.definition().is_some_and(|m| m.is_challenge() && self.sheet().is_none_or(|s| s.solved.is_none()))
+    }
+
+    /// How the challenge being played has gone, if anything has happened in it.
+    fn sheet(&self) -> Option<&Sheet> {
+        self.notebook.progress.sheet.get(&self.mission.as_ref()?.id)
+    }
+
+    /// Writes something on that sheet, unless it's closed.
+    fn mark(&mut self, change: impl FnOnce(&mut Sheet)) {
+        if let Some(id) = self.mission.as_ref().map(|m| m.id.clone()).filter(|_| self.scores()) {
+            self.write(|n| change(n.progress.sheet.entry(id).or_default()));
+        }
+    }
+
+    /// Takes no answers to challenge `id` for a while.
+    fn wait(&mut self, id: &str) {
+        let wait = self.sheet().map_or(Duration::ZERO, Sheet::wait);
+        self.waits.insert(id.into(), wait);
+        if let Some(active) = &mut self.mission {
+            active.wait = wait.as_secs_f32();
+        }
+    }
+
+    /// Takes up a challenge where it was left: what has been paid for, and the wait.
+    fn resume_sheet(&mut self) {
+        let hints = self.sheet().map(|s| s.hints.clone()).unwrap_or_default();
+        let counts: Vec<usize> =
+            self.definition().into_iter().flat_map(|m| &m.objectives).map(|o| o.hints.len()).collect();
+        let Some(active) = &mut self.mission else { return };
+        for ((shown, bought), most) in active.hints.iter_mut().zip(hints).zip(counts) {
+            *shown = bought.min(most);
+        }
+        active.wait = self.waits.get(&active.id).map_or(0.0, Duration::as_secs_f32);
+    }
+
+    /// Lets `dt` of the player's time go by for everybody who has to wait.
+    fn tick_waits(&mut self, dt: Duration) {
+        self.waits.retain(|_, left| {
+            *left = left.saturating_sub(dt);
+            !left.is_zero()
+        });
+        if let Some(active) = &mut self.mission {
+            active.wait = self.waits.get(&active.id).map_or(0.0, Duration::as_secs_f32);
         }
     }
 
@@ -832,6 +910,10 @@ impl Session {
         let truths = self.truths();
         if let Some(active) = &mut self.mission {
             (active.finished, active.truths) = (true, truths);
+        }
+        if let Some(challenge) = self.definition().filter(|m| m.is_challenge()).cloned() {
+            self.mark(|sheet| sheet.solved = Some(sheet.worth(&challenge)));
+            return self.tell_all(News::Finished);
         }
         // Whoever plays it again may decide again.
         let choice = self.definition().and_then(|m| m.choice.as_ref()).map(|c| c.id.clone());
@@ -851,6 +933,7 @@ impl Session {
             Check::FindSignal(names) => {
                 names.iter().filter_map(|n| semantic(n)).filter_map(|s| layout.find(s)).collect()
             }
+            Check::FindMessage(name) => semantic(name).and_then(|s| layout.find(s)).into_iter().collect(),
             Check::PlaceSignal(name) => layout.find_named(name).into_iter().collect(),
             _ => Vec::new(),
         });
@@ -866,6 +949,8 @@ impl Session {
 
     /// Advances live "make the car do X" objectives by `dt` of the player's time.
     pub fn tick(&mut self, dt: Duration) {
+        // Pausing the world doesn't pause this, nor makes speeding it up any shorter.
+        self.tick_waits(dt);
         if self.mission.is_none() || self.control.paused {
             return;
         }
@@ -1274,6 +1359,83 @@ mod tests {
         assert_eq!(session.notebook.progress.signals.len(), 1);
         session.solve();
         assert_eq!(session.mission.as_ref().unwrap().truths.len(), 2);
+    }
+
+    fn type_in(session: &mut Session, text: &str) {
+        session.handle(ME, Command::Answer { objective: 0, answer: Answer::Text(text.into()) });
+    }
+
+    /// Starts `id` again with the save as it is now.
+    fn again(session: &mut Session, id: &str) {
+        let progress = session.notebook.progress.clone();
+        let play = Play::Mission(id.into());
+        session.handle(ME, Command::Start(Start { city: 1.into(), seed: 2, traffic: 5, progress, play }));
+    }
+
+    #[test]
+    fn a_challenge_brings_what_the_hints_left_of_it() {
+        let mut session = playing("c-papers");
+        let vin = session.subject().unwrap().vehicle.vin().to_string();
+        for _ in 0..2 {
+            session.handle(ME, Command::Hint(0));
+        }
+        again(&mut session, "c-papers");
+        assert_eq!(session.mission.as_ref().unwrap().hints, [2], "they're paid for, so they stay");
+        let vin_now = session.subject().unwrap().vehicle.vin().to_string();
+        assert_ne!(vin, vin_now, "another car of the make");
+        type_in(&mut session, &vin_now);
+        assert!(session.mission.as_ref().unwrap().finished);
+        let progress = &session.notebook.progress;
+        assert_eq!(progress.sheet["c-papers"].solved, Some(70));
+        assert!(progress.completed.is_empty() && progress.hints_used.is_empty(), "it's not in the campaign");
+
+        // It's only solved once, and costs nothing any more.
+        again(&mut session, "c-papers");
+        session.handle(ME, Command::Hint(0));
+        type_in(&mut session, "wrong");
+        type_in(&mut session, "also wrong");
+        let sheet = session.sheet().unwrap();
+        assert_eq!((sheet.solved, sheet.wrong, &sheet.hints[..]), (Some(70), 0, &[2][..]));
+        assert_eq!(session.mission.as_ref().unwrap().wait, 0.0);
+    }
+
+    #[test]
+    fn guessing_takes_time() {
+        let mut session = playing("c-brake");
+        let id = {
+            let layout = session.subject().unwrap().vehicle.layout();
+            layout.find(vehicle_sim::Semantic::BrakePedal).unwrap().0.def.id.to_string()
+        };
+        let wait = |s: &Session| s.mission.as_ref().unwrap().wait;
+        let wrong = |s: &Session| s.sheet().map_or(0, |s| s.wrong);
+        type_in(&mut session, "not an ID");
+        assert_eq!((wait(&session), wrong(&session)), (0.0, 0), "a typing mistake is no guess");
+        type_in(&mut session, "7FF");
+        assert_eq!((wait(&session), wrong(&session)), (10.0, 1));
+        type_in(&mut session, &id);
+        assert!(!session.mission.as_ref().unwrap().done[0], "too early");
+
+        // Neither a fresh start nor another challenge is a way round it, and a pause is no help.
+        again(&mut session, "c-speed");
+        assert_eq!(wait(&session), 0.0);
+        again(&mut session, "c-brake");
+        session.handle(ME, Command::Time(TimeCommand::Pause(true)));
+        session.tick(Duration::from_secs(4));
+        assert_eq!(wait(&session), 6.0);
+        session.tick(Duration::from_secs(6));
+        type_in(&mut session, "7FE");
+        assert_eq!((wait(&session), wrong(&session)), (20.0, 2));
+        session.tick(Duration::from_secs(20));
+        type_in(&mut session, &id);
+        assert_eq!(session.sheet().unwrap().solved, Some(100), "guesses cost time, not points");
+    }
+
+    #[test]
+    fn the_campaign_never_makes_anyone_wait() {
+        let mut session = playing("a1-start-bits");
+        session.handle(ME, Command::Answer { objective: 2, answer: Answer::Text("1".into()) });
+        let state = session.mission.as_ref().unwrap();
+        assert!(state.feedback[2].is_some() && state.wait == 0.0 && session.notebook.progress.sheet.is_empty());
     }
 
     #[test]

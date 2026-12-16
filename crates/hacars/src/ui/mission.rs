@@ -10,7 +10,8 @@ use hacars_world::session::Failure;
 
 use crate::camera::Focus;
 use crate::game::{Game, Start};
-use crate::mission::data::{Check, Feat, Goal};
+use crate::mission::data::{Check, Feat, Goal, Mission};
+use crate::mission::score::{self, Sheet};
 use crate::sim::world::CarId;
 use crate::sync::{Capture, Latest};
 
@@ -46,6 +47,8 @@ pub(super) fn mission_card(
     let Some(active) = game.active.as_mut() else { return };
     let mut answers = std::mem::take(&mut active.answers);
     let active = active.state.clone();
+    let sheet = game.progress.sheet.get(&mission.id).cloned().unwrap_or_default();
+    let ready = active.wait <= 0.0;
     let mut actions = Vec::new();
 
     let title = ui.heading(&mission.title).rect.height();
@@ -71,6 +74,13 @@ pub(super) fn mission_card(
             });
         }
         ui.add_space(6.0);
+        if mission.is_challenge() && !active.finished {
+            ui.label(match sheet.solved {
+                Some(points) => format!("You've solved this one before, for {points} points."),
+                None => format!("Worth {} of {} points.", sheet.worth(&mission), mission.points),
+            });
+            ui.add_space(6.0);
+        }
         if let Some(failure) = active.failed {
             let (what, why) = match failure {
                 Failure::Noticed => (
@@ -121,6 +131,7 @@ pub(super) fn mission_card(
             if !done {
                 match &objective.check {
                     Check::FindId(_)
+                    | Check::FindMessage(_)
                     | Check::IdSet(_)
                     | Check::Text(_)
                     | Check::Vin
@@ -134,7 +145,7 @@ pub(super) fn mission_card(
                                     .hint_text("your answer"),
                             );
                             let enter = edit.lost_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter));
-                            if ui.button("Check").clicked() || enter {
+                            if ui.add_enabled(ready, egui::Button::new("Check")).clicked() || (enter && ready) {
                                 actions.push(Action::Check(i));
                             }
                         });
@@ -248,12 +259,18 @@ pub(super) fn mission_card(
                 if let Some(fb) = &active.feedback[i] {
                     ui.colored_label(bad(), fb);
                 }
+                if next == Some(i) {
+                    wait_note(ui, active.wait);
+                }
             }
             for (n, hint) in objective.hints.iter().take(active.hints[i]).enumerate() {
                 ui.label(RichText::new(format!("Hint {}: {hint}", n + 1)).italics().color(DIM));
             }
             if !done && active.hints[i] < objective.hints.len() {
-                let label = format!("Hint ({}/{})", active.hints[i] + 1, objective.hints.len());
+                let mut label = format!("Hint ({}/{})", active.hints[i] + 1, objective.hints.len());
+                if mission.is_challenge() && sheet.solved.is_none() {
+                    label += &format!(" for {} points", sheet.next_hint(&mission, i));
+                }
                 if ui.small_button(label).clicked() {
                     actions.push(Action::Hint(i));
                 }
@@ -262,7 +279,7 @@ pub(super) fn mission_card(
         }
         if active.finished {
             ui.horizontal(|ui| {
-                ui.colored_label(good(), RichText::new("Mission complete!").strong());
+                ui.colored_label(good(), RichText::new(finished_text(&mission, &sheet)).strong());
                 if ui.button("Debrief").clicked() {
                     actions.push(Action::Debrief);
                 }
@@ -303,6 +320,22 @@ pub(super) fn mission_card(
             }
             Action::Start(s) => game.pending = Some(s),
         }
+    }
+}
+
+/// "Challenge solved: 140 points".
+fn finished_text(mission: &Mission, sheet: &Sheet) -> String {
+    if mission.is_challenge() {
+        format!("Challenge solved: {} points", sheet.worth(mission))
+    } else {
+        "Mission complete!".into()
+    }
+}
+
+/// Says how long no answers are taken, if that's so.
+pub(super) fn wait_note(ui: &mut Ui, wait: f32) {
+    if wait > 0.0 {
+        ui.colored_label(warn(), format!("Next try in {:.0} s.", wait.ceil()));
     }
 }
 
@@ -388,6 +421,36 @@ pub(super) fn mission_list(ui: &mut Ui, game: &Game, height: f32) -> Option<Stri
     start
 }
 
+/// Every challenge, and what it brought or would bring. Returns the one clicked.
+pub(super) fn challenge_list(ui: &mut Ui, game: &Game, height: f32) -> Option<String> {
+    let mut start = None;
+    ui.strong(points(game));
+    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+        egui::Grid::new("challenges").spacing([12.0, 4.0]).show(ui, |ui| {
+            for c in &game.campaign.challenges {
+                let sheet = game.progress.sheet.get(&c.id).cloned().unwrap_or_default();
+                if sheet.solved.is_some() {
+                    ui.colored_label(good(), "solved");
+                } else {
+                    ui.colored_label(warn(), "open");
+                }
+                ui.label(&c.title);
+                ui.label(format!("{} of {}", sheet.worth(c), c.points));
+                let current = game.active.as_ref().is_some_and(|a| a.state.id == c.id);
+                if ui.button(if current { "Restart" } else { "Start" }).clicked() {
+                    start = Some(c.id.clone());
+                }
+                ui.end_row();
+            }
+        });
+    });
+    start
+}
+
+fn points(game: &Game) -> String {
+    format!("{} of {} points", score::total(&game.progress.sheet), score::most(&game.campaign))
+}
+
 pub(super) fn missions_done(game: &Game) -> String {
     format!("{} of {} missions done", game.progress.completed.len(), game.campaign.missions().count())
 }
@@ -396,13 +459,19 @@ pub(super) fn missions_done(game: &Game) -> String {
 fn missions_window(ctx: &egui::Context, game: &mut Game) {
     let mut open = game.show_missions;
     let mut start = None;
-    egui::Window::new("Missions")
+    egui::Window::new(if game.challenge() { "Challenges" } else { "Missions" })
+        .id("missions".into())
         .open(&mut open)
         .collapsible(false)
         .default_width(560.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            start = mission_list(ui, game, ctx.viewport_rect().height() * 0.6);
+            let height = ctx.viewport_rect().height() * 0.6;
+            if game.challenge() {
+                start = challenge_list(ui, game, height);
+                return;
+            }
+            start = mission_list(ui, game, height);
             ui.separator();
             ui.weak(missions_done(game));
         });
@@ -418,7 +487,12 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
         return;
     }
     let Some(mission) = game.mission().cloned() else { return };
-    let hints = game.progress.hints_used.get(&mission.id).copied().unwrap_or(0);
+    let sheet = game.progress.sheet.get(&mission.id).cloned().unwrap_or_default();
+    let hints = if mission.is_challenge() {
+        sheet.hints.iter().sum::<usize>() as u32
+    } else {
+        game.progress.hints_used.get(&mission.id).copied().unwrap_or(0)
+    };
     let truths = active.state.truths.clone();
     let next = game.next_mission();
     let ends_act = active.ends_act;
@@ -434,7 +508,7 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
         .default_width(560.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.colored_label(good(), RichText::new("Mission complete").strong().size(18.0));
+            ui.colored_label(good(), RichText::new(finished_text(&mission, &sheet)).strong().size(18.0));
             ui.add_space(4.0);
             ui.label(&mission.debrief);
             if !truths.is_empty() {
@@ -484,7 +558,8 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
                 if ui.button("Keep exploring").on_hover_text("Stay with this car").clicked() {
                     close = true;
                 }
-                if ui.button("Mission list").clicked() {
+                let list = if mission.is_challenge() { "Challenges" } else { "Mission list" };
+                if ui.button(list).clicked() {
                     close = true;
                     game.show_missions = true;
                 }

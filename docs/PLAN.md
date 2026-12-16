@@ -202,7 +202,7 @@ hacars/
 | **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14). *Linux packages built 2026-12-13* | Release builds on all three platforms |
 | **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Built 2026-12-12* | Everything in the game can be reached without command-line options or a restart |
 | **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Built; the campaign is still to be played on a Pi* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
-| **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Not scheduled* | A room of people can compete for an afternoon with nobody looking after the server |
+| **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Started 2026-12-15: challenges and points* | A room of people can compete for an afternoon with nobody looking after the server |
 | **M12** | Horn | Every car has a horn, switched by one bit on its bus (§16). *Built 2026-12-13* | A frame sent by the player honks a car, a van plays *La Cucaracha*, and the Act 2 mission *Honk* can be finished |
 
 **M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
@@ -585,6 +585,16 @@ hacars/
   - The VIN and the cluster's network key can be read with `isotpsend` and `isotprecv` (`-L 72:64:1`). With that key, forged speed and indicator frames from outside are believed. With a wrong key the speed is refused.
   - After a forged flood the real frames are refused for a few seconds, until their counter has caught up with the forged one.
   - Not checked live: the Body and Media buses, and diagnostics from the classic bus through the gateway. They need `vcan1` and `vcan2`.
+- **2026-12-15: M11 started: challenges for points, on one's own computer** (step 1 of §15.3).
+  - Six challenges in `challenges.ron`, 100 to 500 points. They're ordinary missions with `points`, outside the acts, all open and with every tool. The title screen has an entry for them.
+  - Their cars are of generated makes (`MissionCar::Stranger` with one bus, `BigStranger` with a gateway), and a test refuses any check whose answer is in the file. `Check::FindMessage` is the first new one for that: `FindId`, with the ID from the car's layout.
+  - `mission/score.rs` has the numbers. An objective has an equal share of the points, and its hints cost 10, 20 and 30% of that, so at least 40% is always left. Wrong answers make the player wait 10 s, then 20, 40, 80 and at most 120.
+  - The wait is the session's, in the player's time: the same for a whole team, and no shorter for pausing, speeding up or starting again. What can't be read as an answer (`Verdict::Unclear`) costs nothing. The campaign has no waits.
+  - Scores are in `Progress::sheet`. A round is a save of its own, `practice.ron`, with its own makes. "New round" replaces it.
+  - `challenge_tests.rs` plays them by their hints over 24 rounds, and once over 149. That showed that the horn's bit can sit right above a counter, where the Diff tool hides it. The hint now says so.
+  - The workshop's tester asked every car for Kestrel's setting `0300`. It now asks for the car's own.
+  - `net::VERSION` is 8.
+  - **For the next step, events on the server:** a client still brings its own save to a `Start`, so it could bring points and drop waits. The save also has `makes_seed`, from which all answers can be worked out. In an event the server has to keep both to itself. The hints are in the program too, for anybody to read without paying.
 
 ---
 
@@ -830,7 +840,7 @@ The wait matters: a bus has only a few dozen IDs, so without one, guessing beats
 
 **The leaderboard** shows rank, name, points, challenges solved and the time of the last one. It's a window in the game, and a full-screen view for a projector that needs no player. A plain web page from the server would also do for that, and works on a phone.
 
-**Steps:** points and limits on one's own computer, then events and players on the server, then the leaderboard, then a trial with a few people.
+**Steps:** points and limits on one's own computer *(done 2026-12-15)*, then events and players on the server, then the leaderboard, then a trial with a few people.
 
 ### 15.4 Later still: a shared world
 

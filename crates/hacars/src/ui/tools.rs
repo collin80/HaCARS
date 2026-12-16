@@ -397,12 +397,13 @@ pub(super) fn signal_view(ui: &mut Ui, latest: &Latest, capture: &Capture, state
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let target = game.active.as_ref().and_then(|a| {
-                let m = game.campaign.mission(&a.state.id)?.1;
+                let m = game.mission()?;
                 (0..m.objectives.len()).find(|&i| !a.state.done[i] && m.objectives[i].check.wants_signal())
             });
+            let wait = game.active.as_ref().map_or(0.0, |a| a.state.wait);
             if let Some(i) = target
                 && ui
-                    .button(RichText::new("Submit as answer").strong())
+                    .add_enabled(wait <= 0.0, egui::Button::new(RichText::new("Submit as answer").strong()))
                     .on_hover_text("Check this signal against the objective")
                     .clicked()
             {
@@ -417,6 +418,7 @@ pub(super) fn signal_view(ui: &mut Ui, latest: &Latest, capture: &Capture, state
             }
         });
         if let Some(a) = &game.active {
+            super::mission::wait_note(ui, a.state.wait);
             for (i, fb) in a.state.feedback.iter().enumerate() {
                 let is_signal = game.mission().is_some_and(|m| m.objectives[i].check.wants_signal());
                 if let (true, Some(fb)) = (is_signal, fb) {

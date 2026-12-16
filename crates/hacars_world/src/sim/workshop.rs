@@ -12,7 +12,7 @@ use std::time::Duration;
 use can_core::isotp::{IsoTpConfig, IsoTpLink};
 use can_core::uds::{Session, sid};
 use can_core::{BusEvent, BusId, NodeId, SimTime};
-use vehicle_sim::diag::KeyAlgorithm;
+use vehicle_sim::diag::{DidSource, KeyAlgorithm, Setting};
 use vehicle_sim::{EcuKind, Vehicle};
 
 const WORKSHOP: NodeId = NodeId(0x200);
@@ -37,6 +37,8 @@ pub struct Workshop {
     bus: BusId,
     link: IsoTpLink,
     key: KeyAlgorithm,
+    /// The setting it checks: where the doors lock.
+    setting: u16,
     /// The next request, and when to send it.
     next: Option<(Vec<u8>, SimTime)>,
     /// When to give up on an answer.
@@ -49,12 +51,15 @@ impl Workshop {
     /// `None` if the car has no radio, or its body module doesn't do diagnostics.
     pub fn new(vehicle: &Vehicle) -> Option<Self> {
         let spec = vehicle.layout().diag.iter().find(|d| d.ecu == EcuKind::Body)?;
+        let locks = |source: &DidSource| matches!(source, DidSource::Setting(Setting::AutoLockKph));
+        let setting = spec.dids.iter().find(|(_, source)| locks(source))?.0;
         let bus = vehicle.layout().bus_of(EcuKind::Infotainment)?;
         let config = IsoTpConfig { padding: Some(filler(0)), ..IsoTpConfig::new(spec.request, spec.response) };
         Some(Self {
             bus,
             link: IsoTpLink::new(config),
             key: spec.key,
+            setting,
             next: None,
             deadline: None,
             next_visit: vehicle.now() + FIRST_VISIT,
@@ -101,7 +106,10 @@ impl Workshop {
                 let [hi, lo] = self.key.key(u16::from_be_bytes([hi, lo])).to_be_bytes();
                 vec![sid::SECURITY_ACCESS, 2, hi, lo]
             }
-            [0x67, 2] => vec![sid::READ_DATA, 0x03, 0x00],
+            [0x67, 2] => {
+                let [hi, lo] = self.setting.to_be_bytes();
+                vec![sid::READ_DATA, hi, lo]
+            }
             [0x62, ..] => vec![sid::SESSION_CONTROL, Session::Default as u8],
             _ => return, // done, or refused
         };

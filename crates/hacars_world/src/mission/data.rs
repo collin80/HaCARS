@@ -153,6 +153,9 @@ impl Goal {
 pub enum Check {
     /// Type an ID (hex). Any of these is right.
     FindId(Vec<u32>),
+    /// Type the ID of the message that carries this signal. The answer comes from the
+    /// car's layout, so it's another for every make.
+    FindMessage(String),
     /// Define a signal in the signal editor that matches one of these
     /// (by [`Semantic`] name) exactly: same bits, order, sign, scale and offset.
     FindSignal(Vec<String>),
@@ -327,6 +330,9 @@ pub struct Mission {
     pub odometer_km: Option<f64>,
     #[serde(default)]
     pub lesson: Option<Lesson>,
+    /// What it brings in a competition. Only challenges have points.
+    #[serde(default)]
+    pub points: u32,
     /// Tools this mission needs (and unlocks for good).
     #[serde(default)]
     pub tools: Vec<Tool>,
@@ -348,6 +354,11 @@ pub struct Mission {
 }
 
 impl Mission {
+    /// Whether it's played for points, outside the campaign.
+    pub fn is_challenge(&self) -> bool {
+        self.points > 0
+    }
+
     /// Whether the player may tap cars of their own choosing.
     pub fn free_taps(&self) -> bool {
         self.fleet.is_some_and(FleetScene::free_taps)
@@ -394,6 +405,9 @@ pub struct CodexEntry {
 /// Every act, in order, and the Codex.
 pub struct Campaign {
     pub acts: Vec<Act>,
+    /// Missions for points. They aren't part of the story, and all of them are open. No
+    /// answer is in their file: it comes from the car, which is another in every round.
+    pub challenges: Vec<Mission>,
     pub codex: Vec<CodexEntry>,
 }
 
@@ -405,13 +419,14 @@ const ACT_FILES: [(&str, &str); 6] = [
     ("act4.ron", include_str!("../../missions/act4.ron")),
     ("act5.ron", include_str!("../../missions/act5.ron")),
 ];
+const CHALLENGE_FILE: &str = include_str!("../../missions/challenges.ron");
 const CODEX_FILE: &str = include_str!("../../missions/codex.ron");
 
 impl Campaign {
     /// A number that's different when anything in the mission files is. Two games that
     /// play together need the same files.
     pub fn fingerprint() -> u64 {
-        let texts = ACT_FILES.iter().map(|(_, text)| *text).chain([CODEX_FILE]);
+        let texts = ACT_FILES.iter().map(|(_, text)| *text).chain([CHALLENGE_FILE, CODEX_FILE]);
         // FNV-1a
         texts.flat_map(str::bytes).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
     }
@@ -423,7 +438,8 @@ impl Campaign {
             .map(|(name, text)| ron::from_str::<Act>(text).map_err(|e| format!("{name}: {e}")))
             .collect::<Result<Vec<_>, _>>()?;
         let codex = ron::from_str(CODEX_FILE).map_err(|e| format!("codex.ron: {e}"))?;
-        let campaign = Self { acts, codex };
+        let challenges = ron::from_str(CHALLENGE_FILE).map_err(|e| format!("challenges.ron: {e}"))?;
+        let campaign = Self { acts, challenges, codex };
         campaign.validate()?;
         Ok(campaign)
     }
@@ -434,6 +450,11 @@ impl Campaign {
 
     pub fn mission(&self, id: &str) -> Option<(&Act, &Mission)> {
         self.missions().find(|(_, m)| m.id == id)
+    }
+
+    /// A mission or a challenge.
+    pub fn playable(&self, id: &str) -> Option<&Mission> {
+        self.mission(id).map(|(_, m)| m).or_else(|| self.challenges.iter().find(|m| m.id == id))
     }
 
     pub fn codex_entry(&self, id: &str) -> Option<&CodexEntry> {
@@ -454,7 +475,7 @@ impl Campaign {
     /// Catches typos in mission files: unknown signals, Codex entries or choices, duplicates.
     fn validate(&self) -> Result<(), String> {
         let mut ids = std::collections::BTreeSet::new();
-        for (_, m) in self.missions() {
+        for m in self.missions().map(|(_, m)| m).chain(&self.challenges) {
             if !ids.insert(&m.id) {
                 return Err(format!("duplicate mission id {}", m.id));
             }
@@ -466,7 +487,7 @@ impl Campaign {
             for o in &m.objectives {
                 let names: Vec<&String> = match &o.check {
                     Check::FindSignal(names) => names.iter().collect(),
-                    Check::ReadValue { signal, .. } => vec![signal],
+                    Check::ReadValue { signal, .. } | Check::FindMessage(signal) => vec![signal],
                     _ => vec![],
                 };
                 for n in names {
@@ -528,7 +549,9 @@ mod tests {
     fn campaign_loads_and_validates() {
         let c = Campaign::load().unwrap();
         assert!(c.acts.len() >= 2);
-        for (_, m) in c.missions() {
+        assert!(c.missions().all(|(_, m)| !m.is_challenge()) && c.challenges.iter().all(Mission::is_challenge));
+        for m in c.missions().map(|(_, m)| m).chain(&c.challenges) {
+            assert!(m.objectives.iter().all(|o| !o.prompt.contains('→')) && !m.briefing.contains('→'), "{}", m.id);
             assert!(!m.objectives.is_empty(), "{} has no objectives", m.id);
             for o in &m.objectives {
                 assert_eq!(o.hints.len(), 3, "{}: '{}' needs three hints", m.id, o.prompt);
