@@ -1320,6 +1320,7 @@ mod tests {
                 ("the seed as it is", seed.to_le_bytes().to_vec()),
                 ("the VIN", car.vin().as_bytes().to_vec()),
                 ("the network key", car.network_key().to_vec()),
+                ("the server's private key", event.keys().private().to_vec()),
                 ("the event's code", event.plan().code.clone().into_bytes()),
                 ("another team's code", event.team_code("Blue").unwrap().into_bytes()),
             ];

@@ -23,16 +23,15 @@ use crate::mission::data::Campaign;
 use crate::mission::progress::Progress;
 use crate::mission::score;
 use crate::net::clean_name;
+use crate::net::secure::{CODE_LETTERS, FINGERPRINT_LETTERS, Keys};
 use crate::sim::cities::City;
 
 /// What the first to solve a challenge gets on top, in percent of its points.
 const FIRST_PERCENT: u32 = 10;
 /// More players than this are a mistake or a prank.
 const MAX_PLAYERS: usize = 500;
-/// Nothing in a team code looks like something else in it.
-const CODE_LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH: usize = 8;
-const MAX_CODE: usize = 64;
+const MAX_CODE: usize = 40;
 /// If saving fails, it's tried again this often.
 const RETRY_SAVING: Duration = Duration::from_secs(5);
 
@@ -78,7 +77,7 @@ pub struct EventInfo {
     pub now: u64,
     pub challenges: Vec<String>,
     pub player: String,
-    /// Lets somebody in as this player.
+    /// Lets somebody in as this player, with the server's fingerprint at the end.
     pub team_code: String,
     /// The challenges that this player solved before anybody else.
     pub firsts: Vec<String>,
@@ -107,9 +106,12 @@ struct Record {
     reached: u64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Standings {
     seed: u64,
+    /// What the server proves itself with. They stay the same, because the codes depend on them.
+    #[serde(default = "Keys::generate")]
+    keys: Keys,
     /// By name.
     players: BTreeMap<String, Record>,
     /// Who was first to solve each challenge.
@@ -190,6 +192,9 @@ impl Event {
         if plan.code.is_empty() {
             return Err("the event needs a code".into());
         }
+        if plan.code.chars().count() > MAX_CODE {
+            return Err(format!("the event's code is longer than {MAX_CODE} letters"));
+        }
         let campaign = Campaign::load()?;
         if plan.challenges.is_empty() {
             plan.challenges = campaign.challenges.iter().map(|c| c.id.clone()).collect();
@@ -208,6 +213,7 @@ impl Event {
         }
         let standings = standings.unwrap_or_else(|| Standings {
             seed: random().max(1),
+            keys: Keys::generate(),
             players: BTreeMap::new(),
             firsts: BTreeMap::new(),
         });
@@ -227,6 +233,21 @@ impl Event {
 
     pub fn plan(&self) -> &Plan {
         &self.plan
+    }
+
+    pub(crate) fn keys(&self) -> Keys {
+        self.lock().standings.keys.clone()
+    }
+
+    /// What a new team has to type: the event's code and the server's fingerprint.
+    pub fn invitation(&self) -> String {
+        self.complete(&self.plan.code)
+    }
+
+    /// Puts the server's fingerprint behind a code, so that it's no use to anybody who only
+    /// pretends to be this server.
+    pub(crate) fn complete(&self, code: &str) -> String {
+        complete_code(code, &self.keys().fingerprint())
     }
 
     pub fn players(&self) -> usize {
@@ -340,14 +361,14 @@ impl Event {
     pub(crate) fn info(&self, player: &str) -> EventInfo {
         let phase = self.phase();
         let state = self.lock();
-        let Standings { players, firsts, .. } = &state.standings;
+        let Standings { players, firsts, keys, .. } = &state.standings;
         EventInfo {
             name: self.plan.name.clone(),
             phase,
             now: self.now(),
             challenges: self.plan.challenges.clone(),
             player: player.into(),
-            team_code: players.get(player).map(|p| p.code.clone()).unwrap_or_default(),
+            team_code: players.get(player).map(|p| complete_code(&p.code, &keys.fingerprint())).unwrap_or_default(),
             firsts: firsts.iter().filter(|(_, who)| *who == player).map(|(id, _)| id.clone()).collect(),
         }
     }
@@ -446,9 +467,25 @@ fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A code the way it's compared: nobody has to mind capitals or spaces.
+/// A code the way it's compared: nobody has to mind capitals, spaces or hyphens.
 fn tidy_code(code: &str) -> String {
-    code.chars().filter(|c| !c.is_whitespace() && !c.is_control()).take(MAX_CODE).collect::<String>().to_uppercase()
+    code.chars().filter(|c| !c.is_whitespace() && !c.is_control() && *c != '-').collect::<String>().to_uppercase()
+}
+
+/// "KESTREL-ABCD-EFGH-JKLM-NPQR".
+fn complete_code(code: &str, fingerprint: &str) -> String {
+    let letters: Vec<char> = fingerprint.chars().collect();
+    let groups = letters.chunks(4).map(|group| group.iter().collect::<String>());
+    std::iter::once(code.to_string()).chain(groups).collect::<Vec<_>>().join("-")
+}
+
+/// Takes a code as it was typed apart into what the server wants to hear, and the
+/// fingerprint that the server must have. `None` if it isn't complete.
+pub(crate) fn split_code(typed: &str) -> Option<(String, String)> {
+    let code: Vec<char> = tidy_code(typed).chars().collect();
+    let (code, fingerprint) = code.split_at_checked(code.len().checked_sub(FINGERPRINT_LETTERS)?)?;
+    let known = |c: &char| u8::try_from(*c).is_ok_and(|c| CODE_LETTERS.contains(&c));
+    (!code.is_empty() && fingerprint.iter().all(known)).then(|| (code.iter().collect(), fingerprint.iter().collect()))
 }
 
 fn new_code() -> String {
@@ -597,6 +634,20 @@ mod tests {
     }
 
     #[test]
+    fn codes_have_the_fingerprint_behind_them() {
+        let event = Event::unsaved(test_plan());
+        let print = event.keys().fingerprint();
+        let whole = event.invitation();
+        assert!(whole.starts_with("OPENSESAME-") && whole.len() == 10 + 4 * 5, "{whole}");
+        assert_eq!(split_code(&whole), Some(("OPENSESAME".into(), print.clone())));
+        let typed = format!(" open sesame {}", print.to_lowercase());
+        assert_eq!(split_code(&typed), Some(("OPENSESAME".into(), print.clone())));
+        for incomplete in ["", "open sesame", print.as_str(), "open sesame \u{e9}BCD-EFGH-JKLM-NPQ"] {
+            assert_eq!(split_code(incomplete), None, "{incomplete}");
+        }
+    }
+
+    #[test]
     fn codes_let_people_in() {
         let event = Event::unsaved(test_plan());
         assert!(event.admit("", "Red").unwrap_err().contains("Test cup"));
@@ -643,6 +694,7 @@ mod tests {
         fs::write(&plan, r#"(name: "Cup", code: "x")"#).unwrap();
         let event = Event::open(&plan).unwrap();
         let seed = event.lock().standings.seed;
+        let invitation = event.invitation();
         event.enroll("Red \"and\" (Blue)");
         let code = event.team_code("Red \"and\" (Blue)").unwrap();
         let (mut progress, _) = event.resume("Red \"and\" (Blue)").unwrap();
@@ -660,6 +712,7 @@ mod tests {
 
         let again = Event::open(&plan).unwrap();
         assert_eq!(again.lock().standings.seed, seed);
+        assert_eq!(again.invitation(), invitation, "old codes still fit");
         assert_eq!(again.admit(&code, ""), Ok(Admission::Player("Red \"and\" (Blue)".into())));
         let (kept, waits) = again.resume("Red \"and\" (Blue)").unwrap();
         assert_eq!(format!("{:?}", kept.signals), format!("{:?}", progress.signals));

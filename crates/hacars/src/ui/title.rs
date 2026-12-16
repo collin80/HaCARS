@@ -261,9 +261,9 @@ fn join(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings: &mut Set
                 ui.end_row();
             }
         });
-        ui.weak("Whoever names the same team plays together. Nothing is encrypted, so use a network you trust.");
+        ui.weak("Whoever names the same team plays together.");
         ui.weak(
-            "If an event is held there, enter its code to bring a new team, or a team's own code to join that one.",
+            "If an event is held there, enter its whole code to bring a new team, or a team's own code to join that one.",
         );
         ui.add_space(8.0);
         let ready = !settings.server.trim().is_empty();

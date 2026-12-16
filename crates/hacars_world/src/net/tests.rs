@@ -245,13 +245,16 @@ fn enter_with(server: &Server, name: &str, team: &str, code: &str) -> Result<Net
 fn an_event_over_the_network() {
     let (server, event) = event_server(test_plan());
     assert!(enter_with(&server, "Ann", "Red", "").err().unwrap().contains("Test cup"));
-    assert!(enter_with(&server, "Ann", "Red", "wrong").is_err());
+    assert!(enter_with(&server, "Ann", "Red", "open sesame").err().unwrap().contains("complete"));
+    let invitation = event.invitation();
+    let wrong = invitation.replace("OPENSESAME", "WRONG");
+    assert!(enter_with(&server, "Ann", "Red", &wrong).is_err());
     assert_eq!(event.players(), 0);
 
-    let ann = enter_with(&server, "Ann", "Red", "open sesame").unwrap();
+    let ann = enter_with(&server, "Ann", "Red", &invitation).unwrap();
     let info = ann.update().event.unwrap();
     assert_eq!((info.player.as_str(), info.phase, info.challenges.len()), ("Red", Phase::Open(None), 6));
-    assert!(enter_with(&server, "Eve", "red", "open sesame").err().unwrap().contains("already"));
+    assert!(enter_with(&server, "Eve", "red", &invitation).err().unwrap().contains("already"));
     let ben = enter_with(&server, "Ben", "", &info.team_code).unwrap();
     assert!(matches!(ben.status(), LinkStatus::Online { team, .. } if team == "Red"));
     assert_eq!(event.players(), 1);
@@ -284,13 +287,33 @@ fn an_event_over_the_network() {
     wait(&cas, "the wait again", |u| u.mission.as_ref().is_some_and(|m| m.wait > 0.0));
 }
 
+/// Somebody else answers at the server's address, with a key of their own.
+#[test]
+fn an_impostor_never_hears_the_code() {
+    let (_server, event) = event_server(test_plan());
+    let impostor = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = impostor.local_addr().unwrap();
+    let heard = std::thread::spawn(move || {
+        let (mut s, _) = impostor.accept().unwrap();
+        greet(&mut s).unwrap();
+        greeted(&mut s).unwrap();
+        let (_, mut incoming) = secure::accept(&s, &secure::Keys::generate()).unwrap();
+        let mut heard = Vec::new();
+        let _ = incoming.read_to_end(&mut heard);
+        heard
+    });
+    let login = Login { server: address.to_string(), name: "Ann".into(), team: "Red".into(), code: event.invitation() };
+    assert!(NetLink::connect(login, Vec::new()).err().unwrap().contains("pretending"));
+    assert!(heard.join().unwrap().is_empty());
+}
+
 #[test]
 fn a_team_has_only_so_many_computers() {
     let (server, event) = event_server(Plan { computers: Some(1), ..test_plan() });
-    let ann = enter_with(&server, "Ann", "Red", "opensesame").unwrap();
-    let code = event.team_code("Red").unwrap();
+    let ann = enter_with(&server, "Ann", "Red", &event.invitation()).unwrap();
+    let code = ann.login().code;
     assert!(enter_with(&server, "Ben", "", &code).err().unwrap().contains("(1)"));
-    assert!(enter_with(&server, "Cas", "Blue", "opensesame").is_ok());
+    assert!(enter_with(&server, "Cas", "Blue", &event.invitation()).is_ok());
     drop(ann);
     let began = Instant::now();
     while enter_with(&server, "Ben", "", &code).is_err() {
@@ -312,11 +335,12 @@ fn strangers_are_turned_away() {
         assert_eq!(greeted(&mut s).unwrap(), Some(VERSION), "it says its version first");
         s.write_all(&MAGIC).unwrap();
         s.write_all(&version.to_le_bytes()).unwrap();
+        let (mut out, mut incoming, _) = secure::connect(&s)?;
         let _ = write_message(
-            &mut s,
+            &mut out,
             &Hello { missions, name: "Cas".into(), team: "Red".into(), code: String::new(), ticket: None, seen: 0 },
         );
-        read_message::<ToClient>(&mut s, MAX_HELLO)
+        read_message::<ToClient>(&mut incoming, MAX_HELLO)
     };
     assert!(hello(VERSION + 1, Campaign::fingerprint()).is_err());
     assert!(matches!(hello(VERSION, 1), Ok(ToClient::Refused(why)) if why.contains("missions")));
@@ -494,6 +518,8 @@ fn noise_does_no_harm() {
     for round in 0..40 {
         let mut s = TcpStream::connect(server.addr()).unwrap();
         greet(&mut s).unwrap();
+        // Some of the noise is encrypted properly.
+        let mut sealed = None;
         if round % 2 == 0 {
             let hello = Hello {
                 missions: Campaign::fingerprint(),
@@ -503,12 +529,19 @@ fn noise_does_no_harm() {
                 ticket: None,
                 seen: 0,
             };
-            write_message(&mut s, &hello).unwrap();
+            assert_eq!(greeted(&mut s).unwrap(), Some(VERSION));
+            let (mut out, incoming, _) = secure::connect(&s).unwrap();
+            write_message(&mut out, &hello).unwrap();
+            sealed = (round % 4 == 0).then_some((out, incoming));
         }
+        let mut write = |bytes: &[u8]| match &mut sealed {
+            Some((out, _)) => out.write_all(bytes),
+            None => s.write_all(bytes),
+        };
         let noise: Vec<u8> = (0..rng.below(400)).map(|_| rng.below(256) as u8).collect();
-        let _ = s.write_all(&noise);
+        let _ = write(&noise);
         if round % 5 == 0 {
-            let _ = s.write_all(&u32::MAX.to_le_bytes());
+            let _ = write(&u32::MAX.to_le_bytes());
         }
     }
     let ann = join(&server, "Ann", "Red");

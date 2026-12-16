@@ -606,13 +606,19 @@ hacars/
   - The standings are written to `cup.standings.ron` after every change, by a thread of their own, in one step. A file that can't be read stops the server from starting rather than being replaced. A server killed with `kill -9` and started again took its player back by itself. The challenge being played starts over, and a wait too.
   - Before and after the event nothing can be started, and answers, hints and goals don't count.
   - `net::VERSION` is 9.
-  - **Known gaps:** the hints are still in the program, for anybody to read without paying. Nothing is encrypted, so codes can be overheard on the network. The service's folder for events (`StateDirectory`) hasn't been tried on a Pi.
+  - **Known gaps:** the hints are still in the program, for anybody to read without paying. Nothing is encrypted, so codes can be overheard on the network *(done the same day, see below)*. The service's folder for events (`StateDirectory`) hasn't been tried on a Pi.
 - **2026-12-15: M11: the leaderboard** (step 3 of §15.3): rank, team, points, challenges solved, and how long ago the last one was.
   - In the game it's a window, opened from the top bar or the title screen, with one's own team in green (`ui/event.rs`). The server sends it only when it has changed. "Ago" goes by the server's clock, which every update carries.
   - For a projector or a phone it's a web page, with `--web 8080` (`net/web.rs`), instead of a full-screen view in the game. It's a few lines on the standard library's sockets, serves nothing but the page and its script, and needs no player and no code. The text grows to fill the screen.
   - The page fetches itself every 3 seconds. If the server is gone it keeps the last standings and says "no connection", because a reload would end at the browser's error page.
   - Tried with ten teams in Chromium at 1920x1080 and at a phone's size, and the refresh and the lost connection through a proxy.
   - `net::VERSION` is 10.
+- **2026-12-15: M11: the connections are encrypted**, because people at an event have the skills to listen in or to pose as the server.
+  - Noise (`Noise_NX_25519_ChaChaPoly_BLAKE2s`, `net/secure.rs`) with the `snow` library: no certificates and no C code, so the build for the Pi stays as simple. It's 0.9.7, because 0.10.0, the newest for Rust 1.85, has a known flaw (RUSTSEC-2026-0626).
+  - The server's key is kept with the standings. Every code ends with its fingerprint (80 bits, 16 letters), and the game checks that before it says anything. An impostor gets neither the code nor the team's name.
+  - Without an event there's no code, so nothing proves which server it is. That stops listeners, but not somebody in between.
+  - `net::VERSION` is 11.
+  - **Known gaps:** the hints are still in the program, and players can change their own game. The session does the grading and never sends answers, but a changed game can act by itself. Teams can also simply tell each other. The web page isn't encrypted.
   - **Next: a trial with a few people**, on a Pi. That's the last step.
 
 ---
@@ -831,7 +837,7 @@ Behind the title: the city with its traffic and a slow camera, with nothing tapp
 
 **The SocketCAN bridge belongs to the client** when the two are apart: a player wants `candump vcan0` on their own computer. The server may bridge as well, for real CAN hardware on the Pi.
 
-**Security.** Meant for a network one trusts. The server must still survive bad input: limits on message size, rate and number of clients, and no panic on nonsense. It isn't encrypted, so it shouldn't be put on the internet. The README must say so.
+**Security.** Meant for a network one trusts. The server must still survive bad input: limits on message size, rate and number of clients, and no panic on nonsense. *Since 2026-12-15 it's encrypted, and in an event the server proves itself; without an event it's still for trusted networks.*
 
 ### 15.3 M11: Capture the flag
 

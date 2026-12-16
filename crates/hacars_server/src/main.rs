@@ -47,11 +47,13 @@ An event's file looks like this. Only the name and the code are needed:
         ends: Some(\"2026-12-20 16:00 +01:00\"),
         computers: Some(4),                    // for each team at the same time
     )
+The server prints the complete code for new teams when it starts. The end of it makes sure that
+nobody else can pose as this server, so give people all of it, and not over the event's network.
 Every team that enters gets a code of its own, for its members and for coming back.
 For the same event with nobody in it, move its .standings.ron file away.
 
-Nothing is encrypted, and without an event there are no passwords. Use it on a network you trust, and
-don't make it reachable from the internet.
+The connections are encrypted. Without an event there are no passwords, and nothing proves that the
+server is the right one, so then use it on a network you trust.
 ";
 
 struct Args {
@@ -107,7 +109,13 @@ fn describe(event: &Event) -> String {
         Phase::Over => "over".into(),
     };
     let plan = event.plan();
-    format!("event \"{}\", {when}. Challenges: {}. Teams so far: {}", plan.name, plan.challenges.len(), event.players())
+    format!(
+        "event \"{}\", {when}. Challenges: {}. Teams so far: {}\ncode for new teams: {}",
+        plan.name,
+        plan.challenges.len(),
+        event.players(),
+        event.invitation()
+    )
 }
 
 /// Serves more and more teams until it's too much, and prints how each went.

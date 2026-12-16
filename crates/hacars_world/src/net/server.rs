@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::check::check;
+use super::secure::{self, Keys, Receiver};
 use super::{
     Hello, MAX_HELLO, MAX_TO_SERVER, Pass, SILENCE, ToClient, ToServer, UPDATE_EVERY, VERSION, clean_name, greet,
     greeted, read_message, write_message,
@@ -90,6 +91,8 @@ struct State {
 
 struct Shared {
     config: Config,
+    /// An event's, or new ones every time.
+    keys: Keys,
     missions: u64,
     stop: AtomicBool,
     state: Mutex<State>,
@@ -120,8 +123,10 @@ impl Server {
     pub fn start(listener: TcpListener, config: Config) -> io::Result<Self> {
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
+        let keys = config.event.as_ref().map_or_else(Keys::generate, |e| e.keys());
         let shared = Arc::new(Shared {
             config,
+            keys,
             missions: Campaign::fingerprint(),
             stop: AtomicBool::new(false),
             state: Mutex::default(),
@@ -290,20 +295,20 @@ fn serve(mut stream: TcpStream, me: &Connection) -> io::Result<()> {
     if version != VERSION {
         return Err(io::Error::other(format!("has version {version}, and this is {VERSION}")));
     }
-    let hello: Hello = read_message(&mut stream, MAX_HELLO)?;
+    let (mut out, mut incoming) = secure::accept(&stream, &shared.keys)?;
+    let hello: Hello = read_message(&mut incoming, MAX_HELLO)?;
     let Entered { ticket, pass, name, team, link, connection } = match enter(&hello, &stream, me) {
         Ok(entered) => entered,
         Err(why) => {
             std::thread::sleep(THINK_IT_OVER);
-            write_message(&mut stream, &ToClient::Refused(why.clone()))?;
+            write_message(&mut out, &ToClient::Refused(why.clone()))?;
             return Err(io::Error::other(why));
         }
     };
-    write_message(&mut stream, &ToClient::Welcome { ticket, pass })?;
+    write_message(&mut out, &ToClient::Welcome { ticket, pass })?;
 
     let over = AtomicBool::new(false);
     let result = std::thread::scope(|s| {
-        let mut out = stream.try_clone()?;
         let (over, updates) = (&over, Arc::clone(&link));
         s.spawn(move || {
             while !over.load(Ordering::Relaxed) && !shared.stop.load(Ordering::Relaxed) {
@@ -314,14 +319,14 @@ fn serve(mut stream: TcpStream, me: &Connection) -> io::Result<()> {
                 }
                 std::thread::sleep(UPDATE_EVERY.saturating_sub(began.elapsed()));
             }
-            let _ = out.shutdown(Shutdown::Both); // so that the reader ends too
+            out.shutdown(); // so that the reader ends too
         });
         // However this ends, the writer has to as well.
         let _end = OnDrop(|| {
             over.store(true, Ordering::Relaxed);
             let _ = stream.shutdown(Shutdown::Both);
         });
-        obey(&stream, &link, shared)
+        obey(&mut incoming, &link, shared)
     });
     {
         let mut state = shared.lock();
@@ -380,7 +385,7 @@ fn enter(hello: &Hello, stream: &TcpStream, me: &Connection) -> Result<Entered, 
         Some(Admission::Player(team) | Admission::New(team)) => team,
         None => clean_name(&hello.team).ok_or("A team name is needed.")?,
     };
-    let pass = |team: &str| event.and_then(|e| Some(Pass { team: team.into(), code: e.team_code(team)? }));
+    let pass = |team: &str| event.and_then(|e| Some(Pass { team: team.into(), code: e.complete(&e.team_code(team)?) }));
 
     let known = state.teams.get_mut(&team_name).map(|t| &mut t.places);
     if let Some(place) = known.and_then(|places| places.iter_mut().find(|p| Some(p.ticket) == hello.ticket)) {
@@ -448,11 +453,11 @@ fn enter(hello: &Hello, stream: &TcpStream, me: &Connection) -> Result<Entered, 
 }
 
 /// Does what the client says until it's gone.
-fn obey(mut stream: &TcpStream, link: &LocalLink, shared: &Shared) -> io::Result<Parting> {
+fn obey(incoming: &mut Receiver, link: &LocalLink, shared: &Shared) -> io::Result<Parting> {
     let mut allowance = BURST;
     let mut last = Instant::now();
     loop {
-        let message = match read_message(&mut stream, MAX_TO_SERVER) {
+        let message = match read_message(incoming, MAX_TO_SERVER) {
             Ok(message) => message,
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(Parting::Cut),
             Err(e) => return Err(e),

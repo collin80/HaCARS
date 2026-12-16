@@ -5,19 +5,21 @@
 //! connection is tried again by itself.
 
 use std::collections::VecDeque;
-use std::io::{self, BufReader};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::io;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::bridge::ClientBridges;
+use super::secure::{self, Receiver as Incoming, Sender as Outgoing};
 use super::smooth::Smoother;
 use super::{
     Hello, MAX_HELLO, MAX_TO_CLIENT, PING_EVERY, PORT, Pass, SILENCE, ToClient, ToServer, VERSION, greet, greeted,
     read_message, write_message,
 };
+use crate::event::split_code;
 use crate::link::{Command, Link, LinkStatus, Update};
 use crate::mission::data::Campaign;
 
@@ -35,7 +37,8 @@ pub struct Login {
     pub server: String,
     pub name: String,
     pub team: String,
-    /// Only for an event: its code to enter as a new team, or the team's own to join it.
+    /// Only for an event: its code to enter as a new team, or the team's own to join it. It
+    /// ends with the fingerprint of the only server that it's sent to.
     pub code: String,
 }
 
@@ -123,12 +126,12 @@ impl NetLink {
     /// Connects, and waits for the first update. The error is for the player to read.
     pub fn connect(login: Login, ifaces: Vec<String>) -> Result<Self, String> {
         let login = Login { server: with_port(&login.server), ..login };
-        let (ticket, pass, mut stream) = enter(&login, None, 0).map_err(|e| e.into_text())?;
+        let (ticket, pass, stream, mut incoming) = enter(&login, None, 0).map_err(|e| e.into_text())?;
         let login = match pass {
             Some(Pass { team, code }) => Login { team, code, ..login },
             None => login,
         };
-        let first = next_update(&mut stream).map_err(|e| format!("{} hung up: {e}", login.server))?;
+        let first = next_update(&mut incoming).map_err(|e| format!("{} hung up: {e}", login.server))?;
         let now = Instant::now();
         let mut smoother = Smoother::new(now);
         smoother.take(&first, now);
@@ -143,7 +146,7 @@ impl NetLink {
             let (shared, bridges) = (Arc::clone(&shared), Arc::clone(&bridges));
             std::thread::Builder::new()
                 .name("hacars-net".into())
-                .spawn(move || stay(&shared, &bridges, ticket, stream))
+                .spawn(move || stay(&shared, &bridges, ticket, (stream, incoming)))
                 .map_err(|e| e.to_string())?
         };
         Ok(Self { shared, bridges, thread: Some(thread) })
@@ -212,10 +215,20 @@ impl Failed {
     }
 }
 
-type Entered = (u64, Option<Pass>, BufReader<TcpStream>);
+type Entered = (u64, Option<Pass>, Outgoing, Incoming);
 
 pub(super) fn enter(login: &Login, ticket: Option<u64>, seen: u64) -> Result<Entered, Failed> {
     let server = &login.server;
+    let code = match login.code.trim() {
+        "" => None,
+        typed => Some(split_code(typed).ok_or_else(|| {
+            Failed::Refused(
+                "That code isn't complete. It ends with four groups of four letters, like ABCD-EFGH-JKLM-NPQR. \
+                 They make sure that this is the right server."
+                    .into(),
+            )
+        })?),
+    };
     let network = |e: io::Error| Failed::Network(format!("Can't reach {server}: {e}"));
     let mut tried = Err(io::Error::other("there's no such computer"));
     for address in server.to_socket_addrs().map_err(network)? {
@@ -238,18 +251,27 @@ pub(super) fn enter(login: &Login, ticket: Option<u64>, seen: u64) -> Result<Ent
         }
         None => return Err(Failed::Refused(format!("{server} isn't a HaCARs server."))),
     }
-    let Login { name, team, code, .. } = login.clone();
+    let (mut out, mut incoming, key) = secure::connect(&stream).map_err(network)?;
+    // Before anything is said that another server could use.
+    if code.as_ref().is_some_and(|(_, fingerprint)| *fingerprint != secure::fingerprint(&key)) {
+        // Trying again may help: the right one could be back by then.
+        return Err(Failed::Network(format!(
+            "{server} isn't the server that this code is for, so it wasn't sent. Check both. If they're right, \
+             somebody may be pretending to be the server: tell the organizers."
+        )));
+    }
+    let Login { name, team, .. } = login.clone();
+    let code = code.map(|(code, _)| code).unwrap_or_default();
     let hello = Hello { missions: Campaign::fingerprint(), name, team, code, ticket, seen };
-    write_message(&mut stream, &hello).map_err(network)?;
-    let mut stream = BufReader::new(stream);
-    match read_message(&mut stream, MAX_HELLO).map_err(network)? {
-        ToClient::Welcome { ticket, pass } => Ok((ticket, pass, stream)),
+    write_message(&mut out, &hello).map_err(network)?;
+    match read_message(&mut incoming, MAX_HELLO).map_err(network)? {
+        ToClient::Welcome { ticket, pass } => Ok((ticket, pass, out, incoming)),
         ToClient::Refused(why) => Err(Failed::Refused(why)),
         ToClient::Update(_) => Err(Failed::Refused("The server said something unexpected.".into())),
     }
 }
 
-fn next_update(stream: &mut BufReader<TcpStream>) -> io::Result<Update> {
+fn next_update(stream: &mut Incoming) -> io::Result<Update> {
     match read_message(stream, MAX_TO_CLIENT)? {
         ToClient::Update(update) => Ok(*update),
         _ => Err(io::Error::other("it said something unexpected")),
@@ -257,9 +279,9 @@ fn next_update(stream: &mut BufReader<TcpStream>) -> io::Result<Update> {
 }
 
 /// Keeps the connection, and makes it again when it's lost.
-fn stay(shared: &Shared, bridges: &ClientBridges, mut ticket: u64, mut stream: BufReader<TcpStream>) {
+fn stay(shared: &Shared, bridges: &ClientBridges, mut ticket: u64, mut streams: (Outgoing, Incoming)) {
     loop {
-        talk(shared, bridges, stream);
+        talk(shared, bridges, streams);
         {
             let mut state = shared.lock();
             if state.closing {
@@ -270,7 +292,7 @@ fn stay(shared: &Shared, bridges: &ClientBridges, mut ticket: u64, mut stream: B
             state.status = LinkStatus::Lost { server, team };
         }
         let lost = Instant::now();
-        stream = loop {
+        streams = loop {
             std::thread::sleep(RETRY_EVERY);
             let (closing, seen) = {
                 let state = shared.lock();
@@ -280,9 +302,9 @@ fn stay(shared: &Shared, bridges: &ClientBridges, mut ticket: u64, mut stream: B
                 return;
             }
             let why = match enter(&shared.login, Some(ticket), seen) {
-                Ok((new, _, stream)) => {
+                Ok((new, _, out, incoming)) => {
                     ticket = new;
-                    break stream;
+                    break (out, incoming);
                 }
                 Err(Failed::Refused(why)) => why,
                 Err(Failed::Network(_)) if lost.elapsed() < GIVE_UP => continue,
@@ -295,15 +317,14 @@ fn stay(shared: &Shared, bridges: &ClientBridges, mut ticket: u64, mut stream: B
 }
 
 /// Sends and receives until the connection is gone.
-fn talk(shared: &Shared, bridges: &ClientBridges, mut stream: BufReader<TcpStream>) {
-    let Ok(out) = stream.get_ref().try_clone() else { return };
+fn talk(shared: &Shared, bridges: &ClientBridges, (mut out, mut incoming): (Outgoing, Incoming)) {
     let over = Mutex::new(false);
     std::thread::scope(|s| {
         s.spawn(|| {
-            send_all(shared, &out, &over);
-            let _ = out.shutdown(Shutdown::Both); // so that the reader ends too
+            send_all(shared, &mut out, &over);
+            out.shutdown(); // so that the reader ends too
         });
-        while let Ok(update) = next_update(&mut stream) {
+        while let Ok(update) = next_update(&mut incoming) {
             bridges.forward(&update);
             take(shared, update);
         }
@@ -312,7 +333,7 @@ fn talk(shared: &Shared, bridges: &ClientBridges, mut stream: BufReader<TcpStrea
     });
 }
 
-fn send_all(shared: &Shared, mut out: &TcpStream, over: &Mutex<bool>) {
+fn send_all(shared: &Shared, out: &mut Outgoing, over: &Mutex<bool>) {
     let mut pinged = Instant::now();
     loop {
         let messages = {
@@ -329,7 +350,7 @@ fn send_all(shared: &Shared, mut out: &TcpStream, over: &Mutex<bool>) {
             ping.into_iter().chain(state.outbox.pop_front()).collect::<Vec<_>>()
         };
         for message in messages {
-            if *over.lock().unwrap_or_else(|e| e.into_inner()) || write_message(&mut out, &message).is_err() {
+            if *over.lock().unwrap_or_else(|e| e.into_inner()) || write_message(out, &message).is_err() {
                 return;
             }
             if matches!(message, ToServer::Bye) {

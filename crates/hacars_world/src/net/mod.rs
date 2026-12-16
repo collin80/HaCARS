@@ -3,14 +3,18 @@
 //! The [`server`] keeps one session for each team. A [`client`] is a
 //! [`Link`](crate::link::Link) to one of them, so the game can't tell the difference.
 //!
-//! Both begin by sending [`MAGIC`] and the [`VERSION`]. After that come messages: four
-//! bytes of length, then the message in postcard's format. It isn't encrypted, and
-//! whoever knows a team's name can join it, so it's for networks one trusts.
+//! Both begin by sending [`MAGIC`] and the [`VERSION`]. After that everything is encrypted
+//! (see [`secure`]). In there go messages: four bytes of length, then the message in
+//! postcard's format.
+//!
+//! Outside of events, whoever knows a team's name can join it, and nothing proves that a
+//! server is the right one.
 
 pub mod bridge;
 pub mod check;
 pub mod client;
 pub mod load;
+pub mod secure;
 pub mod server;
 mod smooth;
 pub mod web;
@@ -28,7 +32,7 @@ pub const PORT: u16 = 7228;
 
 const MAGIC: [u8; 6] = *b"HaCARs";
 /// Goes up whenever a message changes, or anything a message is made of.
-pub const VERSION: u16 = 10;
+pub const VERSION: u16 = 11;
 
 /// The longest messages taken. The save and a replay go up, the traffic comes down.
 const MAX_TO_SERVER: u32 = 8 << 20;
@@ -52,7 +56,8 @@ struct Hello {
     missions: u64,
     name: String,
     team: String,
-    /// What lets one into an event: its code for a new team, or the team's own.
+    /// What lets one into an event: its code for a new team, or the team's own. (Without the
+    /// fingerprint, which the client has checked by now.)
     code: String,
     /// From the last [`ToClient::Welcome`], to get back in as the same client, and how far
     /// it got in the traffic ([`Update::seen`]).
@@ -60,7 +65,8 @@ struct Hello {
     seen: u64,
 }
 
-/// Lets one back into an event, even if the server has been restarted.
+/// Lets one back into an event, even if the server has been restarted. The code has the
+/// server's fingerprint in it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Pass {
     team: String,

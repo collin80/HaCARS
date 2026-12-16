@@ -130,10 +130,12 @@ Or choose "Join a server" on the title screen. Whoever names the same team plays
 
 ```sh
 cargo run --release -p hacars_server -- --event cup.ron --teams 16 --clients 64 --web 8080
-cargo run --release -p hacars -- --connect pi.local --name Ann --team Red --code kestrel
+cargo run --release -p hacars -- --connect pi.local --name Ann --team Red --code KESTREL-ABCD-EFGH-JKLM-NPQR
 ```
 
-A new team enters with the event's code and gets a code of its own. Teammates join with that one, and it's the way back in from any computer. The first team to solve a challenge gets 10% more for it. The server keeps the points, in `cup.standings.ron` next to the event's file, so a restart or a power cut loses none. That file also has every team's code, in case one is forgotten, and the number all answers follow from, so keep it to yourself. The times go by the server's clock, so check it on a Pi without a network.
+When it starts, the server prints the complete code for new teams: yours, and four groups of letters that belong to this server's key. Hand out all of it, on paper or on the projector rather than over the event's network. The game sends a code only to the server that has this key, so nobody can pose as the server to collect codes.
+
+A new team enters with the event's code and gets a code of its own. Teammates join with that one, and it's the way back in from any computer. The first team to solve a challenge gets 10% more for it. The server keeps the points, in `cup.standings.ron` next to the event's file, so a restart or a power cut loses none. That file also has every team's code, in case one is forgotten (the same four groups go behind it), the server's private key, and the number all answers follow from, so keep it to yourself. If it's moved away, a new key is made and the old codes stop working. The times go by the server's clock, so check it on a Pi without a network.
 
 The **leaderboard** is a window in the game. With `--web 8080` the server also shows it as a web page, at `http://pi.local:8080/`, for a projector or a phone. It keeps itself up to date. With the same points, the team that had them first is ahead.
 
@@ -148,7 +150,7 @@ scripts/install-server.sh --measure pi@pi.local   # only find out how many teams
 
 `hacars_server --measure` does the same on any computer: it serves more and more teams of its own until it can't keep up. The server takes 8 teams and 32 players unless told otherwise (`--teams`, `--clients`). A Raspberry Pi 4 keeps up with that many even if all of them run six taps at 4x speed, and with about 16 teams of two that play as usual; `scripts/hacars-server.service` says how to change that for the service. A small desktop computer with a Ryzen 5 PRO 2400GE (4 cores) keeps up with 32 of the heaviest teams, or at least 64 usual ones; `--teams 32 --clients 128` suits it. `journalctl -u hacars-server` shows who comes and goes.
 
-**Use it only on a network you trust.** Nothing is encrypted, there are no passwords, and anyone who can reach the server can join any team. Don't make it reachable from the internet.
+**Safety.** Everything between the game and the server is encrypted, with the [Noise protocol](https://noiseprotocol.org/). In an event the codes also prove that the server is the right one. Without an event there are no passwords: anyone who can reach the server can join any team, and somebody in control of the network could pose as the server, so use it only on a network you trust. The leaderboard's web page isn't encrypted. It only shows what everybody may see, but on a hostile network somebody could show a false one; the one in the game is safe.
 
 ## Headless tools
 

@@ -161,8 +161,7 @@ fn play(address: &str, team: usize, client: usize, load: Load, stage: &Stage) ->
         team: format!("Team {team}"),
         code: String::new(),
     };
-    let (_, _, mut stream) = enter(&login, None, 0).map_err(|e| io::Error::other(e.into_text()))?;
-    let mut out = stream.get_ref().try_clone()?;
+    let (_, _, mut out, mut incoming) = enter(&login, None, 0).map_err(|e| io::Error::other(e.into_text()))?;
     let mut send = |message| write_message(&mut out, &message);
     let order = |command| ToServer::Command(Box::new(command));
     if client == 0 {
@@ -175,7 +174,7 @@ fn play(address: &str, team: usize, client: usize, load: Load, stage: &Stage) ->
     let mut pinged = Instant::now();
     let mut seen = Seen::default();
     while !stage.over.load(Ordering::Relaxed) {
-        let bytes = read_bytes(&mut stream, MAX_TO_CLIENT)?;
+        let bytes = read_bytes(&mut incoming, MAX_TO_CLIENT)?;
         let ToClient::Update(update) = parse(&bytes)? else { return Err(io::Error::other("that's not an update")) };
         let now = Instant::now();
         if pinged.elapsed() >= PING_EVERY {
