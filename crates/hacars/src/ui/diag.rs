@@ -68,8 +68,35 @@ fn hex_field(ui: &mut Ui, text: &mut String, width: f32, hint: &str) {
     ui.add(egui::TextEdit::singleline(text).desired_width(width).hint_text(hint).font(egui::TextStyle::Monospace));
 }
 
-/// `update`: the player has the maker's update for the Lanner's cluster.
+/// What the conversation gets at least, if the tab has twice that: about seven lines.
+const LOG_HEIGHT: f32 = 150.0;
+/// The line between the controls and the conversation, with the space around it.
+const DIVIDER: f32 = 16.0;
+
+/// How high the controls may be in a tab of this height, so that the answers stay in sight.
+fn controls_height(tab: f32) -> f32 {
+    let tab = (tab - DIVIDER).max(0.0);
+    tab - LOG_HEIGHT.min(tab / 2.0)
+}
+
+/// The controls, and below them the conversation. `update`: the player has the maker's update for the Lanner's cluster.
 pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, update: bool, cmds: &mut Vec<TxCommand>) {
+    let most = controls_height(ui.available_height());
+    ui.scope(|ui| {
+        // A scroll bar that's always there shows that there are more controls.
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        egui::ScrollArea::vertical()
+            .id_salt("uds-controls")
+            .max_height(most)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| controls(ui, latest, state, update, cmds));
+    });
+    ui.separator();
+    conversation(ui, latest);
+}
+
+fn controls(ui: &mut Ui, latest: &Latest, state: &mut UiState, update: bool, cmds: &mut Vec<TxCommand>) {
     ui.label("Ask an ECU questions. It only speaks when spoken to, and long answers arrive in pieces (ISO-TP).");
     let d = &mut state.diag;
     let mut ask = |request: Vec<u8>| cmds.push(TxCommand::Diag(DiagCommand::Request(d.target, request)));
@@ -235,8 +262,11 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, updat
             }
         });
     });
-    ui.separator();
-    egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+}
+
+fn conversation(ui: &mut Ui, latest: &Latest) {
+    let area = egui::ScrollArea::vertical().id_salt("uds-log").min_scrolled_height(0.0);
+    area.auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
         if latest.diag_log.is_empty() {
             ui.weak("Nothing said yet. Reading the VIN (F190) is a good first question.");
         }
@@ -261,6 +291,15 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, updat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_answers_keep_their_room() {
+        for tab in [0.0, 10.0, 100.0, 250.0, 400.0, 900.0] {
+            let controls = controls_height(tab);
+            let log = tab - DIVIDER - controls;
+            assert!(controls >= 0.0 && (tab < DIVIDER || log >= controls.min(LOG_HEIGHT)), "{tab}: {controls}, {log}");
+        }
+    }
 
     #[test]
     fn hex_input() {

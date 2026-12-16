@@ -596,6 +596,7 @@ hacars/
   - `net::VERSION` is 8.
   - **For the next step, events on the server:** a client still brings its own save to a `Start`, so it could bring points and drop waits. The save also has `makes_seed`, from which all answers can be worked out. In an event the server has to keep both to itself. The hints are in the program too, for anybody to read without paying.
 - **2026-12-15: key combinations are no longer taken for the game's keys.** Ctrl+C to copy also switched the camera. The game's systems now read `GameKeys` (`controls.rs`), which leaves out keys pressed while Ctrl, Alt or Super is held. A key that was down before stays down, so copying doesn't take the foot off the throttle. **New shortcuts should read `GameKeys`**, not Bevy's `ButtonInput<KeyCode>`.
+- **2026-12-15: the UDS console's answers stay in sight.** They got what its buttons left over, which was nothing when the mission card was large. Now the conversation's room is set aside first (`controls_height` in `ui/diag.rs`), the buttons scroll when they don't fit, and the mission card gives way while the tab is open (`UDS_HEIGHT`), without forgetting the size the player gave it. Looked at at the normal and the largest text size and the card at 50, 70 and 85%.
 
 ---
 

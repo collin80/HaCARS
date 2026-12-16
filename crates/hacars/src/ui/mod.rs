@@ -68,6 +68,9 @@ impl Plugin for UiPlugin {
     }
 }
 
+/// What the tools below the mission card get at least while the UDS console is open.
+const UDS_HEIGHT: f32 = 480.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Ids,
@@ -277,7 +280,9 @@ fn draw_ui(
             let height = ui.available_height();
             // The sandbox has little to say.
             let share = if game.sandbox() { state.card_fraction.min(0.2) } else { state.card_fraction };
-            let card = (height * share).max(40.0);
+            // The UDS console has many controls, and the answers below them need room too.
+            let most = if state.tab == Tab::Uds { (height - UDS_HEIGHT).max(height * 0.35) } else { height };
+            let card = (height * share).min(most).max(40.0);
             ui.allocate_ui(egui::Vec2::new(ui.available_width(), card), |ui| {
                 ui.set_height(card);
                 mission::mission_card(ui, card, game, state, &capture, &latest, &mut focus, &notes);
@@ -288,7 +293,9 @@ fn draw_ui(
             ui.painter().hline(handle.x_range(), handle.center().y, egui::Stroke::new(2.0, stroke));
             let drag = drag.on_hover_cursor(egui::CursorIcon::ResizeVertical);
             if drag.dragged() {
-                state.card_fraction = (state.card_fraction + drag.drag_delta().y / height).clamp(0.08, 0.85);
+                // From where it's drawn, or it wouldn't follow the pointer at first.
+                let from = state.card_fraction.min(most / height);
+                state.card_fraction = (from + drag.drag_delta().y / height).clamp(0.08, 0.85);
             }
             fleet::tap_switcher(ui, &latest, &mut focus, &mut notes, &mut world_commands);
             tap_panel(ui, &latest, &mut capture, state, game, &mut clear, &mut tx_commands);
