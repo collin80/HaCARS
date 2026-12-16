@@ -108,7 +108,7 @@ pub(super) fn title_screen(
             Err(e) => game.notice = Some(format!("Saving isn't possible: {e}")),
         }
     }
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape) && !i.modifiers.ctrl && !i.modifiers.alt) {
         if *settings_open {
             *settings_open = false;
         } else {

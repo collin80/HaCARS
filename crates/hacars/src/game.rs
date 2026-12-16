@@ -511,7 +511,7 @@ fn turn_wheel(deg: f64, turn: f64, v: f64, dt: f64) -> f64 {
 }
 
 fn driver_keys(
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<crate::controls::GameKeys>,
     egui: Res<EguiWantsInput>,
     time: Res<Time>,
     latest: Res<Latest>,

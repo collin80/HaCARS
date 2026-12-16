@@ -21,6 +21,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::input::EguiWantsInput;
 
+use crate::controls::GameKeys;
 use crate::game::Game;
 use crate::scene::{heading_rotation, world};
 use crate::sim::world::CarId;
@@ -133,7 +134,7 @@ const PICK_RADIUS: f32 = 28.0;
 #[allow(clippy::too_many_arguments)]
 fn pick(
     buttons: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<GameKeys>,
     egui: Res<EguiWantsInput>,
     latest: Res<Latest>,
     mut focus: ResMut<Focus>,
@@ -198,7 +199,7 @@ fn update_camera(
     focus: Res<Focus>,
     game: Res<Game>,
     mut rig: ResMut<CameraRig>,
-    keys: Res<ButtonInput<KeyCode>>,
+    keys: Res<GameKeys>,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,

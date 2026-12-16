@@ -595,6 +595,7 @@ hacars/
   - The workshop's tester asked every car for Kestrel's setting `0300`. It now asks for the car's own.
   - `net::VERSION` is 8.
   - **For the next step, events on the server:** a client still brings its own save to a `Start`, so it could bring points and drop waits. The save also has `makes_seed`, from which all answers can be worked out. In an event the server has to keep both to itself. The hints are in the program too, for anybody to read without paying.
+- **2026-12-15: key combinations are no longer taken for the game's keys.** Ctrl+C to copy also switched the camera. The game's systems now read `GameKeys` (`controls.rs`), which leaves out keys pressed while Ctrl, Alt or Super is held. A key that was down before stays down, so copying doesn't take the foot off the throttle. **New shortcuts should read `GameKeys`**, not Bevy's `ButtonInput<KeyCode>`.
 
 ---
 
