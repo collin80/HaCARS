@@ -579,6 +579,12 @@ hacars/
   - *Locked up*, after *Speedometer*: drive the Sparrow, stand on the brake, and read the car's own speed during the skid: 0, while the radar gun says otherwise. A new kind of check, `Check::Drive(Feat)`, watches what the driver really does (`Feat::LockWheels`); a `Cause` goal only counts forged effects.
   - *Rescue mode*, after *Gauge lies*: the body module now unlocks the doors and switches on the hazards when it hears 5 g or more from the accelerometer, and keeps them so until the car is in Park (`VehicleOutputs::crashed`), or the next speed frame would lock them again. The player finds `1B0`'s signal and sends one forged crash to a moving car. The Merlin's gateway doesn't route `1B0` to its body bus, so there it can't happen; the Lanner's accelerometer is in its signed `0B2`.
   - Codex: *Wheel speed* and *Crash unlock*. Tests play both by their hints over six seeds; driving never comes near a crash. `net::VERSION` is 7.
+- **2026-12-15: M6: CAN FD checked over a live vcan**, on the Lanner's Drive bus, with can-utils, the kernel's ISO-TP, cantools and a Python script with a CRC and CMAC of its own.
+  - 20 seconds of driving are 5000 frames of 16, 32 and 64 bytes. `candump` shows all of them, unchanged and in order. It writes `##5` where `hacars-cli` writes `##1`, because it includes the flag for "this is FD"; `parse_frame` reads both.
+  - cantools loads the exported DBC, knows which messages are FD and decodes the speed. All 5000 CRCs are right.
+  - The VIN and the cluster's network key can be read with `isotpsend` and `isotprecv` (`-L 72:64:1`). With that key, forged speed and indicator frames from outside are believed. With a wrong key the speed is refused.
+  - After a forged flood the real frames are refused for a few seconds, until their counter has caught up with the forged one.
+  - Not checked live: the Body and Media buses, and diagnostics from the classic bus through the gateway. They need `vcan1` and `vcan2`.
 
 ---
 
@@ -638,7 +644,7 @@ Comes after the Fleet act and introduces current automotive practice (all fictio
 ### Status and remaining work (M6)
 The **attack half** of Act 5 is built and playable (see the 2026-12-12 log entry): four parked Lanner missions from reading a 64-byte FD frame to forging an authenticated one, ending at the leaked key. What follows is the **defender finale**, where the player switches sides and hardens the car against their own Acts 2–5 attacks, as `STORY.md` describes. Decided direction: the full finale including flashing, and attacks that are *demonstrably refused* rather than merely a config read-back.
 
-**Done (2026-12-12):** the vertical slice: RoutineControl, key rotation, `Resist`, *New locks* and its tests; then the close-the-leak setting, `KeyReadRefused` and *Shut the hatch*; then flashing, *Signed off* and the `secure-programming` Codex entry. **Left for M6:** checking CAN FD over a live vcan, on Linux.
+**Done (2026-12-12):** the vertical slice: RoutineControl, key rotation, `Resist`, *New locks* and its tests; then the close-the-leak setting, `KeyReadRefused` and *Shut the hatch*; then flashing, *Signed off* and the `secure-programming` Codex entry. CAN FD over a live vcan was checked on 2026-12-15, the last thing left for M6.
 
 **Phase 1 — sim foundations (`can_core` + `vehicle_sim`).**
 - **RoutineControl (`0x31`)** in `can_core::uds` (`routine_request`, `describe`) and `diag.rs`, gated on extended session + unlock.
@@ -726,7 +732,7 @@ Each step can be built and committed on its own.
 - **John resigns.** The lab's new disclosure policy is the last thing he does there.
 - **The player decides whether to tell Brandt that Hilda has made contact.** The answer is kept in the saved progress. It changes later lines, never a puzzle, a hint or which missions open.
 
-**Not in M7:** challenge modes, daily seeds, DBC import and door animations. Packaging is M8. Checking CAN FD over a live vcan is still M6 and needs Linux.
+**Not in M7:** challenge modes, daily seeds, DBC import and door animations. Packaging is M8.
 
 ---
 

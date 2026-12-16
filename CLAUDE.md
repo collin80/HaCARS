@@ -16,7 +16,7 @@ scripts/install-server.sh pi@pi.local          # cross-build for a Pi and instal
 cargo test --workspace
 cargo test -p hacars_world act4                # tests whose path contains "act4"
 cargo test -p vehicle_sim --test gateway       # one integration test file
-cargo test -p hacars_world vcan -- --ignored   # the game's bridge and a network client's, live (vcan0, can-utils)
+cargo test -p hacars_world vcan -- --ignored --test-threads=1   # the game's bridge and a network client's, live (vcan0, can-utils)
 cargo test -p can_bridge -- --ignored          # live vcan tests (needs scripts/setup-vcan.sh, which uses sudo)
 cargo test -p hacars_world traffic_report -- --ignored --nocapture   # traffic statistics, for tuning
 

@@ -347,7 +347,7 @@ mod tests {
     }
 
     /// The real bridge, end to end. Needs vcan0 (`scripts/setup-vcan.sh`) and
-    /// can-utils: `cargo test -p hacars_world vcan -- --ignored --nocapture`.
+    /// can-utils: `cargo test -p hacars_world vcan -- --ignored --nocapture --test-threads=1`.
     /// cangen floods "left indicator" while the game's own traffic goes out.
     #[test]
     #[ignore]
