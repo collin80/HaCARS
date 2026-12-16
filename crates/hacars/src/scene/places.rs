@@ -232,6 +232,7 @@ pub fn country(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
         }
         if index.clearance(x + 8.0, y - 3.0) > 11.0 {
             barn(land, world(x + 8.0, y - 3.0, 0.0));
+            city.note(world(x + 11.0, y - 3.0, 0.0), (20.0, 10.0, 8.0), false);
             let silo = world(x + 18.5, y - 1.0, 0.0);
             land.barn_roofs.prism(silo, 2.2, 2.2, 9.0, 12);
             land.barn_roofs.prism(silo + Vec3::Y * 9.0, 2.3, 0.0, 1.6, 12);
@@ -316,6 +317,7 @@ fn barn(land: &mut Land, base: Vec3) {
 
 fn steeple(city: &mut CityParts, base: Vec3) {
     let white = 2; // in the houses' palette
+    city.note(base - Vec3::X * 2.5, (20.0, 9.0, 13.0), false);
     let walls = &mut city.houses[white];
     walls.cuboid(base, Vec3::new(15.0, 6.0, 8.0), 0.0);
     walls.hull(base, &[(-4.0, 6.0, 7.5), (4.0, 6.0, 7.5), (0.0, 9.6, 7.5)]);

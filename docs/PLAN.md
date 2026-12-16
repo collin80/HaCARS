@@ -626,6 +626,11 @@ hacars/
   - The repository has the file, so this holds only as long as players can't read it. If it becomes public, events need hints of their own.
   - `net::VERSION` is 12.
   - **Next: a trial with a few people**, on a Pi. That's the last step.
+- **2026-12-15: billboards** along the expressways and on some buildings, with twelve made-up ads.
+  - The ads are text and simple shapes in `scene/billboards.ron`, painted at startup with the font egui brings along. To change the jokes, change that file. A test checks that the text fits.
+  - Signs on posts stand beside expressways where there's room. Those on walls go where the most drivers look at them, with no building in between; Market Ave counts most, because missions begin there.
+  - Nothing else in a city has moved: spots are chosen after the buildings, with dice of their own. Trees are now drawn last, and only those right in front of a sign are left out.
+  - The sun stands nearly overhead, so upright signs looked dim. Their material is brighter than white by day, and lit after dark.
 
 ---
 

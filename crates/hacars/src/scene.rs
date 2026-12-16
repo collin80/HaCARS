@@ -1,6 +1,6 @@
 //! The static world, built from the road network whenever there's a new one: ground and
 //! harbour, streets and junctions, the expressway, markings, traffic lights,
-//! buildings, trees and street lights.
+//! buildings, trees, street lights and billboards.
 //!
 //! No asset files: the ground's textures are drawn in code (`surfaces.rs`), and everything is primitives, merged into one mesh per
 //! material, so a modest integrated GPU draws the whole city in a couple of
@@ -28,9 +28,11 @@ use crate::sim::roads::{
 };
 use crate::sync::{FrameSet, Latest, NetRes};
 
+mod billboards;
 mod places;
 mod surfaces;
 
+use billboards::{Billboards, Built, Sites};
 use surfaces::Surfaces;
 
 const HALF_LANE: f64 = LANE_WIDTH / 2.0;
@@ -61,7 +63,7 @@ pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (spawn_sun, surfaces::draw_surfaces))
+        app.add_systems(Startup, (spawn_sun, surfaces::draw_surfaces, billboards::paint_billboards))
             .add_systems(Update, build_city().in_set(FrameSet::Start).after(crate::game::follow))
             .add_systems(Update, update_traffic_lights.in_set(FrameSet::Apply));
     }
@@ -282,6 +284,13 @@ impl MeshParts {
         }
         // (u, v) spans the panel with u × v along the normal: counter-clockwise from outside.
         self.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+    }
+
+    /// A panel with a picture on it.
+    fn picture(&mut self, centre: Vec3, normal: Vec3, width: f32, height: f32) {
+        self.panel(centre, normal, width, height);
+        let first = self.uvs.len() - 4;
+        self.uvs[first..].copy_from_slice(&[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
     }
 
     /// An upright eight-sided plate, such as a stop sign's.
@@ -867,6 +876,16 @@ struct CityParts {
     trunks: MeshParts,
     conifers: MeshParts,
     broadleaves: MeshParts,
+    /// Where the buildings are, and the trees, which are drawn once the billboards are up.
+    built: Vec<Built>,
+    trees: Vec<Tree>,
+}
+
+struct Tree {
+    base: Vec3,
+    scale: f32,
+    /// The radius of its crown, if it has leaves.
+    crown: Option<f32>,
 }
 
 const FLOOR: f32 = 3.3;
@@ -948,6 +967,7 @@ impl CityParts {
             0..=2 => Facade::Ribbon,
             _ => Facade::Punched,
         };
+        self.note(base, (w, d, h), facade != Facade::Curtain);
         let size = Vec3::new(w, h, d);
         let mut start = 0.6;
         if facade == Facade::Curtain {
@@ -1006,6 +1026,7 @@ impl CityParts {
     fn house(&mut self, rng: &mut SimRng, base: Vec3, (w, d): (f32, f32), colour: usize) {
         let (w, d) = if d > w { (d, w) } else { (w, d) };
         let h = 3.2 + rng.below(2) as f32 * FLOOR;
+        self.note(base, (w, d, h), false);
         self.houses[colour].cuboid(base, Vec3::new(w, h, d), 0.0);
         let rise = d * 0.32;
         let overhang = 0.45;
@@ -1036,16 +1057,32 @@ impl CityParts {
         self.frame.panel(base - Vec3::Z * (d / 2.0 + 0.04) + Vec3::new(-w * 0.2, 1.05, 0.0), Vec3::NEG_Z, 1.0, 2.1);
     }
 
+    /// Remembers that something stands here.
+    fn note(&mut self, base: Vec3, (w, d, h): (f32, f32, f32), plain: bool) {
+        let [x, z, w, d, height] = [base.x, base.z, w, d, h].map(f64::from);
+        self.built.push(Built { at: (x, -z), size: (w, d), height, plain });
+    }
+
     fn tree(&mut self, rng: &mut SimRng, base: Vec3) {
         let scale = 0.8 + rng.next_f64() as f32 * 0.5;
-        if rng.below(2) == 0 {
-            self.trunks.prism(base, 0.22, 0.17, 2.0 * scale, 5);
-            self.conifers.prism(base + Vec3::Y * 1.5 * scale, 1.9 * scale, 0.0, 3.6 * scale, 7);
-            self.conifers.prism(base + Vec3::Y * 3.4 * scale, 1.4 * scale, 0.0, 3.0 * scale, 7);
-        } else {
+        let crown = (rng.below(2) != 0).then(|| (1.6 + rng.next_f64() as f32 * 0.6) * scale);
+        self.trees.push(Tree { base, scale, crown });
+    }
+
+    /// Draws the trees, but for those that would hide a billboard.
+    fn plant_trees(&mut self, sites: &Sites) {
+        for Tree { base, scale, crown } in std::mem::take(&mut self.trees) {
+            if sites.hidden_by(f64::from(base.x), f64::from(-base.z)) {
+                continue;
+            }
+            let Some(r) = crown else {
+                self.trunks.prism(base, 0.22, 0.17, 2.0 * scale, 5);
+                self.conifers.prism(base + Vec3::Y * 1.5 * scale, 1.9 * scale, 0.0, 3.6 * scale, 7);
+                self.conifers.prism(base + Vec3::Y * 3.4 * scale, 1.4 * scale, 0.0, 3.0 * scale, 7);
+                continue;
+            };
             self.trunks.prism(base, 0.25, 0.18, 2.6 * scale, 5);
             let c = base + Vec3::Y * 2.0 * scale;
-            let r = (1.6 + rng.next_f64() as f32 * 0.6) * scale;
             self.broadleaves.prism(c, r * 0.55, r, r * 0.55, 7);
             self.broadleaves.prism(c + Vec3::Y * r * 0.55, r, r * 0.85, r * 0.6, 7);
             self.broadleaves.prism(c + Vec3::Y * r * 1.15, r * 0.85, 0.0, r * 0.75, 7);
@@ -1104,29 +1141,24 @@ fn fill_blocks(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
     }
 }
 
-fn spawn_city(
-    mut commands: Commands,
-    net: Res<NetRes>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    surfaces: Res<Surfaces>,
-) {
-    let net = &net.0;
-    let index = RoadIndex::new(net);
+/// The colours of walls, and of houses.
+const PALETTE: [(f32, f32, f32); 6] = [
+    (0.70, 0.68, 0.64),
+    (0.55, 0.57, 0.60),
+    (0.78, 0.72, 0.60),
+    (0.45, 0.47, 0.52),
+    (0.66, 0.55, 0.48),
+    (0.82, 0.82, 0.80),
+];
+const HOUSE_PALETTE: [(f32, f32, f32); 5] =
+    [(0.86, 0.80, 0.64), (0.62, 0.34, 0.27), (0.90, 0.90, 0.87), (0.66, 0.74, 0.78), (0.80, 0.66, 0.52)];
+
+/// What stands between the roads of a city, whatever its type.
+fn fill_city(net: &RoadNetwork, index: &RoadIndex) -> (CityParts, places::Land) {
     let mut rng = SimRng::new(0xC17E);
-    let palette = [
-        (0.70, 0.68, 0.64),
-        (0.55, 0.57, 0.60),
-        (0.78, 0.72, 0.60),
-        (0.45, 0.47, 0.52),
-        (0.66, 0.55, 0.48),
-        (0.82, 0.82, 0.80),
-    ];
-    let house_palette =
-        [(0.86, 0.80, 0.64), (0.62, 0.34, 0.27), (0.90, 0.90, 0.87), (0.66, 0.74, 0.78), (0.80, 0.66, 0.52)];
     let mut city = CityParts {
-        walls: palette.iter().map(|_| MeshParts::default()).collect(),
-        houses: house_palette.iter().map(|_| MeshParts::default()).collect(),
+        walls: PALETTE.iter().map(|_| MeshParts::default()).collect(),
+        houses: HOUSE_PALETTE.iter().map(|_| MeshParts::default()).collect(),
         ..default()
     };
 
@@ -1134,11 +1166,28 @@ fn spawn_city(
     // These have dice of their own, by place. In the harbor city every number always had the same.
     let mut own = SimRng::new(0xC17F ^ (net.grid.0.to_bits() ^ net.grid.3.to_bits().rotate_left(17)));
     match net.kind {
-        CityType::Harbor => fill_blocks(net, &index, &mut rng, &mut city),
-        CityType::Crossing => fill_blocks(net, &index, &mut own, &mut city),
-        CityType::Suburbs => places::suburbs(net, &index, &mut own, &mut city, &mut land),
-        CityType::Country => places::country(net, &index, &mut own, &mut city, &mut land),
+        CityType::Harbor => fill_blocks(net, index, &mut rng, &mut city),
+        CityType::Crossing => fill_blocks(net, index, &mut own, &mut city),
+        CityType::Suburbs => places::suburbs(net, index, &mut own, &mut city, &mut land),
+        CityType::Country => places::country(net, index, &mut own, &mut city, &mut land),
     }
+    (city, land)
+}
+
+fn spawn_city(
+    mut commands: Commands,
+    net: Res<NetRes>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    surfaces: Res<Surfaces>,
+    billboards: Res<Billboards>,
+) {
+    let net = &net.0;
+    let index = RoadIndex::new(net);
+    let (mut city, land) = fill_city(net, &index);
+    let sites = Sites::new(net, &index, &city.built);
+    city.plant_trees(&sites);
+    sites.spawn(net, &mut commands, &mut meshes, &mut materials, &billboards);
     land.spawn(&mut commands, &mut meshes, &mut materials, &surfaces);
 
     // Street lights along the right-hand pavement, and along the expressway.
@@ -1196,7 +1245,7 @@ fn spawn_city(
         }
     }
 
-    for (parts, &(r, g, b)) in city.walls.into_iter().zip(&palette).chain(city.houses.into_iter().zip(&house_palette)) {
+    for (parts, &(r, g, b)) in city.walls.into_iter().zip(&PALETTE).chain(city.houses.into_iter().zip(&HOUSE_PALETTE)) {
         let m = flat(&mut materials, Color::srgb(r, g, b));
         spawn_parts(&mut commands, &mut meshes, m, parts, true);
     }
@@ -1336,7 +1385,7 @@ mod tests {
         app.init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Image>>();
-        app.add_systems(Startup, surfaces::draw_surfaces);
+        app.add_systems(Startup, (surfaces::draw_surfaces, billboards::paint_billboards));
         app.insert_resource(NetRes(Arc::new(RoadNetwork::city(1)))).add_systems(Update, build_city());
         let count = |app: &mut App| {
             app.update();

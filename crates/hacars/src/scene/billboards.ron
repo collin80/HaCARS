@@ -1,0 +1,158 @@
+// What the billboards say. Change, add or remove whatever you like: the game paints these
+// when it starts, and deals them out to the signs in each city.
+//
+// A sign is 300 wide and 100 high, and (0, 0) is its top left corner. Things are painted in
+// order, the first at the back. Colors are RRGGBB. There are:
+//   Text(at: (150, 40), size: 30, color: "FFFFFF", text: "...")   around the middle `at`
+//   Box(from: (0, 60), to: (300, 100), color: "...")
+//   Oval(at: (240, 50), size: (60, 30), color: "...")
+//   Shape(points: [(0, 0), (10, 0), (5, 8)], color: "...")        filled
+//   Line(points: [(0, 0), (10, 0)], width: 2, color: "...")
+//
+// A test checks that all text fits on its sign. No real brands, and nothing that gives a
+// mission away.
+[
+    (
+        background: "B3202A",
+        items: [
+            Text(at: (106, 28), size: 33, color: "FFF3D6", text: "BIG ENDIAN"),
+            Text(at: (106, 59), size: 33, color: "FFC83D", text: "BURGERS"),
+            Text(at: (106, 86), size: 15, color: "FFF3D6", text: "The big bite comes first."),
+            Oval(at: (250, 44), size: (78, 56), color: "D98B3A"),
+            Box(from: (205, 45), to: (295, 76), color: "B3202A"),
+            Oval(at: (236, 30), size: (5, 3), color: "FFF3D6"),
+            Oval(at: (250, 24), size: (5, 3), color: "FFF3D6"),
+            Oval(at: (264, 31), size: (5, 3), color: "FFF3D6"),
+            Line(points: [(212, 49), (222, 52), (232, 48), (242, 52), (252, 48), (262, 52), (272, 48), (282, 52), (288, 49)], width: 5, color: "6FB03A"),
+            Line(points: [(215, 59), (285, 59)], width: 10, color: "5A2D1A"),
+            Shape(points: [(214, 54), (286, 54), (274, 62), (262, 55)], color: "FFC83D"),
+            Line(points: [(219, 72), (281, 72)], width: 11, color: "D98B3A"),
+        ],
+    ),
+    (
+        background: "FFD21F",
+        items: [
+            Box(from: (0, 70), to: (300, 100), color: "1C2B5A"),
+            Text(at: (150, 21), size: 27, color: "1C2B5A", text: "CHECKSUM CHARLIE'S"),
+            Text(at: (150, 51), size: 32, color: "C4161C", text: "USED CARS"),
+            Text(at: (122, 85), size: 21, color: "FFFFFF", text: "It all adds up!*"),
+            Text(at: (262, 91), size: 9, color: "FFFFFF", text: "*modulo 256"),
+        ],
+    ),
+    (
+        background: "14233F",
+        items: [
+            Box(from: (0, 0), to: (300, 4), color: "C9A552"),
+            Box(from: (0, 96), to: (300, 100), color: "C9A552"),
+            Text(at: (150, 25), size: 19, color: "FFFFFF", text: "NOBODY ACKNOWLEDGES YOU?"),
+            Text(at: (150, 54), size: 22, color: "C9A552", text: "Slott, Slott & Bittner"),
+            Text(at: (150, 79), size: 12, color: "DDE3EE", text: "Attorneys at law. We respond within one bit time."),
+        ],
+    ),
+    (
+        background: "49B6E0",
+        items: [
+            Oval(at: (25, 22), size: (30, 30), color: "FFE066"),
+            Box(from: (0, 70), to: (300, 100), color: "1F86B8"),
+            Oval(at: (240, 100), size: (170, 48), color: "F2DCA0"),
+            Line(points: [(258, 84), (261, 62), (268, 38)], width: 5, color: "8A5A32"),
+            Line(points: [(268, 37), (256, 28), (240, 36)], width: 6, color: "2E8B45"),
+            Line(points: [(268, 37), (262, 20), (248, 16)], width: 6, color: "37A352"),
+            Line(points: [(268, 37), (277, 20), (290, 20)], width: 6, color: "2E8B45"),
+            Line(points: [(268, 37), (282, 31), (294, 42)], width: 6, color: "37A352"),
+            Text(at: (140, 18), size: 14, color: "FFFFFF", text: "Too many errors at work?"),
+            Text(at: (140, 47), size: 33, color: "FFFFFF", text: "GO BUS-OFF"),
+            Text(at: (77, 87), size: 10, color: "FFFFFF", text: "Back after 128 x 11 quiet bits."),
+        ],
+    ),
+    (
+        background: "2A7F86",
+        items: [
+            Text(at: (191, 24), size: 20, color: "FFFFFF", text: "HEARS EVERYTHING."),
+            Text(at: (191, 51), size: 24, color: "FFFFFF", text: "SAYS NOTHING."),
+            Text(at: (191, 81), size: 18, color: "FFD93B", text: "The Listen-Only Duck"),
+            Shape(points: [(13, 46), (30, 58), (24, 70)], color: "FFD93B"),
+            Oval(at: (44, 69), size: (56, 36), color: "FFD93B"),
+            Oval(at: (58, 38), size: (32, 32), color: "FFD93B"),
+            Oval(at: (40, 68), size: (28, 16), color: "EDBE1E"),
+            Shape(points: [(71, 35), (87, 41), (71, 46)], color: "F0862B"),
+            Oval(at: (63, 34), size: (5, 5), color: "1A1A1A"),
+        ],
+    ),
+    (
+        background: "F4EFE2",
+        items: [
+            Text(at: (150, 22), size: 27, color: "2B2B2B", text: "RESISTANCE IS USEFUL"),
+            Line(points: [(0, 52), (100, 52), (106, 42), (118, 62), (130, 42), (142, 62), (154, 42), (166, 62), (178, 42), (190, 62), (196, 52), (300, 52)], width: 4, color: "B8482C"),
+            Text(at: (150, 82), size: 14, color: "2B2B2B", text: "Terry's Terminators. 120 ohms at each end."),
+        ],
+    ),
+    (
+        background: "FAFAFA",
+        items: [
+            Text(at: (150, 37), size: 39, color: "202020", text: "YOUR AD HERE"),
+            Text(at: (150, 77), size: 16, color: "8A8A8A", text: "59 4F 55 52  20  41 44  20  48 45 52 45"),
+        ],
+    ),
+    (
+        background: "F7F1DC",
+        items: [
+            Box(from: (12, 12), to: (84, 88), color: "2B2B2B"),
+            Box(from: (15, 15), to: (81, 85), color: "BFD3DC"),
+            Text(at: (48, 49), size: 62, color: "2B2B2B", text: "1"),
+            Text(at: (190, 25), size: 37, color: "B3202A", text: "MISSING"),
+            Text(at: (190, 55), size: 14, color: "2B2B2B", text: "One bit. Flips when frightened."),
+            Text(at: (190, 79), size: 19, color: "2B2B2B", text: "REWARD: one byte"),
+        ],
+    ),
+    (
+        background: "1B1B1F",
+        items: [
+            Text(at: (150, 22), size: 28, color: "FF5A1F", text: "DOMINANT BIT GYM"),
+            Line(points: [(60, 54), (240, 54)], width: 4, color: "B9BEC6"),
+            Oval(at: (72, 54), size: (20, 32), color: "FFFFFF"),
+            Oval(at: (72, 54), size: (9, 20), color: "1B1B1F"),
+            Oval(at: (228, 54), size: (20, 32), color: "FFFFFF"),
+            Oval(at: (228, 54), size: (9, 20), color: "1B1B1F"),
+            Text(at: (150, 85), size: 19, color: "FFFFFF", text: "Because zero always wins."),
+        ],
+    ),
+    (
+        background: "2F6B3C",
+        items: [
+            Text(at: (150, 20), size: 22, color: "FFFFFF", text: "HAVE YOU TRIED TURNING"),
+            Text(at: (150, 48), size: 24, color: "FFFFFF", text: "IT OFF AND ON AGAIN?"),
+            Box(from: (0, 69), to: (300, 100), color: "F2C230"),
+            Text(at: (150, 84), size: 18, color: "23402A", text: "Ignition Cycle Auto Repair"),
+        ],
+    ),
+    (
+        background: "3B2A5E",
+        items: [
+            Oval(at: (48, 52), size: (76, 76), color: "F2F2F2"),
+            Oval(at: (48, 52), size: (66, 66), color: "18181C"),
+            Line(points: [(24, 70), (29, 66)], width: 3, color: "F2F2F2"),
+            Line(points: [(20, 48), (26, 49)], width: 3, color: "F2F2F2"),
+            Line(points: [(34, 26), (37, 32)], width: 3, color: "F2F2F2"),
+            Line(points: [(62, 26), (59, 32)], width: 3, color: "F2F2F2"),
+            Line(points: [(76, 48), (70, 49)], width: 3, color: "F2F2F2"),
+            Line(points: [(72, 70), (67, 66)], width: 3, color: "F2F2F2"),
+            Line(points: [(48, 52), (68, 40)], width: 3, color: "FF5A3C"),
+            Oval(at: (48, 52), size: (10, 10), color: "FF5A3C"),
+            Text(at: (194, 24), size: 18, color: "FFFFFF", text: "YOUR SPEEDOMETER"),
+            Text(at: (194, 49), size: 18, color: "FFFFFF", text: "HEARD IT ON THE BUS."),
+            Text(at: (194, 79), size: 17, color: "FFD93B", text: "Do you believe gossip?"),
+        ],
+    ),
+    (
+        background: "F08FB0",
+        items: [
+            Shape(points: [(18, 14), (40, 14), (40, 54), (64, 70), (62, 84), (50, 88), (18, 64)], color: "FFFFFF"),
+            Box(from: (18, 20), to: (40, 26), color: "4A2C6B"),
+            Box(from: (18, 32), to: (40, 38), color: "4A2C6B"),
+            Text(at: (184, 25), size: 27, color: "4A2C6B", text: "PARITY SOCKS"),
+            Text(at: (184, 55), size: 13, color: "FFFFFF", text: "We notice when one goes missing."),
+            Text(at: (184, 80), size: 13, color: "4A2C6B", text: "(Not when two do.)"),
+        ],
+    ),
+]

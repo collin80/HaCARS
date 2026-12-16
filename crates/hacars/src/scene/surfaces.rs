@@ -13,7 +13,7 @@ use vehicle_sim::rng::SimRng;
 /// The width and height of every texture.
 const SIZE: usize = 512;
 
-type Rgb = [f32; 3];
+pub type Rgb = [f32; 3];
 
 const GRASS: Rgb = [0.25, 0.43, 0.13];
 const ASPHALT: Rgb = [0.115, 0.115, 0.125];
@@ -114,49 +114,51 @@ impl Picture {
     }
 
     fn into_image(self) -> Image {
-        let mut level = self.0;
-        let mut size = SIZE;
-        let mut data = Vec::new();
-        let mut levels = 0;
-        loop {
-            for p in &level {
-                data.extend(p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
-                data.push(255);
-            }
-            levels += 1;
-            if size == 1 {
-                break;
-            }
-            // Half as large: the mean of every four pixels, as light adds up.
-            let half = size / 2;
-            let mean = |x: usize, y: usize| {
-                let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| level[(2 * y + dy) * size + 2 * x + dx]);
-                [0, 1, 2]
-                    .map(|c| (four.iter().map(|p| p[c].clamp(0.0, 1.0).powf(2.2)).sum::<f32>() / 4.0).powf(1.0 / 2.2))
-            };
-            level = (0..half * half).map(|i| mean(i % half, i / half)).collect();
-            size = half;
-        }
-        let extent = Extent3d { width: SIZE as u32, height: SIZE as u32, depth_or_array_layers: 1 };
-        let mut image = Image::new_uninit(
-            extent,
-            TextureDimension::D2,
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        image.data = Some(data);
-        image.texture_descriptor.mip_level_count = levels;
-        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-            address_mode_u: ImageAddressMode::Repeat,
-            address_mode_v: ImageAddressMode::Repeat,
-            mag_filter: ImageFilterMode::Linear,
-            min_filter: ImageFilterMode::Linear,
-            mipmap_filter: ImageFilterMode::Linear,
-            anisotropy_clamp: 8,
-            ..default()
-        });
-        image
+        image(self.0, (SIZE, SIZE), true)
     }
+}
+
+/// A texture, with smaller versions of itself for the distance. `repeats`: beyond its edges
+/// it begins again.
+pub fn image(pixels: Vec<Rgb>, (width, height): (usize, usize), repeats: bool) -> Image {
+    let (mut level, mut w, mut h) = (pixels, width, height);
+    let mut data = Vec::new();
+    let mut levels = 0;
+    loop {
+        for p in &level {
+            data.extend(p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8));
+            data.push(255);
+        }
+        levels += 1;
+        if w == 1 && h == 1 {
+            break;
+        }
+        // Half as large: the mean of every four pixels, as light adds up.
+        let (half_w, half_h) = ((w / 2).max(1), (h / 2).max(1));
+        let mean = |x: usize, y: usize| {
+            let four = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                .map(|(dx, dy)| level[(2 * y + dy).min(h - 1) * w + (2 * x + dx).min(w - 1)]);
+            [0, 1, 2].map(|c| (four.iter().map(|p| p[c].clamp(0.0, 1.0).powf(2.2)).sum::<f32>() / 4.0).powf(1.0 / 2.2))
+        };
+        level = (0..half_w * half_h).map(|i| mean(i % half_w, i / half_w)).collect();
+        (w, h) = (half_w, half_h);
+    }
+    let extent = Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: 1 };
+    let mut image =
+        Image::new_uninit(extent, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    image.data = Some(data);
+    image.texture_descriptor.mip_level_count = levels;
+    let edge = if repeats { ImageAddressMode::Repeat } else { ImageAddressMode::ClampToEdge };
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: edge,
+        address_mode_v: edge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..default()
+    });
+    image
 }
 
 /// Blades over darker ground, in patches that are fresher or drier.
