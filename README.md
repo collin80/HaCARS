@@ -125,6 +125,7 @@ Or choose "Join a server" on the title screen. Whoever names the same team plays
     starts: Some("2026-12-20 10:00 +01:00"),  // these three can be left out too
     ends: Some("2026-12-20 16:00 +01:00"),
     computers: Some(4),                       // for each team at the same time
+    hints: Some("challenge-hints.ron"),       // a file next to this one; without it there are none
 )
 ```
 
@@ -136,6 +137,8 @@ cargo run --release -p hacars -- --connect pi.local --name Ann --team Red --code
 When it starts, the server prints the complete code for new teams: yours, and four groups of letters that belong to this server's key. Hand out all of it, on paper or on the projector rather than over the event's network. The game sends a code only to the server that has this key, so nobody can pose as the server to collect codes.
 
 A new team enters with the event's code and gets a code of its own. Teammates join with that one, and it's the way back in from any computer. The first team to solve a challenge gets 10% more for it. The server keeps the points, in `cup.standings.ron` next to the event's file, so a restart or a power cut loses none. That file also has every team's code, in case one is forgotten (the same four groups go behind it), the server's private key, and the number all answers follow from, so keep it to yourself. If it's moved away, a new key is made and the old codes stop working. The times go by the server's clock, so check it on a Pi without a network.
+
+**Hints** cost points, so players mustn't get them any other way. They're in no program, only in `events/challenge-hints.ron`: copy it next to the event's file, and keep it to yourself. The server sends a hint to a team once it's paid for. For the same reason, challenges that somebody plays on their own computer have no hints.
 
 The **leaderboard** is a window in the game. With `--web 8080` the server also shows it as a web page, at `http://pi.local:8080/`, for a projector or a phone. It keeps itself up to date. With the same points, the team that had them first is ahead.
 

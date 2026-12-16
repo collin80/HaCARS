@@ -191,7 +191,7 @@ fn a_lost_connection_comes_back() {
     }
     let after = wait(&ann, "the save again", |u| u.notebook.is_some());
     assert_eq!((after.you, after.run), (before.you, before.run), "the same client in the same game");
-    assert_eq!(after.mission.unwrap().hints[0], 0);
+    assert!(after.mission.unwrap().hints[0].is_empty());
     let seat = after.seat.unwrap();
     assert!(seat.driver.is_none() && seat.input.brake == 0.0, "nobody holds the pedals");
     wait(&ben, "everybody", |u| u.clients.len() == 2 && u.clients.iter().all(|c| !c.away));
@@ -268,7 +268,7 @@ fn an_event_over_the_network() {
     assert_eq!(playing.city, City::default());
     ann.send(Command::Hint(0));
     ann.send(Command::Answer { objective: 0, answer: Answer::Text("7FF".into()) });
-    wait(&ben, "the wait", |u| u.mission.as_ref().is_some_and(|m| m.wait > 0.0 && m.hints[0] == 1));
+    wait(&ben, "the wait", |u| u.mission.as_ref().is_some_and(|m| m.wait > 0.0 && m.hints[0].len() == 1));
     let (_, ranking) = event.ranking();
     assert_eq!((ranking.len(), ranking[0].points), (1, 0));
 

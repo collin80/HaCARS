@@ -1,5 +1,7 @@
 //! Mission and Codex definitions, loaded from RON.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use vehicle_sim::Semantic;
 
@@ -223,7 +225,8 @@ impl Check {
 pub struct Objective {
     pub prompt: String,
     pub check: Check,
-    /// A nudge, a method, then nearly the answer.
+    /// A nudge, a method, then nearly the answer. A challenge has none, until
+    /// [`Campaign::add_hints`] brings them.
     #[serde(default)]
     pub hints: Vec<String>,
 }
@@ -422,7 +425,34 @@ const ACT_FILES: [(&str, &str); 6] = [
 const CHALLENGE_FILE: &str = include_str!("../../missions/challenges.ron");
 const CODEX_FILE: &str = include_str!("../../missions/codex.ron");
 
+/// The hints of challenges, by ID and objective. They cost points, so no program has them:
+/// an event's server reads them from a file.
+pub type ChallengeHints = BTreeMap<String, Vec<Vec<String>>>;
+
 impl Campaign {
+    /// Gives challenges their hints. Fails if they don't fit, and nothing has changed then.
+    pub fn add_hints(&mut self, hints: &ChallengeHints) -> Result<(), String> {
+        for (id, objectives) in hints {
+            let challenge =
+                self.challenges.iter().find(|c| c.id == *id).ok_or_else(|| format!("there's no challenge {id:?}"))?;
+            let count = challenge.objectives.len();
+            if objectives.len() != count {
+                return Err(format!("{id} has {count} objectives, and there are hints for {}", objectives.len()));
+            }
+            if objectives.iter().any(|o| o.len() != 3 || o.iter().any(|hint| hint.trim().is_empty())) {
+                return Err(format!("every objective of {id} needs three hints"));
+            }
+        }
+        for challenge in &mut self.challenges {
+            for (objective, hints) in
+                challenge.objectives.iter_mut().zip(hints.get(&challenge.id).into_iter().flatten())
+            {
+                objective.hints = hints.clone();
+            }
+        }
+        Ok(())
+    }
+
     /// A number that's different when anything in the mission files is. Two games that
     /// play together need the same files.
     pub fn fingerprint() -> u64 {
@@ -541,13 +571,21 @@ pub fn semantic(name: &str) -> Option<Semantic> {
 }
 
 #[cfg(test)]
+pub(crate) fn test_hints() -> ChallengeHints {
+    ron::from_str(include_str!("../../../../events/challenge-hints.ron")).unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::mission::progress::Progress;
 
     #[test]
     fn campaign_loads_and_validates() {
-        let c = Campaign::load().unwrap();
+        let mut c = Campaign::load().unwrap();
+        // Whoever plays has this, so it mustn't have what costs points.
+        assert!(c.challenges.iter().flat_map(|m| &m.objectives).all(|o| o.hints.is_empty()));
+        c.add_hints(&test_hints()).unwrap();
         assert!(c.acts.len() >= 2);
         assert!(c.missions().all(|(_, m)| !m.is_challenge()) && c.challenges.iter().all(Mission::is_challenge));
         for m in c.missions().map(|(_, m)| m).chain(&c.challenges) {
@@ -557,6 +595,22 @@ mod tests {
                 assert_eq!(o.hints.len(), 3, "{}: '{}' needs three hints", m.id, o.prompt);
             }
         }
+    }
+
+    #[test]
+    fn hints_have_to_fit() {
+        let mut c = Campaign::load().unwrap();
+        let mut wrong = |change: &dyn Fn(&mut ChallengeHints)| {
+            let mut hints = test_hints();
+            change(&mut hints);
+            let error = c.add_hints(&hints).unwrap_err();
+            assert!(c.challenges[0].objectives[0].hints.is_empty());
+            error
+        };
+        assert!(wrong(&|h| drop(h.insert("c-brakes".into(), vec![]))).contains("c-brakes"));
+        assert!(wrong(&|h| h.get_mut("c-horn").unwrap().truncate(1)).contains("2 objectives"));
+        assert!(wrong(&|h| h.get_mut("c-horn").unwrap()[1].truncate(2)).contains("three"));
+        assert!(wrong(&|h| h.get_mut("c-horn").unwrap()[1][0] = " ".into()).contains("three"));
     }
 
     /// The limits from `docs/STORY.md`: story lines stay short.

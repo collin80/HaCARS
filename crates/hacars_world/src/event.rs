@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::mission::data::Campaign;
+use crate::mission::data::{Campaign, ChallengeHints};
 use crate::mission::progress::Progress;
 use crate::mission::score;
 use crate::net::clean_name;
@@ -54,6 +54,9 @@ pub struct Plan {
     /// How many computers a player may use at once.
     #[serde(default)]
     pub computers: Option<usize>,
+    /// The file with the challenges' hints, next to this one. Without it there are none.
+    #[serde(default)]
+    pub hints: Option<PathBuf>,
     #[serde(default)]
     pub city: City,
 }
@@ -148,6 +151,8 @@ pub struct Event {
     plan: Plan,
     starts: Option<SystemTime>,
     ends: Option<SystemTime>,
+    /// Only for whoever pays. Nothing but a [`Session`](crate::session::Session) may have them.
+    hints: ChallengeHints,
     /// `None` only in tests.
     file: Option<PathBuf>,
     state: Mutex<State>,
@@ -174,7 +179,14 @@ impl Event {
             Err(e) if e.kind() == ErrorKind::NotFound => None,
             Err(e) => return Err(format!("{}: {e}", file.display())),
         };
-        let event = Self::new(parsed, standings, Some(file)).map_err(at)?;
+        let mut event = Self::new(parsed, standings, Some(file)).map_err(at)?;
+        if let Some(name) = &event.plan.hints {
+            let path = plan.with_file_name(name);
+            let at = |e: String| format!("{}: {e}", path.display());
+            let text = fs::read_to_string(&path).map_err(|e| at(e.to_string()))?;
+            let hints = ron::from_str(&text).map_err(|e| at(e.to_string()))?;
+            event.add_hints(hints).map_err(at)?;
+        }
         // Better to find out now that it can't be written.
         event.save()?;
         Ok(event)
@@ -183,7 +195,22 @@ impl Event {
     /// An event that's forgotten at the end.
     #[cfg(test)]
     pub(crate) fn unsaved(plan: Plan) -> Self {
-        Self::new(plan, None, None).unwrap()
+        let mut event = Self::new(plan, None, None).unwrap();
+        event.add_hints(crate::mission::data::test_hints()).unwrap();
+        event
+    }
+
+    fn add_hints(&mut self, hints: ChallengeHints) -> Result<(), String> {
+        Campaign::load()?.add_hints(&hints)?;
+        if let Some(id) = self.plan.challenges.iter().find(|id| !hints.contains_key(*id)) {
+            return Err(format!("there are no hints for {id}"));
+        }
+        self.hints = hints;
+        Ok(())
+    }
+
+    pub(crate) fn hints(&self) -> &ChallengeHints {
+        &self.hints
     }
 
     fn new(mut plan: Plan, standings: Option<Standings>, file: Option<PathBuf>) -> Result<Self, String> {
@@ -219,7 +246,7 @@ impl Event {
         });
         let mut state = State { standings, ranking: Vec::new(), ranked: 0, unsaved: false, closing: false };
         state.rank();
-        Ok(Self { plan, starts, ends, file, state: Mutex::new(state), changed: Condvar::new() })
+        Ok(Self { plan, starts, ends, hints: BTreeMap::new(), file, state: Mutex::new(state), changed: Condvar::new() })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

@@ -111,8 +111,10 @@ pub struct MissionState {
     pub done: Vec<bool>,
     /// What was wrong with the last answer to each objective.
     pub feedback: Vec<Option<String>>,
-    /// Hints revealed per objective.
-    pub hints: Vec<usize>,
+    /// The hints revealed per objective, and how many there are. The rest of the text never
+    /// leaves the session, because it may cost points.
+    pub hints: Vec<Vec<String>>,
+    pub hint_counts: Vec<usize>,
     /// Seconds a `Cause` or `Resist` objective has been held so far.
     pub held: Vec<f32>,
     pub finished: bool,
@@ -125,12 +127,14 @@ pub struct MissionState {
 }
 
 impl MissionState {
-    pub fn new(id: &str, objectives: usize) -> Self {
+    pub fn new(mission: &Mission) -> Self {
+        let objectives = mission.objectives.len();
         Self {
-            id: id.into(),
+            id: mission.id.clone(),
             done: vec![false; objectives],
             feedback: vec![None; objectives],
-            hints: vec![0; objectives],
+            hints: vec![Vec::new(); objectives],
+            hint_counts: mission.objectives.iter().map(|o| o.hints.len()).collect(),
             held: vec![0.0; objectives],
             finished: false,
             failed: None,
@@ -265,6 +269,9 @@ impl Session {
         if let Some((progress, waits)) = event.resume(player) {
             self.waits = waits.into_iter().collect();
             self.write(|n| n.progress = progress);
+        }
+        if let Err(e) = self.campaign.add_hints(event.hints()) {
+            unreachable!("the event has checked them: {e}");
         }
         self.event = Some((event, player.into()));
     }
@@ -716,7 +723,7 @@ impl Session {
             ),
             Play::Mission(id) => {
                 let Some(m) = self.campaign.playable(id) else { return };
-                let state = MissionState::new(id, m.objectives.len());
+                let state = MissionState::new(m);
                 (Some(m.setup(start.traffic, makes_seed)), Some(state))
             }
         };
@@ -813,10 +820,10 @@ impl Session {
         if !self.is_open() {
             return self.refuse(from, OVER.into());
         }
-        let Some(count) = self.definition().and_then(|m| m.objectives.get(i)).map(|o| o.hints.len()) else { return };
-        let Some(active) = &mut self.mission else { return };
-        if active.hints[i] < count {
-            active.hints[i] += 1;
+        let Some(shown) = self.mission.as_ref().and_then(|m| m.hints.get(i)).map(Vec::len) else { return };
+        let next = self.definition().and_then(|m| m.objectives.get(i)?.hints.get(shown)).cloned();
+        if let (Some(active), Some(text)) = (&mut self.mission, next) {
+            active.hints[i].push(text);
             let id = active.id.clone();
             if self.definition().is_some_and(Mission::is_challenge) {
                 // After it's solved, they're free.
@@ -973,12 +980,13 @@ impl Session {
 
     /// Takes up a challenge where it was left: what has been paid for, and the wait.
     fn resume_sheet(&mut self) {
-        let hints = self.sheet().map(|s| s.hints.clone()).unwrap_or_default();
-        let counts: Vec<usize> =
-            self.definition().into_iter().flat_map(|m| &m.objectives).map(|o| o.hints.len()).collect();
+        let bought = self.sheet().map(|s| s.hints.clone()).unwrap_or_default();
+        let objectives = self.definition().into_iter().flat_map(|m| &m.objectives);
+        let paid = objectives.zip(bought).map(|(o, n)| o.hints.iter().take(n).cloned().collect());
+        let paid: Vec<Vec<String>> = paid.collect();
         let Some(active) = &mut self.mission else { return };
-        for ((shown, bought), most) in active.hints.iter_mut().zip(hints).zip(counts) {
-            *shown = bought.min(most);
+        for (shown, paid) in active.hints.iter_mut().zip(paid) {
+            *shown = paid;
         }
         active.wait = self.waits.get(&active.id).map_or(0.0, Duration::as_secs_f32);
     }
@@ -1200,6 +1208,7 @@ fn transmit(tx: &mut Transmitter, now: SimTime, command: TxCommand) {
 mod tests {
     use super::*;
     use crate::event::{Plan, test_plan};
+    use crate::mission::data::test_hints;
     use crate::mission::progress::Progress;
     use crate::sim::scenario::MissionCar;
     use crate::sim::tester::Target;
@@ -1296,7 +1305,7 @@ mod tests {
         session.handle(ME, Command::Hint(0));
         session.tick(Duration::from_secs(1));
         let state = session.mission.as_ref().unwrap();
-        assert!(!state.done[0] && state.hints[0] == 0);
+        assert!(!state.done[0] && state.hints[0].is_empty());
         assert!(session.sheet().is_none());
     }
 
@@ -1325,6 +1334,11 @@ mod tests {
                 ("another team's code", event.team_code("Blue").unwrap().into_bytes()),
             ];
             secrets.extend(session.truths().into_iter().map(|t| ("a definition", t.into_bytes())));
+            let mut hints = event.hints()[&id].iter().flatten().cloned();
+            let paid = hints.next().unwrap();
+            secrets.extend(hints.map(|h| ("a hint that isn't paid for", h.into_bytes())));
+            let before = postcard::to_extend(&session.update(ME).unwrap(), Vec::new()).unwrap();
+            assert!(!has(&before, paid.as_bytes()), "{id}: nothing is paid for yet");
             session.handle(ME, Command::Hint(0));
             session.handle(ME, Command::KeepSignal(PlayerSignal::default()));
             say(&mut session, "7FF".into());
@@ -1336,6 +1350,7 @@ mod tests {
                 let update = session.update(ME).unwrap();
                 notebooks += usize::from(update.notebook.is_some());
                 let sent = postcard::to_extend(&update, Vec::new()).unwrap();
+                assert!(has(&sent, paid.as_bytes()), "{id}: what was paid for");
                 for (what, secret) in &secrets {
                     assert!(!has(&sent, secret), "{id}: {what}");
                 }
@@ -1346,6 +1361,7 @@ mod tests {
 
     fn playing(id: &str) -> Session {
         let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1.into(), 1, 0);
+        session.campaign.add_hints(&test_hints()).unwrap();
         assert_eq!(session.join("Me"), ME);
         session.handle(ME, start(1, Play::Mission(id.into())));
         assert!(session.mission.is_some(), "{id} exists");
@@ -1601,7 +1617,8 @@ mod tests {
             session.handle(ME, Command::Hint(0));
         }
         again(&mut session, "c-papers");
-        assert_eq!(session.mission.as_ref().unwrap().hints, [2], "they're paid for, so they stay");
+        let hints = &test_hints()["c-papers"][0];
+        assert_eq!(session.mission.as_ref().unwrap().hints, [&hints[..2]], "they're paid for, so they stay");
         let vin_now = session.subject().unwrap().vehicle.vin().to_string();
         assert_ne!(vin, vin_now, "another car of the make");
         type_in(&mut session, &vin_now);
@@ -1659,6 +1676,18 @@ mod tests {
         assert!(state.feedback[2].is_some() && state.wait == 0.0 && session.notebook.progress.sheet.is_empty());
     }
 
+    /// On one's own computer. The same hints cost points in an event.
+    #[test]
+    fn without_an_event_challenges_have_no_hints() {
+        let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1.into(), 1, 0);
+        session.join("Me");
+        session.handle(ME, start(1, Play::Mission("c-brake".into())));
+        session.handle(ME, Command::Hint(0));
+        let state = session.mission.as_ref().unwrap();
+        assert!(state.hints == [Vec::<String>::new()] && state.hint_counts == [0]);
+        assert!(session.sheet().is_none_or(|s| s.hints.is_empty()), "and it costs nothing to ask");
+    }
+
     #[test]
     fn hints_run_out() {
         let mut session = playing("a1-speed");
@@ -1666,7 +1695,7 @@ mod tests {
             session.handle(ME, Command::Hint(0));
         }
         session.handle(ME, Command::Hint(99));
-        assert_eq!(session.mission.as_ref().unwrap().hints[0], 3);
+        assert_eq!(session.mission.as_ref().unwrap().hints[0].len(), 3);
         assert_eq!(session.notebook.progress.hints_used["a1-speed"], 3);
     }
 

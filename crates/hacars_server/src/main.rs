@@ -46,6 +46,7 @@ An event's file looks like this. Only the name and the code are needed:
         starts: Some(\"2026-12-20 10:00 +01:00\"),
         ends: Some(\"2026-12-20 16:00 +01:00\"),
         computers: Some(4),                    // for each team at the same time
+        hints: Some(\"challenge-hints.ron\"),    // a file next to this one; without it there are none
     )
 The server prints the complete code for new teams when it starts. The end of it makes sure that
 nobody else can pose as this server, so give people all of it, and not over the event's network.
@@ -115,7 +116,7 @@ fn describe(event: &Event) -> String {
         plan.challenges.len(),
         event.players(),
         event.invitation()
-    )
+    ) + if plan.hints.is_none() { "\nno hints: the event's file doesn't name a file with them" } else { "" }
 }
 
 /// Serves more and more teams until it's too much, and prints how each went.

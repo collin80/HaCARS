@@ -264,11 +264,12 @@ pub(super) fn mission_card(
                     wait_note(ui, active.wait);
                 }
             }
-            for (n, hint) in objective.hints.iter().take(active.hints[i]).enumerate() {
+            for (n, hint) in active.hints[i].iter().enumerate() {
                 ui.label(RichText::new(format!("Hint {}: {hint}", n + 1)).italics().color(DIM));
             }
-            if !done && active.hints[i] < objective.hints.len() {
-                let mut label = format!("Hint ({}/{})", active.hints[i] + 1, objective.hints.len());
+            let (shown, hints) = (active.hints[i].len(), active.hint_counts[i]);
+            if !done && shown < hints {
+                let mut label = format!("Hint ({}/{hints})", shown + 1);
                 if mission.is_challenge() && sheet.solved.is_none() {
                     label += &format!(" for {} points", sheet.next_hint(&mission, i));
                 }

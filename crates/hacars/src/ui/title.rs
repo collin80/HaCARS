@@ -340,10 +340,11 @@ fn missions(ui: &mut Ui, height: f32, game: &mut Game) {
 
 fn challenges(ui: &mut Ui, height: f32, game: &mut Game, latest: &Latest, title: &mut TitleState) {
     ui.heading("Challenges");
-    ui.label(
-        "Puzzles for points, in cars of makes you've never met. Every tool is there. Hints cost points, and a wrong \
-         answer makes you wait before the next try.",
-    );
+    let hints = if latest.event.is_some() { "Hints cost points" } else { "There are no hints" };
+    ui.label(format!(
+        "Puzzles for points, in cars of makes you've never met. Every tool is there. {hints}, and a wrong answer \
+         makes you wait before the next try."
+    ));
     ui.separator();
     if let Some(id) = challenge_list(ui, game, latest.event.as_ref(), height * 0.4) {
         game.pending = Some(Start::Mission(id));

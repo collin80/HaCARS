@@ -302,7 +302,7 @@ mod tests {
         link.send(Command::Hint(0));
         let next = link.update();
         assert!(next.run == first.run + 1 && next.events.is_empty() && next.control.paused);
-        assert_eq!(next.mission.unwrap().hints[0], 1);
+        assert_eq!(next.mission.unwrap().hints[0].len(), 1);
         assert_eq!(next.notebook.unwrap().progress.hints_used["a1-first-tap"], 1);
         assert!(link.update().notebook.is_none(), "told once");
     }

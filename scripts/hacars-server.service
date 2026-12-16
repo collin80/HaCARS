@@ -3,7 +3,8 @@
 #   [Service]
 #   ExecStart=
 #   ExecStart=/usr/local/bin/hacars_server --teams 16 --clients 64
-# An event's file belongs in /var/lib/hacars-server, where its standings are kept too:
+# An event's file belongs in /var/lib/hacars-server, together with the hints it names
+# (events/challenge-hints.ron). Its standings are kept there too:
 #   ExecStart=/usr/local/bin/hacars_server --teams 16 --event /var/lib/hacars-server/cup.ron --web 8080
 [Unit]
 Description=HaCARs server

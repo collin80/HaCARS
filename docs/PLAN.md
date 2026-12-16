@@ -618,7 +618,12 @@ hacars/
   - The server's key is kept with the standings. Every code ends with its fingerprint (80 bits, 16 letters), and the game checks that before it says anything. An impostor gets neither the code nor the team's name.
   - Without an event there's no code, so nothing proves which server it is. That stops listeners, but not somebody in between.
   - `net::VERSION` is 11.
-  - **Known gaps:** the hints are still in the program, and players can change their own game. The session does the grading and never sends answers, but a changed game can act by itself. Teams can also simply tell each other. The web page isn't encrypted.
+  - **Known gaps:** the hints are still in the program *(done the same day, see below)*, and players can change their own game. The session does the grading and never sends answers, but a changed game can act by itself. Teams can also simply tell each other. The web page isn't encrypted.
+- **2026-12-15: M11: challenge hints come from the server, once they're paid for.**
+  - They were compiled into the game and the server, and players get both. Now they're only in `events/challenge-hints.ron`. An event's plan names the file, the server checks and reads it at the start, and a session sends a hint's text when it's revealed (`MissionState::hints`). The game shows only what it was sent. `an_event_keeps_its_secrets` also looks for hints that weren't paid for.
+  - Challenges outside of events have no hints any more, because it would be the same text for free. Story missions keep theirs.
+  - The repository has the file, so this holds only as long as players can't read it. If it becomes public, events need hints of their own.
+  - `net::VERSION` is 12.
   - **Next: a trial with a few people**, on a Pi. That's the last step.
 
 ---

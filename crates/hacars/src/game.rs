@@ -120,12 +120,7 @@ pub struct ActiveMission {
 impl ActiveMission {
     fn new(mission: &Mission) -> Self {
         let n = mission.objectives.len();
-        Self {
-            state: MissionState::new(&mission.id, n),
-            answers: vec![String::new(); n],
-            show_debrief: false,
-            ends_act: None,
-        }
+        Self { state: MissionState::new(mission), answers: vec![String::new(); n], show_debrief: false, ends_act: None }
     }
 }
 

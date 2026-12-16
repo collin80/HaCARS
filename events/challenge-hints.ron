@@ -1,0 +1,55 @@
+// The hints of the challenges, by challenge and objective: a nudge, a method, then nearly
+// the answer.
+//
+// They cost points in an event, so they mustn't be in any program or package that players
+// get. Only an event's server reads this file, when its plan names it, and sends a hint to
+// those who have paid for it. Keep it to yourself.
+{
+    "c-brake": [
+        [
+            "Change one thing and see what changes with it. You have the pedal, so leave everything else alone.",
+            "The Diff tab does the comparing: take a baseline with your feet off the pedals, then start watching and press the brake.",
+            "It's sent 50 or 100 times a second, and its ID is below 280. Only one such message moves with the pedal while the car stands still.",
+        ],
+    ],
+    "c-papers": [
+        [
+            "The VIN isn't in the everyday traffic. You have to ask for it, in the UDS tab.",
+            "The service is 22, read data by ID. The ID for the VIN is the same in every make.",
+            "Ask the engine, at 7E0: 22 F1 90.",
+        ],
+    ],
+    "c-speed": [
+        [
+            "Pull away, then watch which bytes change with the radar gun and rest at zero when you stop. Some follow your foot instead. Only speed keeps going when you lift off.",
+            "It's 12 to 16 bits long. With the right byte order the plot is smooth, with the wrong one it jumps.",
+            "For the scale, divide the radar speed by the raw value at a steady speed. Makers like simple steps: 0.01, 0.05, 0.1 or 0.0625, which is 1/16.",
+        ],
+    ],
+    "c-horn": [
+        [
+            "Hold B to honk, and see what changes on the bus.",
+            "Use the Diff tab: a baseline without the horn, then watch while you hold B. If nothing shows up, untick Hide counters and try again: the bit may sit right above one.",
+            "The horn shares a message with the indicators, the hazards and the headlights. Press those first to find the message, then hold B and look for the one bit that changes with it.",
+        ],
+        [
+            "The real switches keep saying that nobody is honking. You have to be louder than they are.",
+            "Take a frame of that message as it is, set the horn's bit, and send it repeatedly, several times faster than the car does.",
+            "Every 4 ms is fast enough. If it has no effect, the message has a counter and a checksum: run Crack on its ID, press Use in Transmit on both, and let the counter go on from the one seen on the bus.",
+        ],
+    ],
+    "c-cluster": [
+        [
+            "You need the speed signal first. Speed reading is about the same car, and a signal that was right there is in your Signals tab.",
+            "The message has a counter and a checksum. Run Crack on it, ideally with frames from when you were driving, and press Use in Transmit on both.",
+            "In the frame builder pick your speed signal, type 220 and write it into the frame. Send it every 4 ms, and let the counter go on from the one seen on the bus. If frames are rejected, try Crack's next suggestion.",
+        ],
+    ],
+    "c-locks": [
+        [
+            "Listen on the bus with the radio. The tester asks on an ID from 7E1 to 7E7, and the answers come 8 higher. 67 01 is followed by the seed, 27 02 by the key, and the last thing it reads, with 22, is the setting.",
+            "The key is the seed, turned left by a few bits or not at all, then XORed with a constant. To find the turn, take two visits: seed XOR seed, turned, is key XOR key, because the constant cancels out.",
+            "Turn a seed, XOR it with its key, and you have the constant. Then ask that ECU yourself: Extended, keep the session alive, Get seed, and send your key. Write 64 to the data ID that the tester reads.",
+        ],
+    ],
+}
