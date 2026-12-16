@@ -1,7 +1,6 @@
 //! The server's side: a session for each team, and a pair of threads for each client.
 
 use std::collections::{BTreeMap, HashMap};
-use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,17 +10,19 @@ use std::time::{Duration, Instant};
 
 use super::check::check;
 use super::{
-    Hello, MAX_HELLO, MAX_TO_SERVER, SILENCE, ToClient, ToServer, UPDATE_EVERY, VERSION, clean_name, greet, greeted,
-    read_message, write_message,
+    Hello, MAX_HELLO, MAX_TO_SERVER, Pass, SILENCE, ToClient, ToServer, UPDATE_EVERY, VERSION, clean_name, greet,
+    greeted, read_message, write_message,
 };
+use crate::event::{Admission, Event, random};
 use crate::link::Link;
 use crate::mission::data::Campaign;
 use crate::runner::{LocalLink, SimHandle};
 use crate::session::Session;
+use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
 use crate::sim::scenario::TRAFFIC;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Config {
     /// Connections at the same time.
     pub max_clients: usize,
@@ -33,6 +34,8 @@ pub struct Config {
     pub keep_team: Duration,
     /// Whether to print who comes and goes.
     pub log: bool,
+    /// The competition being held here. Without one, anybody can make a team and play anything.
+    pub event: Option<Arc<Event>>,
 }
 
 impl Default for Config {
@@ -43,6 +46,7 @@ impl Default for Config {
             keep_client: Duration::from_secs(120),
             keep_team: Duration::from_secs(4 * 3600),
             log: false,
+            event: None,
         }
     }
 }
@@ -54,6 +58,9 @@ const BURST: f64 = 2000.0;
 
 /// How often the listener looks for somebody new.
 const ACCEPT_EVERY: Duration = Duration::from_millis(20);
+
+/// How long somebody who wasn't let in waits for the answer, so that codes can't be guessed.
+const THINK_IT_OVER: Duration = Duration::from_millis(500);
 
 /// A client's place in its team. It outlives a lost connection for a while.
 struct Place {
@@ -105,6 +112,8 @@ pub struct Server {
     addr: SocketAddr,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    /// Writes the event's standings.
+    keeper: Option<JoinHandle<()>>,
 }
 
 impl Server {
@@ -117,11 +126,19 @@ impl Server {
             stop: AtomicBool::new(false),
             state: Mutex::default(),
         });
+        let keeper = match &shared.config.event {
+            Some(event) => {
+                let (event, shared) = (Arc::clone(event), Arc::clone(&shared));
+                let keep = move || event.keep_saving(|what| shared.log(what));
+                Some(std::thread::Builder::new().name("hacars-standings".into()).spawn(keep)?)
+            }
+            None => None,
+        };
         let thread = {
             let shared = Arc::clone(&shared);
             std::thread::Builder::new().name("hacars-server".into()).spawn(move || listen(&listener, &shared))?
         };
-        Ok(Self { addr, shared, thread: Some(thread) })
+        Ok(Self { addr, shared, thread: Some(thread), keeper })
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -158,6 +175,13 @@ impl Drop for Server {
         let state = std::mem::take(&mut *self.shared.lock());
         for stream in state.connections.values() {
             let _ = stream.shutdown(Shutdown::Both);
+        }
+        drop(state); // and with it the sessions, so nothing changes any more
+        if let Some(event) = &self.shared.config.event {
+            event.close();
+        }
+        if let Some(keeper) = self.keeper.take() {
+            let _ = keeper.join();
         }
     }
 }
@@ -267,14 +291,15 @@ fn serve(mut stream: TcpStream, me: &Connection) -> io::Result<()> {
         return Err(io::Error::other(format!("has version {version}, and this is {VERSION}")));
     }
     let hello: Hello = read_message(&mut stream, MAX_HELLO)?;
-    let (ticket, link, connection) = match enter(&hello, &stream, me) {
+    let Entered { ticket, pass, name, team, link, connection } = match enter(&hello, &stream, me) {
         Ok(entered) => entered,
         Err(why) => {
+            std::thread::sleep(THINK_IT_OVER);
             write_message(&mut stream, &ToClient::Refused(why.clone()))?;
             return Err(io::Error::other(why));
         }
     };
-    write_message(&mut stream, &ToClient::Welcome { ticket })?;
+    write_message(&mut stream, &ToClient::Welcome { ticket, pass })?;
 
     let over = AtomicBool::new(false);
     let result = std::thread::scope(|s| {
@@ -309,8 +334,6 @@ fn serve(mut stream: TcpStream, me: &Connection) -> io::Result<()> {
             }
         }
     }
-    let name = clean_name(&hello.name).unwrap_or_default();
-    let team = clean_name(&hello.team).unwrap_or_default();
     shared.log(&match result {
         Ok(Parting::ForGood) => format!("{name} left team {team:?}"),
         Ok(Parting::Cut) => format!("{name} of team {team:?} lost the connection"),
@@ -333,16 +356,31 @@ enum Parting {
     Cut,
 }
 
+/// Somebody who has been let in.
+struct Entered {
+    ticket: u64,
+    pass: Option<Pass>,
+    name: String,
+    team: String,
+    link: Arc<LocalLink>,
+    connection: u32,
+}
+
 /// Finds the place that a client asks for, or makes one.
-fn enter(hello: &Hello, stream: &TcpStream, me: &Connection) -> Result<(u64, Arc<LocalLink>, u32), String> {
+fn enter(hello: &Hello, stream: &TcpStream, me: &Connection) -> Result<Entered, String> {
     let shared = &*me.shared;
     if hello.missions != shared.missions {
         return Err("The server has other missions than this game. Both need the same version.".into());
     }
     let name = clean_name(&hello.name).ok_or("A name is needed.")?;
-    let team_name = clean_name(&hello.team).ok_or("A team name is needed.")?;
     let stream = stream.try_clone().map_err(|e| e.to_string())?;
+    let event = shared.config.event.as_ref();
     let mut state = shared.lock();
+    let team_name = match event.map(|e| e.admit(&hello.code, &hello.team)).transpose()? {
+        Some(Admission::Player(team) | Admission::New(team)) => team,
+        None => clean_name(&hello.team).ok_or("A team name is needed.")?,
+    };
+    let pass = |team: &str| event.and_then(|e| Some(Pass { team: team.into(), code: e.team_code(team)? }));
 
     let known = state.teams.get_mut(&team_name).map(|t| &mut t.places);
     if let Some(place) = known.and_then(|places| places.iter_mut().find(|p| Some(p.ticket) == hello.ticket)) {
@@ -353,13 +391,23 @@ fn enter(hello: &Hello, stream: &TcpStream, me: &Connection) -> Result<(u64, Arc
         place.link.set_away(false);
         shared.log(&format!("{} of team {team_name:?} is back", place.name));
         let connection = place.link.resume(Some(hello.seen));
-        return Ok((place.ticket, Arc::clone(&place.link), connection));
+        let (ticket, name, link) = (place.ticket, place.name.clone(), Arc::clone(&place.link));
+        return Ok(Entered { ticket, pass: pass(&team_name), name, team: team_name, link, connection });
     }
     let places: usize = state.teams.values().map(|t| t.places.len()).sum();
     if places >= shared.config.max_clients {
         return Err("The server is full.".into());
     }
     let mut evicted = None;
+    let mut replaced = None;
+    if let (Some(most), Some(team)) = (event.and_then(|e| e.plan().computers), state.teams.get_mut(&team_name)) {
+        if team.places.len() >= most {
+            // The place of one that has gone can be had.
+            let gone = team.places.iter().position(|p| p.lost.is_some());
+            let why = || format!("Team {team_name} is already playing on as many computers as it may ({most}).");
+            replaced = Some(team.places.remove(gone.ok_or_else(why)?));
+        }
+    }
     if !state.teams.contains_key(&team_name) {
         if state.teams.len() >= shared.config.max_teams {
             let deserted = state.teams.iter().filter_map(|(n, t)| Some((t.empty?, n))).min();
@@ -369,8 +417,16 @@ fn enter(hello: &Hello, stream: &TcpStream, me: &Connection) -> Result<(u64, Arc
             shared.log(&format!("team {oldest:?} makes room for another"));
             evicted = state.teams.remove(&oldest);
         }
-        let net = Arc::new(RoadNetwork::city(1));
-        let sim = SimHandle::spawn(Session::new(net, 1.into(), 1, TRAFFIC), Vec::new());
+        let city = event.map_or(City::from(1), |e| e.plan().city);
+        let mut session = Session::new(Arc::new(RoadNetwork::new(city)), city, 1, TRAFFIC);
+        if let Some(event) = event {
+            // Only now, or the name of somebody who didn't get in would be taken.
+            if event.enroll(&team_name) {
+                shared.log(&format!("team {team_name:?} has entered the event"));
+            }
+            session.enter_event(Arc::clone(event), &team_name);
+        }
+        let sim = SimHandle::spawn(session, Vec::new());
         state.teams.insert(team_name.clone(), Team { sim, places: Vec::new(), empty: None });
     }
     let team = state.teams.get_mut(&team_name).expect("it's there by now");
@@ -381,18 +437,14 @@ fn enter(hello: &Hello, stream: &TcpStream, me: &Connection) -> Result<(u64, Arc
         .find(|n| !taken(n))
         .expect("there's always another number");
     let link = Arc::new(team.sim.connect(&name));
-    let ticket = new_ticket();
+    let ticket = random();
     shared.log(&format!("{name} joined team {team_name:?}"));
-    team.places.push(Place { ticket, name, link: Arc::clone(&link), connection: me.id, stream, lost: None });
+    let place = Place { ticket, name: name.clone(), link: Arc::clone(&link), connection: me.id, stream, lost: None };
+    team.places.push(place);
     drop(state);
-    drop(evicted);
+    drop((evicted, replaced));
     let connection = link.resume(None);
-    Ok((ticket, link, connection))
-}
-
-/// A number that nobody can guess. (The standard library seeds its hashers at random.)
-fn new_ticket() -> u64 {
-    RandomState::new().build_hasher().finish()
+    Ok(Entered { ticket, pass: pass(&team_name), name, team: team_name, link, connection })
 }
 
 /// Does what the client says until it's gone.

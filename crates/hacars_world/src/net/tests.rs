@@ -13,6 +13,7 @@ use super::check::check;
 use super::client::{Login, NetLink, with_port};
 use super::server::{Config, Server};
 use super::*;
+use crate::event::{Event, Phase, Plan, test_plan};
 use crate::link::{Answer, DiagCommand, Link, LinkStatus, News, Play, Start, TapNote, TimeCommand, TxCommand};
 use crate::mission::data::Campaign;
 use crate::mission::progress::{PlayerSignal, Progress};
@@ -28,7 +29,7 @@ fn server(config: Config) -> Server {
 }
 
 fn try_join(server: &Server, name: &str, team: &str) -> Result<NetLink, String> {
-    let login = Login { server: server.addr().to_string(), name: name.into(), team: team.into() };
+    let login = Login { server: server.addr().to_string(), name: name.into(), team: team.into(), code: String::new() };
     NetLink::connect(login, Vec::new())
 }
 
@@ -229,6 +230,73 @@ fn places_and_teams_expire() {
     assert_eq!(join(&server, "Ann", "Red").update().play, Play::Nothing);
 }
 
+fn event_server(plan: Plan) -> (Server, Arc<Event>) {
+    let event = Arc::new(Event::unsaved(plan));
+    (server(Config { event: Some(Arc::clone(&event)), ..Config::default() }), event)
+}
+
+fn enter_with(server: &Server, name: &str, team: &str, code: &str) -> Result<NetLink, String> {
+    let login = Login { server: server.addr().to_string(), name: name.into(), team: team.into(), code: code.into() };
+    NetLink::connect(login, Vec::new())
+}
+
+/// From the event's code to the points, and back in from another computer.
+#[test]
+fn an_event_over_the_network() {
+    let (server, event) = event_server(test_plan());
+    assert!(enter_with(&server, "Ann", "Red", "").err().unwrap().contains("Test cup"));
+    assert!(enter_with(&server, "Ann", "Red", "wrong").is_err());
+    assert_eq!(event.players(), 0);
+
+    let ann = enter_with(&server, "Ann", "Red", "open sesame").unwrap();
+    let info = ann.update().event.unwrap();
+    assert_eq!((info.player.as_str(), info.phase, info.challenges.len()), ("Red", Phase::Open(None), 6));
+    assert!(enter_with(&server, "Eve", "red", "open sesame").err().unwrap().contains("already"));
+    let ben = enter_with(&server, "Ben", "", &info.team_code).unwrap();
+    assert!(matches!(ben.status(), LinkStatus::Online { team, .. } if team == "Red"));
+    assert_eq!(event.players(), 1);
+
+    // What a client would like doesn't matter.
+    let mut progress = Progress { makes_seed: 5, ..Default::default() };
+    progress.sheet.entry("c-papers".into()).or_default().solved = Some(1000);
+    let play = Play::Mission("c-brake".into());
+    ben.send(Command::Start(Start { city: 9.into(), seed: 3, traffic: 0, progress, play }));
+    let playing = wait(&ann, "the challenge", |u| u.mission.is_some());
+    assert_eq!(playing.city, City::default());
+    ann.send(Command::Hint(0));
+    ann.send(Command::Answer { objective: 0, answer: Answer::Text("7FF".into()) });
+    wait(&ben, "the wait", |u| u.mission.as_ref().is_some_and(|m| m.wait > 0.0 && m.hints[0] == 1));
+    assert_eq!(event.ranking(), [("Red".into(), 0)]);
+
+    // Everybody leaves, and the server forgets the team's session, but not what it cost.
+    drop((ann, ben));
+    let again = Server::start(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        Config { event: Some(Arc::clone(&event)), ..Config::default() },
+    )
+    .unwrap();
+    let cas = enter_with(&again, "Cas", "", &info.team_code).unwrap();
+    let kept = wait(&cas, "the save, with nothing started", |u| u.notebook.is_some()).notebook.unwrap().progress;
+    assert_eq!((kept.sheet["c-brake"].wrong, kept.sheet["c-brake"].hints.clone()), (1, vec![1]));
+    assert_eq!((kept.makes_seed, kept.sheet.len()), (0, 1));
+    cas.send(start(Play::Mission("c-brake".into())));
+    wait(&cas, "the wait again", |u| u.mission.as_ref().is_some_and(|m| m.wait > 0.0));
+}
+
+#[test]
+fn a_team_has_only_so_many_computers() {
+    let (server, event) = event_server(Plan { computers: Some(1), ..test_plan() });
+    let ann = enter_with(&server, "Ann", "Red", "opensesame").unwrap();
+    let code = event.team_code("Red").unwrap();
+    assert!(enter_with(&server, "Ben", "", &code).err().unwrap().contains("(1)"));
+    assert!(enter_with(&server, "Cas", "Blue", "opensesame").is_ok());
+    drop(ann);
+    let began = Instant::now();
+    while enter_with(&server, "Ben", "", &code).is_err() {
+        assert!(began.elapsed() < Duration::from_secs(5), "her place is free");
+    }
+}
+
 #[test]
 fn strangers_are_turned_away() {
     let server = server(Config { max_clients: 1, ..Config::default() });
@@ -243,8 +311,10 @@ fn strangers_are_turned_away() {
         assert_eq!(greeted(&mut s).unwrap(), Some(VERSION), "it says its version first");
         s.write_all(&MAGIC).unwrap();
         s.write_all(&version.to_le_bytes()).unwrap();
-        let _ =
-            write_message(&mut s, &Hello { missions, name: "Cas".into(), team: "Red".into(), ticket: None, seen: 0 });
+        let _ = write_message(
+            &mut s,
+            &Hello { missions, name: "Cas".into(), team: "Red".into(), code: String::new(), ticket: None, seen: 0 },
+        );
         read_message::<ToClient>(&mut s, MAX_HELLO)
     };
     assert!(hello(VERSION + 1, Campaign::fingerprint()).is_err());
@@ -262,7 +332,7 @@ fn strangers_are_turned_away() {
         let (mut s, _) = other.accept().unwrap();
         let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
     });
-    let login = Login { server: addr.to_string(), name: "Ann".into(), team: "Red".into() };
+    let login = Login { server: addr.to_string(), name: "Ann".into(), team: "Red".into(), code: String::new() };
     assert!(NetLink::connect(login, Vec::new()).err().unwrap().contains("isn't a HaCARs server"));
 }
 
@@ -428,6 +498,7 @@ fn noise_does_no_harm() {
                 missions: Campaign::fingerprint(),
                 name: "Eve".into(),
                 team: "Eve".into(),
+                code: String::new(),
                 ticket: None,
                 seen: 0,
             };
@@ -499,7 +570,8 @@ fn bandwidth() {
 #[ignore]
 fn client_vcan() {
     let server = server(Config::default());
-    let login = Login { server: server.addr().to_string(), name: "Ann".into(), team: "Red".into() };
+    let login =
+        Login { server: server.addr().to_string(), name: "Ann".into(), team: "Red".into(), code: String::new() };
     let link = NetLink::connect(login, vec!["vcan0".into()]).unwrap();
     link.send(start(Play::Mission("a1-lights".into())));
     wait(&link, "the car", |u| u.active.is_some());

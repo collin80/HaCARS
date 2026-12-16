@@ -14,6 +14,7 @@ use hacars_world::session::Session;
 
 use crate::devtools::Shortcut;
 use crate::game::{Game, Start};
+use crate::settings::Settings;
 use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
 use crate::sim::scenario::TRAFFIC;
@@ -71,6 +72,7 @@ fn change_link(
     mut latest: ResMut<Latest>,
     mut shortcut: ResMut<Shortcut>,
     net: Res<NetRes>,
+    mut settings: ResMut<Settings>,
 ) {
     if let Some(login) = game.online.join.take() {
         connector.connecting = Some(Connecting::begin(login, connector.ifaces.clone()));
@@ -83,6 +85,14 @@ fn change_link(
         game.online.joining = false;
         match result {
             Ok(link) if game.at_title => {
+                let login = link.login();
+                if !login.code.is_empty() && (&settings.team, &settings.code) != (&login.team, &login.code) {
+                    // The way back into the event is the team's code.
+                    (settings.team, settings.code) = (login.team, login.code);
+                    if let Err(e) = settings.save() {
+                        game.notice = Some(format!("Couldn't save your settings: {e}"));
+                    }
+                }
                 sim.0 = Box::new(link);
                 shortcut.0 = None;
                 latest.forget();

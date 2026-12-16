@@ -202,7 +202,7 @@ hacars/
 | **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14). *Linux packages built 2026-12-13* | Release builds on all three platforms |
 | **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Built 2026-12-12* | Everything in the game can be reached without command-line options or a restart |
 | **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Built; the campaign is still to be played on a Pi* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
-| **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Started 2026-12-15: challenges and points* | A room of people can compete for an afternoon with nobody looking after the server |
+| **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Started 2026-12-15: challenges and points, events on the server* | A room of people can compete for an afternoon with nobody looking after the server |
 | **M12** | Horn | Every car has a horn, switched by one bit on its bus (§16). *Built 2026-12-13* | A frame sent by the player honks a car, a van plays *La Cucaracha*, and the Act 2 mission *Honk* can be finished |
 
 **M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
@@ -597,6 +597,17 @@ hacars/
   - **For the next step, events on the server:** a client still brings its own save to a `Start`, so it could bring points and drop waits. The save also has `makes_seed`, from which all answers can be worked out. In an event the server has to keep both to itself. The hints are in the program too, for anybody to read without paying.
 - **2026-12-15: key combinations are no longer taken for the game's keys.** Ctrl+C to copy also switched the camera. The game's systems now read `GameKeys` (`controls.rs`), which leaves out keys pressed while Ctrl, Alt or Super is held. A key that was down before stays down, so copying doesn't take the foot off the throttle. **New shortcuts should read `GameKeys`**, not Bevy's `ButtonInput<KeyCode>`.
 - **2026-12-15: the UDS console's answers stay in sight.** They got what its buttons left over, which was nothing when the mission card was large. Now the conversation's room is set aside first (`controls_height` in `ui/diag.rs`), the buttons scroll when they don't fit, and the mission card gives way while the tab is open (`UDS_HEIGHT`), without forgetting the size the player gave it. Looked at at the normal and the largest text size and the card at 50, 70 and 85%.
+- **2026-12-15: M11: events on the server, with a team code for each player** (step 2 of §15.3).
+  - `hacars_server --event cup.ron` holds a competition (`event.rs`). The plan has a name, a code, the challenges, the start and end, and how many computers a team may use. Times are written with their offset, "2026-12-20 10:00 +01:00", because a Pi's time zone is often not what one thinks.
+  - Whoever has the event's code enters as a new team, and gets a team code. That lets teammates in, and the team back in from any computer. The game remembers it in place of the event's code. A team's name counts as taken only once somebody has really got in with it.
+  - A client's `Start` only chooses the challenge. City, seeds and save are the event's, so nobody brings points along or drops a wait. Campaign missions and the sandbox are refused.
+  - The makes' seed is drawn when the standings are created and never leaves the server: clients see 0. The traffic's seed is a hash of it and of the number of the try. A test plays all six challenges and searches every update for the seed, the VIN, the network key, the definitions and other teams' codes.
+  - The first to solve a challenge gets 10% on top, of its full points. A tie goes to whoever got there first.
+  - The standings are written to `cup.standings.ron` after every change, by a thread of their own, in one step. A file that can't be read stops the server from starting rather than being replaced. A server killed with `kill -9` and started again took its player back by itself. The challenge being played starts over, and a wait too.
+  - Before and after the event nothing can be started, and answers, hints and goals don't count.
+  - `net::VERSION` is 9.
+  - **Known gaps:** the hints are still in the program, for anybody to read without paying. Nothing is encrypted, so codes can be overheard on the network. The service's folder for events (`StateDirectory`) hasn't been tried on a Pi.
+  - **Next: the leaderboard.** `Event::ranking` has the order already.
 
 ---
 
@@ -842,7 +853,7 @@ The wait matters: a bus has only a few dozen IDs, so without one, guessing beats
 
 **The leaderboard** shows rank, name, points, challenges solved and the time of the last one. It's a window in the game, and a full-screen view for a projector that needs no player. A plain web page from the server would also do for that, and works on a phone.
 
-**Steps:** points and limits on one's own computer *(done 2026-12-15)*, then events and players on the server, then the leaderboard, then a trial with a few people.
+**Steps:** points and limits on one's own computer *(done 2026-12-15)*, then events and players on the server *(done 2026-12-15)*, then the leaderboard, then a trial with a few people.
 
 ### 15.4 Later still: a shared world
 

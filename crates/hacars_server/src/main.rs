@@ -3,9 +3,12 @@
 //! Everything it does is in `hacars_world::net`.
 
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
+use hacars_world::event::{Event, Phase};
 use hacars_world::net::PORT;
 use hacars_world::net::load::{Load, measure};
 use hacars_world::net::server::{Config, Server};
@@ -23,6 +26,8 @@ OPTIONS:
         --clients <N>     How many can be connected at once (default 32)
         --teams <N>       How many teams there can be, each with a world of its own
                           (default 8)
+        --event <FILE>    Hold a competition: challenges for points, with the rules in this
+                          file. The standings are kept next to it
         --measure         Don't serve anybody. Find out how many teams this computer can
                           take, with clients of its own. It takes a few minutes
     -h, --help            Show this help
@@ -30,7 +35,19 @@ OPTIONS:
 Players connect with `hacars --connect <this computer>`, or with \"Join a server\" in
 the game's menu. Whoever names the same team plays together.
 
-Nothing is encrypted and there are no passwords. Use it on a network you trust, and
+An event's file looks like this. Only the name and the code are needed:
+    (
+        name: \"Spring cup\",
+        code: \"kestrel\",                       // to enter as a new team
+        challenges: [\"c-brake\", \"c-horn\"],  // all of them if left out
+        starts: Some(\"2026-12-20 10:00 +01:00\"),
+        ends: Some(\"2026-12-20 16:00 +01:00\"),
+        computers: Some(4),                    // for each team at the same time
+    )
+Every team that enters gets a code of its own, for its members and for coming back.
+For the same event with nobody in it, move its .standings.ron file away.
+
+Nothing is encrypted, and without an event there are no passwords. Use it on a network you trust, and
 don't make it reachable from the internet.
 ";
 
@@ -38,11 +55,13 @@ struct Args {
     listen: Option<String>,
     port: u16,
     config: Config,
+    event: Option<PathBuf>,
     measure: bool,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
-    let mut args = Args { listen: None, port: PORT, config: Config { log: true, ..Config::default() }, measure: false };
+    let config = Config { log: true, ..Config::default() };
+    let mut args = Args { listen: None, port: PORT, config, event: None, measure: false };
     fn number<T: std::str::FromStr>(flag: &str, v: Option<String>) -> Result<T, String> {
         let v = v.ok_or(format!("{flag} needs a value"))?;
         v.parse().map_err(|_| format!("invalid {flag} value {v:?}"))
@@ -54,6 +73,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, Stri
             "--port" => args.port = number("--port", it.next())?,
             "--clients" => args.config.max_clients = number("--clients", it.next())?,
             "--teams" => args.config.max_teams = number("--teams", it.next())?,
+            "--event" => args.event = Some(it.next().ok_or("--event needs a file")?.into()),
             "--measure" => args.measure = true,
             other => return Err(format!("unknown argument {other:?} (try --help)")),
         }
@@ -67,6 +87,19 @@ fn listen(args: &Args) -> std::io::Result<TcpListener> {
         // On Linux this takes IPv4 as well. Where there's no IPv6 at all, take that alone.
         None => TcpListener::bind(("::", args.port)).or_else(|_| TcpListener::bind(("0.0.0.0", args.port))),
     }
+}
+
+/// What the organizer should check before anybody comes.
+fn describe(event: &Event) -> String {
+    let span = |secs: u64| format!("{} h {} min", secs / 3600, secs % 3600 / 60);
+    let when = match event.phase() {
+        Phase::Before(secs) => format!("opens in {}", span(secs)),
+        Phase::Open(Some(secs)) => format!("open for {}", span(secs)),
+        Phase::Open(None) => "open".into(),
+        Phase::Over => "over".into(),
+    };
+    let plan = event.plan();
+    format!("event \"{}\", {when}. Challenges: {}. Teams so far: {}", plan.name, plan.challenges.len(), event.players())
 }
 
 /// Serves more and more teams until it's too much, and prints how each went.
@@ -115,7 +148,7 @@ fn report() -> std::io::Result<()> {
 }
 
 fn main() -> ExitCode {
-    let args = match parse_args(std::env::args().skip(1)) {
+    let mut args = match parse_args(std::env::args().skip(1)) {
         Ok(Some(args)) => args,
         Ok(None) => {
             print!("{HELP}");
@@ -134,6 +167,18 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    if let Some(file) = &args.event {
+        match Event::open(file) {
+            Ok(event) => {
+                println!("{}", describe(&event));
+                args.config.event = Some(Arc::new(event));
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
     }
     match listen(&args).and_then(|listener| Server::start(listener, args.config)) {
         Ok(server) => {
@@ -162,6 +207,7 @@ mod tests {
         assert_eq!((args.port, args.config.max_teams, args.listen.as_deref()), (99, 2, Some("127.0.0.1")));
         assert!(!args.measure && parse("--measure").unwrap().unwrap().measure);
         assert!(parse("--port 99999").is_err() && parse("--nonsense").is_err() && parse("--teams").is_err());
+        assert_eq!(parse("--event cup.ron").unwrap().unwrap().event, Some("cup.ron".into()));
         assert!(parse("--help").unwrap().is_none());
     }
 }

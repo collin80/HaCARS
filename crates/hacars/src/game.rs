@@ -377,7 +377,10 @@ impl Game {
             News::Solved => self.cues.push(Cue::Solved),
             News::Wrong => self.cues.push(Cue::Wrong),
             News::Failed(_) => self.cues.push(Cue::Failed),
-            News::Refused(why) => self.notice = Some(why),
+            News::Refused(why) => {
+                self.notice = Some(why);
+                self.asked = None; // it may have been that
+            }
             News::Teammate(what) => self.team_news = Some((what, now + TEAM_NEWS_SECS)),
             News::Finished => {
                 self.cues.push(Cue::Finished);
@@ -436,6 +439,13 @@ fn hear_news(
     time: Res<Time<Real>>,
 ) {
     let acts = game.progress.finished_acts(&game.campaign);
+    if latest.event.is_some()
+        && let Some(notebook) = latest.notebook.take()
+    {
+        // Nobody else's could come here, and it's never saved on this computer.
+        (game.slot, game.progress) = (None, notebook.progress);
+        notes.update(notebook.taps);
+    }
     // On the title screen a save may have been opened or closed since.
     if let Some(notebook) = latest.notebook.take().filter(|_| !game.at_title && !game.reset) {
         game.note_progress(notebook.progress);
@@ -692,9 +702,13 @@ pub fn follow(
         Play::Nothing => None,
     };
     if game.at_title {
-        let page = if let Some(Start::Title(page)) = asked { page } else { Page::Main };
+        let page = match asked {
+            Some(Start::Title(page)) => page,
+            _ if latest.event.is_some() => Page::Challenges,
+            _ => Page::Main,
+        };
         ui.title = TitleState::on(page, game.slot);
-        if !page.has_save() {
+        if !page.has_save() && latest.event.is_none() {
             game.close();
         }
         // Nothing of one save may show up in the next.

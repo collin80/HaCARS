@@ -115,6 +115,26 @@ cargo run --release -p hacars -- --connect pi.local --name Ann --team Red   # on
 
 Or choose "Join a server" on the title screen. Whoever names the same team plays together, and each team has a city of its own. Whoever starts a game has its save; the others can keep a copy from the menu. If the connection breaks, the game picks up where it was. Both sides need the same version of HaCARs. `hacars_server --help` lists the options, and the server listens on TCP port 7228.
 
+**Hold an event.** The server can run a competition: the challenges for points, with the same cars for every team and makes that nobody has seen before. Write its rules into a file and start the server with it:
+
+```ron
+(
+    name: "Spring cup",
+    code: "kestrel",                          // to enter as a new team
+    challenges: ["c-brake", "c-horn"],        // all of them if left out
+    starts: Some("2026-12-20 10:00 +01:00"),  // these three can be left out too
+    ends: Some("2026-12-20 16:00 +01:00"),
+    computers: Some(4),                       // for each team at the same time
+)
+```
+
+```sh
+cargo run --release -p hacars_server -- --event cup.ron --teams 16 --clients 64
+cargo run --release -p hacars -- --connect pi.local --name Ann --team Red --code kestrel
+```
+
+A new team enters with the event's code and gets a code of its own. Teammates join with that one, and it's the way back in from any computer. The first team to solve a challenge gets 10% more for it. The server keeps the points, in `cup.standings.ron` next to the event's file, so a restart or a power cut loses none. That file also has every team's code, in case one is forgotten, and the number all answers follow from, so keep it to yourself. The times go by the server's clock, so check it on a Pi without a network. There's no leaderboard in the game yet.
+
 The bridge to real tools is on the player's computer: `candump vcan0` there shows the bus that player is looking at.
 
 **On a Raspberry Pi** with a 64-bit system, the server can run as a service that starts with the Pi. This builds it on your computer, with no cross compiler, and installs it over ssh; run it again to update:

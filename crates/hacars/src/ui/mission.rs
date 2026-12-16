@@ -1,6 +1,7 @@
 //! The mission card, and the mission list, debrief and Codex windows.
 
 use bevy_egui::egui::{self, RichText, Ui};
+use hacars_world::event::{EventInfo, Phase};
 
 use super::fleet::{TapNotes, describe as describe_car};
 use super::story::{choice, story};
@@ -374,8 +375,8 @@ fn goal_label(goal: Goal) -> &'static str {
     }
 }
 
-pub(super) fn windows(ctx: &egui::Context, game: &mut Game, _state: &mut UiState) {
-    missions_window(ctx, game);
+pub(super) fn windows(ctx: &egui::Context, game: &mut Game, latest: &Latest) {
+    missions_window(ctx, game, latest);
     debrief_window(ctx, game);
     codex_window(ctx, game);
 }
@@ -422,12 +423,17 @@ pub(super) fn mission_list(ui: &mut Ui, game: &Game, height: f32) -> Option<Stri
 }
 
 /// Every challenge, and what it brought or would bring. Returns the one clicked.
-pub(super) fn challenge_list(ui: &mut Ui, game: &Game, height: f32) -> Option<String> {
+/// In an event, those that are part of it.
+pub(super) fn challenge_list(ui: &mut Ui, game: &Game, event: Option<&EventInfo>, height: f32) -> Option<String> {
     let mut start = None;
-    ui.strong(points(game));
+    let listed = |c: &&Mission| event.is_none_or(|e| e.challenges.contains(&c.id));
+    let challenges: Vec<&Mission> = game.campaign.challenges.iter().filter(listed).collect();
+    let most: u32 = challenges.iter().map(|c| c.points).sum();
+    ui.strong(format!("{} of {most} points", score::total(&game.progress.sheet)));
+    let open = event.is_none_or(|e| matches!(e.phase, Phase::Open(_)));
     egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
         egui::Grid::new("challenges").spacing([12.0, 4.0]).show(ui, |ui| {
-            for c in &game.campaign.challenges {
+            for c in challenges {
                 let sheet = game.progress.sheet.get(&c.id).cloned().unwrap_or_default();
                 if sheet.solved.is_some() {
                     ui.colored_label(good(), "solved");
@@ -435,9 +441,12 @@ pub(super) fn challenge_list(ui: &mut Ui, game: &Game, height: f32) -> Option<St
                     ui.colored_label(warn(), "open");
                 }
                 ui.label(&c.title);
-                ui.label(format!("{} of {}", sheet.worth(c), c.points));
+                let first = event.is_some_and(|e| e.firsts.contains(&c.id));
+                let first = if first { ", first!" } else { "" };
+                ui.label(format!("{} of {}{first}", sheet.worth(c), c.points));
                 let current = game.active.as_ref().is_some_and(|a| a.state.id == c.id);
-                if ui.button(if current { "Restart" } else { "Start" }).clicked() {
+                let button = egui::Button::new(if current { "Restart" } else { "Start" });
+                if ui.add_enabled(open, button).clicked() {
                     start = Some(c.id.clone());
                 }
                 ui.end_row();
@@ -447,16 +456,12 @@ pub(super) fn challenge_list(ui: &mut Ui, game: &Game, height: f32) -> Option<St
     start
 }
 
-fn points(game: &Game) -> String {
-    format!("{} of {} points", score::total(&game.progress.sheet), score::most(&game.campaign))
-}
-
 pub(super) fn missions_done(game: &Game) -> String {
     format!("{} of {} missions done", game.progress.completed.len(), game.campaign.missions().count())
 }
 
 /// The list as a window, for changing to another mission from within one.
-fn missions_window(ctx: &egui::Context, game: &mut Game) {
+fn missions_window(ctx: &egui::Context, game: &mut Game, latest: &Latest) {
     let mut open = game.show_missions;
     let mut start = None;
     egui::Window::new(if game.challenge() { "Challenges" } else { "Missions" })
@@ -468,7 +473,7 @@ fn missions_window(ctx: &egui::Context, game: &mut Game) {
         .show(ctx, |ui| {
             let height = ctx.viewport_rect().height() * 0.6;
             if game.challenge() {
-                start = challenge_list(ui, game, height);
+                start = challenge_list(ui, game, latest.event.as_ref(), height);
                 return;
             }
             start = mission_list(ui, game, height);

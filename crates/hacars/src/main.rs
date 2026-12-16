@@ -26,7 +26,6 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_egui::EguiPlugin;
-use hacars_world::net::client::Login;
 use hacars_world::{mission, sim};
 use mission::progress::Progress;
 use saves::Slot;
@@ -50,6 +49,8 @@ OPTIONS:
                         Join a team on this computer, where hacars_server runs
         --name <NAME>   Your name there (default: the one used last)
         --team <TEAM>   The team to join. Whoever names the same one plays together
+        --code <CODE>   If an event is held there: its code to enter with a new team,
+                        or your team's to join it
     These go straight into the sandbox, with the save last played if there is one:
         --seed <N>      Random seed for traffic and bus timing (default 1)
         --city <N>      Which generated city to play in, whatever the save says
@@ -74,6 +75,7 @@ struct Args {
     connect: Option<String>,
     name: Option<String>,
     team: Option<String>,
+    code: Option<String>,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
@@ -87,6 +89,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         connect: None,
         name: None,
         team: None,
+        code: None,
     };
     fn number<T: std::str::FromStr>(flag: &str, v: Option<String>) -> Result<T, String> {
         let v = v.ok_or(format!("{flag} needs a value"))?;
@@ -119,6 +122,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--connect" => args.connect = Some(it.next().ok_or("--connect needs an address")?),
             "--name" => args.name = Some(it.next().ok_or("--name needs a value")?),
             "--team" => args.team = Some(it.next().ok_or("--team needs a value")?),
+            "--code" => args.code = Some(it.next().ok_or("--code needs a value")?),
             "--traffic" => args.traffic = Some(number("--traffic", it.next())?),
             other => return Err(format!("unknown argument {other:?} (try --help)")),
         }
@@ -162,7 +166,8 @@ fn main() -> AppExit {
         settings.server = server;
         settings.player = pick(args.name, &settings.player, "Player");
         settings.team = pick(args.team, &settings.team, "Team");
-        Login { server: settings.server.clone(), name: settings.player.clone(), team: settings.team.clone() }
+        settings.code = args.code.unwrap_or_else(|| std::mem::take(&mut settings.code));
+        settings.login()
     });
     let scripted = ["HACARS_MISSION", "HACARS_SHOTS", "HACARS_FPS"].iter().any(|v| std::env::var_os(v).is_some());
     let last = (!list.is_empty()).then(|| list.remove(0)).map(|(n, save)| (Slot::Save(n), save));

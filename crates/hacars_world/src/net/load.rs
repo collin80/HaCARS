@@ -155,8 +155,13 @@ pub fn measure(load: Load, duration: Duration) -> io::Result<Measured> {
 
 /// One client. The first in each team starts the sandbox and taps the cars.
 fn play(address: &str, team: usize, client: usize, load: Load, stage: &Stage) -> io::Result<Seen> {
-    let login = Login { server: address.into(), name: format!("Client {client}"), team: format!("Team {team}") };
-    let (_, mut stream) = enter(&login, None, 0).map_err(|e| io::Error::other(e.into_text()))?;
+    let login = Login {
+        server: address.into(),
+        name: format!("Client {client}"),
+        team: format!("Team {team}"),
+        code: String::new(),
+    };
+    let (_, _, mut stream) = enter(&login, None, 0).map_err(|e| io::Error::other(e.into_text()))?;
     let mut out = stream.get_ref().try_clone()?;
     let mut send = |message| write_message(&mut out, &message);
     let order = |command| ToServer::Command(Box::new(command));

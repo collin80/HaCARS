@@ -4,6 +4,7 @@
 
 use bevy::light::{CascadeShadowConfig, DirectionalLightShadowMap};
 use bevy::prelude::*;
+use hacars_world::net::client::Login;
 use serde::{Deserialize, Serialize};
 
 use crate::mission::data::TimeOfDay;
@@ -85,6 +86,21 @@ pub struct Settings {
     pub server: String,
     pub player: String,
     pub team: String,
+    /// What let us into an event there: the team's own code, once it has one.
+    pub code: String,
+}
+
+impl Settings {
+    /// Where to go and as whom, by what was typed last.
+    pub fn login(&self) -> Login {
+        let or = |typed: &str, usual: &str| if typed.trim().is_empty() { usual.into() } else { typed.to_string() };
+        Login {
+            server: self.server.clone(),
+            name: or(&self.player, "Player"),
+            team: or(&self.team, "Team"),
+            code: self.code.clone(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -104,6 +120,7 @@ impl Default for Settings {
             server: String::new(),
             player: String::new(),
             team: String::new(),
+            code: String::new(),
         }
     }
 }

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use super::bridge::ClientBridges;
 use super::smooth::Smoother;
 use super::{
-    Hello, MAX_HELLO, MAX_TO_CLIENT, PING_EVERY, PORT, SILENCE, ToClient, ToServer, VERSION, greet, greeted,
+    Hello, MAX_HELLO, MAX_TO_CLIENT, PING_EVERY, PORT, Pass, SILENCE, ToClient, ToServer, VERSION, greet, greeted,
     read_message, write_message,
 };
 use crate::link::{Command, Link, LinkStatus, Update};
@@ -35,6 +35,8 @@ pub struct Login {
     pub server: String,
     pub name: String,
     pub team: String,
+    /// Only for an event: its code to enter as a new team, or the team's own to join it.
+    pub code: String,
 }
 
 /// Adds the usual port to an address that has none.
@@ -84,6 +86,7 @@ struct State {
 }
 
 struct Shared {
+    /// In an event, with the team's own code.
     login: Login,
     state: Mutex<State>,
     /// Told when there's something to send.
@@ -120,7 +123,11 @@ impl NetLink {
     /// Connects, and waits for the first update. The error is for the player to read.
     pub fn connect(login: Login, ifaces: Vec<String>) -> Result<Self, String> {
         let login = Login { server: with_port(&login.server), ..login };
-        let (ticket, mut stream) = enter(&login, None, 0).map_err(|e| e.into_text())?;
+        let (ticket, pass, mut stream) = enter(&login, None, 0).map_err(|e| e.into_text())?;
+        let login = match pass {
+            Some(Pass { team, code }) => Login { team, code, ..login },
+            None => login,
+        };
         let first = next_update(&mut stream).map_err(|e| format!("{} hung up: {e}", login.server))?;
         let now = Instant::now();
         let mut smoother = Smoother::new(now);
@@ -140,6 +147,13 @@ impl NetLink {
                 .map_err(|e| e.to_string())?
         };
         Ok(Self { shared, bridges, thread: Some(thread) })
+    }
+}
+
+impl NetLink {
+    /// As whom we're there. In an event the server has put the team's name and code in.
+    pub fn login(&self) -> Login {
+        self.shared.login.clone()
     }
 }
 
@@ -197,7 +211,9 @@ impl Failed {
     }
 }
 
-pub(super) fn enter(login: &Login, ticket: Option<u64>, seen: u64) -> Result<(u64, BufReader<TcpStream>), Failed> {
+type Entered = (u64, Option<Pass>, BufReader<TcpStream>);
+
+pub(super) fn enter(login: &Login, ticket: Option<u64>, seen: u64) -> Result<Entered, Failed> {
     let server = &login.server;
     let network = |e: io::Error| Failed::Network(format!("Can't reach {server}: {e}"));
     let mut tried = Err(io::Error::other("there's no such computer"));
@@ -221,12 +237,12 @@ pub(super) fn enter(login: &Login, ticket: Option<u64>, seen: u64) -> Result<(u6
         }
         None => return Err(Failed::Refused(format!("{server} isn't a HaCARs server."))),
     }
-    let (name, team) = (login.name.clone(), login.team.clone());
-    let hello = Hello { missions: Campaign::fingerprint(), name, team, ticket, seen };
+    let Login { name, team, code, .. } = login.clone();
+    let hello = Hello { missions: Campaign::fingerprint(), name, team, code, ticket, seen };
     write_message(&mut stream, &hello).map_err(network)?;
     let mut stream = BufReader::new(stream);
     match read_message(&mut stream, MAX_HELLO).map_err(network)? {
-        ToClient::Welcome { ticket } => Ok((ticket, stream)),
+        ToClient::Welcome { ticket, pass } => Ok((ticket, pass, stream)),
         ToClient::Refused(why) => Err(Failed::Refused(why)),
         ToClient::Update(_) => Err(Failed::Refused("The server said something unexpected.".into())),
     }
@@ -263,7 +279,7 @@ fn stay(shared: &Shared, bridges: &ClientBridges, mut ticket: u64, mut stream: B
                 return;
             }
             let why = match enter(&shared.login, Some(ticket), seen) {
-                Ok((new, stream)) => {
+                Ok((new, _, stream)) => {
                     ticket = new;
                     break stream;
                 }

@@ -3,6 +3,8 @@
 #   [Service]
 #   ExecStart=
 #   ExecStart=/usr/local/bin/hacars_server --teams 16 --clients 64
+# An event's file belongs in /var/lib/hacars-server, where its standings are kept too:
+#   ExecStart=/usr/local/bin/hacars_server --teams 16 --event /var/lib/hacars-server/cup.ron
 [Unit]
 Description=HaCARs server
 After=network.target
@@ -12,8 +14,10 @@ ExecStart=/usr/local/bin/hacars_server
 Restart=on-failure
 RestartSec=2
 
-# It only needs a TCP port: no files, no privileges, no user of its own.
+# It only needs a TCP port, and a folder for events: no privileges, no user of its own.
 DynamicUser=yes
+StateDirectory=hacars-server
+StateDirectoryMode=0700
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 ProtectSystem=strict

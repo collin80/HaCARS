@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::data::{Campaign, Mission};
+use super::data::Mission;
 
 /// What an objective's first, second and third hint cost, in percent of its share of the points.
 const HINT_PERCENT: [u32; 3] = [10, 20, 30];
@@ -70,14 +70,10 @@ pub fn total(sheet: &ScoreSheet) -> u32 {
     sheet.values().filter_map(|s| s.solved).sum()
 }
 
-/// The points there are.
-pub fn most(campaign: &Campaign) -> u32 {
-    campaign.challenges.iter().map(|c| c.points).sum()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mission::data::Campaign;
 
     #[test]
     fn hints_cost_more_and_more_but_never_everything() {

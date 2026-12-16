@@ -16,6 +16,7 @@
 
 mod badge;
 mod diag;
+mod event;
 mod faces;
 pub mod fleet;
 mod lessons;
@@ -351,7 +352,7 @@ fn draw_ui(
     } else if game.sandbox() {
         seat::take_the_wheel(&ctx, view, &latest, &mut focus, &mut game.requests);
     }
-    mission::windows(&ctx, game, state);
+    mission::windows(&ctx, game, &latest);
     story::windows(&ctx, game);
     let edited = settings::settings_window(&ctx, game, state, &settings);
     settings.set_if_neq(edited);
@@ -532,6 +533,11 @@ fn team_labels(ui: &mut Ui, latest: &Latest) {
         LinkStatus::Online { server, team } => {
             ui.separator();
             ui.label(format!("Team {team}")).on_hover_text(format!("On {server}"));
+            if let Some(info) = &latest.event {
+                ui.separator();
+                ui.label(format!("{}: {}", info.name, event::phase(info.phase)))
+                    .on_hover_text(format!("Your team's code is {}", info.team_code));
+            }
         }
         LinkStatus::Lost { server, .. } => {
             ui.separator();

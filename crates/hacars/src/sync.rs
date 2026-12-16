@@ -10,6 +10,7 @@ use std::sync::Arc;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use can_core::{BusEvent, BusId, SimTime};
+use hacars_world::event::EventInfo;
 use hacars_world::link::{
     BridgeStatus, ClientId, ClientInfo, Link, LinkStatus, News, Notebook, Play, Seat, TapInfo, Update as SimUpdate,
 };
@@ -56,6 +57,8 @@ pub struct Latest {
     pub news: Vec<News>,
     /// The save and the tap notes, if they have changed. `game.rs` takes this too.
     pub notebook: Option<Box<Notebook>>,
+    /// The competition this is part of.
+    pub event: Option<EventInfo>,
     /// Everyone connected to the session, and which of them this is.
     pub clients: Vec<ClientInfo>,
     pub you: ClientId,
@@ -188,6 +191,7 @@ impl Plugin for SyncPlugin {
             mission: None,
             news: Vec::new(),
             notebook: None,
+            event: None,
             clients: Vec::new(),
             you: ClientId(0),
             seat: None,
@@ -309,6 +313,7 @@ pub fn pull(
     latest.roster = update.roster;
     latest.flees_at = update.flees_at;
     latest.mission = update.mission;
+    latest.event = update.event;
     latest.news.extend(update.news);
     if update.notebook.is_some() {
         latest.notebook = update.notebook;

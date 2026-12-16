@@ -27,7 +27,7 @@ pub const PORT: u16 = 7228;
 
 const MAGIC: [u8; 6] = *b"HaCARs";
 /// Goes up whenever a message changes, or anything a message is made of.
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
 
 /// The longest messages taken. The save and a replay go up, the traffic comes down.
 const MAX_TO_SERVER: u32 = 8 << 20;
@@ -51,10 +51,19 @@ struct Hello {
     missions: u64,
     name: String,
     team: String,
+    /// What lets one into an event: its code for a new team, or the team's own.
+    code: String,
     /// From the last [`ToClient::Welcome`], to get back in as the same client, and how far
     /// it got in the traffic ([`Update::seen`]).
     ticket: Option<u64>,
     seen: u64,
+}
+
+/// Lets one back into an event, even if the server has been restarted.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Pass {
+    team: String,
+    code: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -68,7 +77,11 @@ enum ToServer {
 
 #[derive(Debug, Serialize, Deserialize)]
 enum ToClient {
-    Welcome { ticket: u64 },
+    /// In an event, with the team that the code belongs to and the team's own code.
+    Welcome {
+        ticket: u64,
+        pass: Option<Pass>,
+    },
     Refused(String),
     Update(Box<Update>),
 }

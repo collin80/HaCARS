@@ -3,6 +3,7 @@
 use bevy_egui::egui::{self, Align2, Button, ComboBox, DragValue, Grid, RichText, ScrollArea, Slider, TextEdit, Ui};
 
 use super::badge::{self, Badge};
+use super::event;
 use super::mission::{WELCOME, challenge_list, mission_list, missions_done};
 use super::palette::{DIM, NORMAL, bad};
 use crate::game::{Game, Start};
@@ -15,7 +16,6 @@ use crate::sim::scenario::MissionCar;
 use crate::sync::Latest;
 use hacars_world::link::LinkStatus;
 use hacars_world::net::MAX_NAME;
-use hacars_world::net::client::Login;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
@@ -136,12 +136,13 @@ pub(super) fn title_screen(
                 ui.label(RichText::new("HaCARs").size(52.0).strong());
                 ui.label(RichText::new("Every car talks. Learn to listen.").color(NORMAL));
                 ui.add_space(16.0);
+                event::banner(ui, latest);
                 team(ui, game, latest);
                 match title.page {
-                    Page::Main => quit = main_page(ui, game, title, settings_open),
+                    Page::Main => quit = main_page(ui, game, latest.event.is_some(), title, settings_open),
                     Page::NewGame => new_game(ui, game, title),
                     Page::Missions => missions(ui, screen.height(), game),
-                    Page::Challenges => challenges(ui, screen.height(), game, title),
+                    Page::Challenges => challenges(ui, screen.height(), game, latest, title),
                     Page::Load => load_game(ui, screen.height(), game, title),
                     Page::Sandbox => sandbox(ui, game, title, settings),
                     Page::Join => join(ui, game, title, settings),
@@ -167,8 +168,8 @@ fn entry(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add_sized([ui.available_width(), height], Button::new(RichText::new(text).size(17.0)))
 }
 
-fn main_page(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings_open: &mut bool) -> bool {
-    if let Some((n, save)) = title.list.first() {
+fn main_page(ui: &mut Ui, game: &mut Game, in_event: bool, title: &mut TitleState, settings_open: &mut bool) -> bool {
+    if let Some((n, save)) = title.list.first().filter(|_| !in_event) {
         if entry(ui, "Continue").clicked() {
             game.resume(Slot::Save(*n), save.clone());
         }
@@ -187,6 +188,9 @@ fn main_page(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings_open
         if page == Page::Load && title.list.is_empty() {
             continue;
         }
+        if in_event && matches!(page, Page::NewGame | Page::Load | Page::Sandbox) {
+            continue; // the server wouldn't play them
+        }
         if page == Page::Join && game.online.on {
             if entry(ui, "Leave the team").clicked() {
                 game.online.leave = Some(Page::Main);
@@ -194,7 +198,7 @@ fn main_page(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings_open
             continue;
         }
         if entry(ui, text).clicked() {
-            if page == Page::Challenges {
+            if page == Page::Challenges && !in_event {
                 match saves::dir().and_then(|dir| saves::practice(&dir)) {
                     Ok(round) => game.open(Slot::Practice, round, Start::Title(page)),
                     Err(e) => game.notice = Some(format!("Can't open the challenges: {e}")),
@@ -245,24 +249,27 @@ fn join(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings: &mut Set
                 ("Server", "raspberrypi.local", &mut settings.server),
                 ("Your name", "Player", &mut settings.player),
                 ("Team", "Team", &mut settings.team),
+                ("Code", "only for an event", &mut settings.code),
             ] {
                 ui.label(label);
-                let limit = if label == "Server" { 200 } else { MAX_NAME };
+                let limit = match label {
+                    "Server" => 200,
+                    "Code" => 64,
+                    _ => MAX_NAME,
+                };
                 ui.add(TextEdit::singleline(text).hint_text(hint).char_limit(limit));
                 ui.end_row();
             }
         });
         ui.weak("Whoever names the same team plays together. Nothing is encrypted, so use a network you trust.");
+        ui.weak(
+            "If an event is held there, enter its code to bring a new team, or a team's own code to join that one.",
+        );
         ui.add_space(8.0);
         let ready = !settings.server.trim().is_empty();
         let button = Button::new(RichText::new("Join").size(17.0));
         if ui.add_enabled_ui(ready, |ui| ui.add_sized([ui.available_width(), 34.0], button)).inner.clicked() {
-            let or = |typed: &str, usual: &str| if typed.trim().is_empty() { usual.into() } else { typed.to_string() };
-            game.online.join = Some(Login {
-                server: settings.server.clone(),
-                name: or(&settings.player, "Player"),
-                team: or(&settings.team, "Team"),
-            });
+            game.online.join = Some(settings.login());
             if let Err(e) = settings.save() {
                 game.notice = Some(format!("Couldn't save your settings: {e}"));
             }
@@ -331,15 +338,18 @@ fn missions(ui: &mut Ui, height: f32, game: &mut Game) {
     }
 }
 
-fn challenges(ui: &mut Ui, height: f32, game: &mut Game, title: &mut TitleState) {
+fn challenges(ui: &mut Ui, height: f32, game: &mut Game, latest: &Latest, title: &mut TitleState) {
     ui.heading("Challenges");
     ui.label(
         "Puzzles for points, in cars of makes you've never met. Every tool is there. Hints cost points, and a wrong \
          answer makes you wait before the next try.",
     );
     ui.separator();
-    if let Some(id) = challenge_list(ui, game, height * 0.4) {
+    if let Some(id) = challenge_list(ui, game, latest.event.as_ref(), height * 0.4) {
         game.pending = Some(Start::Mission(id));
+    }
+    if latest.event.is_some() {
+        return; // the round is the event's
     }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
@@ -539,11 +549,11 @@ fn list_entry(ui: &mut Ui, game: &mut Game) {
 }
 
 /// What the pause menu offers a team.
-fn team_entries(ui: &mut Ui, game: &mut Game, ending: &mut bool) {
+fn team_entries(ui: &mut Ui, game: &mut Game, in_event: bool, ending: &mut bool) {
     if !game.sandbox() {
         list_entry(ui, game);
     }
-    if game.slot.is_none() && entry(ui, "Save it here too").clicked() {
+    if game.slot.is_none() && !in_event && entry(ui, "Save it here too").clicked() {
         game.keep_copy();
     }
     let label = if *ending { "Really end it for everyone?" } else { "End it for everyone…" };
@@ -580,7 +590,7 @@ pub(super) fn pause_menu(
             *settings_open = true;
         }
         if game.online.on {
-            team_entries(ui, game, ending);
+            team_entries(ui, game, latest.event.is_some(), ending);
         } else if game.sandbox() {
             if entry(ui, "Change car or city").clicked() {
                 game.pending = Some(Start::Title(Page::Sandbox));
@@ -595,7 +605,9 @@ pub(super) fn pause_menu(
         ui.add_space(4.0);
         ui.colored_label(
             DIM,
-            if game.online.on {
+            if latest.event.is_some() {
+                "The server keeps your team's points."
+            } else if game.online.on {
                 if game.slot.is_some() {
                     "The team's progress is saved on this computer."
                 } else {

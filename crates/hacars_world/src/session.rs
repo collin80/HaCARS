@@ -7,7 +7,8 @@
 //! each has for itself in `Client`.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use can_core::{BusEvent, BusId, CanFrame, CanId, NodeId, SimTime};
 use vehicle_sim::lanner::{CLUSTER_FIRMWARE, cluster_update};
 use vehicle_sim::{DriverInput, VehicleOutputs, VehicleState};
 
+use crate::event::{Event, Phase};
 use crate::link::{
     Answer, ClientId, ClientInfo, Command, DiagCommand, News, Notebook, Play, Seat, Start, TapInfo, TapNote,
     TimeCommand, TxCommand, Update,
@@ -25,7 +27,7 @@ use crate::mission::progress::PlayerSignal;
 use crate::mission::score::Sheet;
 use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
-use crate::sim::scenario::{Scenario, Setup};
+use crate::sim::scenario::{Scenario, Setup, TRAFFIC};
 use crate::sim::transmit::Transmitter;
 use crate::sim::world::{CarId, FullCar, World};
 
@@ -38,6 +40,9 @@ const MAX_PENDING_STEPS: u32 = 1000;
 const MAX_JOBS: usize = 100;
 const MAX_ONCE: usize = 1000;
 pub const MAX_SIGNALS: usize = 5000;
+
+/// For whoever goes on playing.
+const OVER: &str = "The event is over.";
 
 pub const SPEEDS: [f64; 6] = [0.1, 0.25, 0.5, 1.0, 2.0, 4.0];
 
@@ -218,6 +223,8 @@ pub struct Session {
     gone: u64,
     /// The same count when this game began.
     began: u64,
+    /// The competition this is part of, and as which player.
+    event: Option<(Arc<Event>, String)>,
 }
 
 impl Session {
@@ -247,6 +254,56 @@ impl Session {
             waiting: VecDeque::new(),
             gone: 0,
             began: 0,
+            event: None,
+        }
+    }
+
+    /// Makes this the session of a player in a competition, and takes up what they have
+    /// done in it. From now on the event's rules apply, whatever a client asks for.
+    pub fn enter_event(&mut self, event: Arc<Event>, player: &str) {
+        if let Some((progress, waits)) = event.resume(player) {
+            self.waits = waits.into_iter().collect();
+            self.write(|n| n.progress = progress);
+        }
+        self.event = Some((event, player.into()));
+    }
+
+    /// What somebody may start in a competition, or why they can't. Only the choice of a
+    /// challenge is theirs. The save is the event's, or they could bring points along.
+    fn by_the_rules(&self, event: &Event, start: &Start) -> Result<Start, String> {
+        if let Play::Mission(id) = &start.play {
+            if !event.plan().challenges.contains(id) {
+                return Err("That isn't part of this event.".into());
+            }
+            match event.phase() {
+                Phase::Before(_) => return Err("The event hasn't begun yet.".into()),
+                Phase::Over => return Err(OVER.into()),
+                Phase::Open(_) => {}
+            }
+        } else if start.play != Play::Nothing {
+            return Err("There's no sandbox in an event.".into());
+        }
+        let progress = self.notebook.progress.clone();
+        // Another try has other traffic and other random numbers, so that nothing an ECU
+        // said in the last one can simply be repeated. Hashed, because traffic can be seen,
+        // and mustn't lead back to the makes.
+        let mut seed = DefaultHasher::new();
+        (progress.makes_seed, self.run).hash(&mut seed);
+        let seed = seed.finish();
+        Ok(Start { city: event.plan().city, seed, traffic: TRAFFIC, progress, play: start.play.clone() })
+    }
+
+    /// Whether answers, hints and goals count now. Outside of events they always do.
+    fn is_open(&self) -> bool {
+        self.event.as_ref().is_none_or(|(event, _)| event.is_open())
+    }
+
+    /// Gives the event what has changed.
+    fn report(&self) {
+        if let Some((event, player)) = &self.event {
+            let waits: BTreeMap<String, u64> =
+                self.waits.iter().map(|(id, left)| (id.clone(), left.as_secs())).collect();
+            event.keep(player, &self.notebook.progress, waits);
         }
     }
 
@@ -451,7 +508,7 @@ impl Session {
                 }
             }
             Command::Answer { objective, answer } => self.answer(from, objective, answer),
-            Command::Hint(objective) => self.hint(objective),
+            Command::Hint(objective) => self.hint(from, objective),
             Command::KeepSignal(_) if self.notebook.progress.signals.len() >= MAX_SIGNALS => {
                 self.refuse(from, "There are too many saved signals.".into());
             }
@@ -479,6 +536,7 @@ impl Session {
     fn write(&mut self, change: impl FnOnce(&mut Notebook)) {
         change(&mut self.notebook);
         self.notebook_version += 1;
+        self.report();
     }
 
     /// Turns a client to a tapped car.
@@ -560,8 +618,8 @@ impl Session {
         let news = std::mem::take(&mut client.news);
         let events_dropped = client.lost;
         // An empty notebook must never reach someone who'd save it over a real one.
-        let changed =
-            self.playing && std::mem::replace(&mut client.notebook, self.notebook_version) != self.notebook_version;
+        let changed = (self.playing || self.event.is_some())
+            && std::mem::replace(&mut client.notebook, self.notebook_version) != self.notebook_version;
         self.forget_seen();
 
         let world = &self.world;
@@ -579,7 +637,7 @@ impl Session {
                 driver: self.driver,
                 input: input.clone(),
             }),
-            notebook: changed.then(|| Box::new(self.notebook.clone())),
+            notebook: changed.then(|| Box::new(self.notebook_for_clients())),
             car: world.snapshot(view),
             cars: world.views(),
             taps: self.taps(),
@@ -588,6 +646,7 @@ impl Session {
             roster: world.roster().to_vec(),
             flees_at: self.flees_at,
             mission: self.mission.clone(),
+            event: self.event.as_ref().map(|(event, player)| event.info(player)),
             control: self.control.clone(),
             bridges: Vec::new(),
             tx_jobs: tx.map(|tx| tx.views()).unwrap_or_default(),
@@ -598,6 +657,15 @@ impl Session {
             events_dropped,
             news,
         })
+    }
+
+    fn notebook_for_clients(&self) -> Notebook {
+        match self.event {
+            Some(_) => {
+                Notebook { progress: Event::for_client(&self.notebook.progress), taps: self.notebook.taps.clone() }
+            }
+            None => self.notebook.clone(),
+        }
     }
 
     fn describe(&self, client: &Client) -> ClientInfo {
@@ -619,7 +687,13 @@ impl Session {
     }
 
     /// Leaves the world for a fresh one. A mission that doesn't exist changes nothing.
-    fn start(&mut self, from: ClientId, start: Start) {
+    fn start(&mut self, from: ClientId, mut start: Start) {
+        if let Some((event, _)) = &self.event {
+            start = match self.by_the_rules(event, &start) {
+                Ok(start) => start,
+                Err(why) => return self.refuse(from, why),
+            };
+        }
         let makes_seed = start.progress.makes_seed;
         let (setup, mission) = match &start.play {
             Play::Nothing => (None, None),
@@ -674,7 +748,7 @@ impl Session {
             // The same save goes on. A teammate may have written in it a moment ago.
             (ours.mission, ours.welcomed) = (progress.mission, progress.welcomed);
             progress = std::mem::take(ours);
-        } else {
+        } else if self.event.is_none() {
             self.waits.clear();
         }
         self.playing = start.play != Play::Nothing;
@@ -728,7 +802,10 @@ impl Session {
         self.definition().is_none_or(Mission::free_taps)
     }
 
-    fn hint(&mut self, i: usize) {
+    fn hint(&mut self, from: ClientId, i: usize) {
+        if !self.is_open() {
+            return self.refuse(from, OVER.into());
+        }
         let Some(count) = self.definition().and_then(|m| m.objectives.get(i)).map(|o| o.hints.len()) else { return };
         let Some(active) = &mut self.mission else { return };
         if active.hints[i] < count {
@@ -747,6 +824,9 @@ impl Session {
 
     /// Grades the player's answer to objective `i`. One that doesn't fit the question is ignored.
     fn answer(&mut self, from: ClientId, i: usize, answer: Answer) {
+        if !self.is_open() {
+            return self.refuse(from, OVER.into());
+        }
         let Some(check) = self.definition().and_then(|m| m.objectives.get(i)).map(|o| o.check.clone()) else { return };
         if self.mission.as_ref().is_some_and(|m| m.wait > 0.0 || (self.scores() && m.done[i])) {
             return; // the player sees how long they have to wait
@@ -881,6 +961,7 @@ impl Session {
         if let Some(active) = &mut self.mission {
             active.wait = wait.as_secs_f32();
         }
+        self.report();
     }
 
     /// Takes up a challenge where it was left: what has been paid for, and the wait.
@@ -912,7 +993,11 @@ impl Session {
             (active.finished, active.truths) = (true, truths);
         }
         if let Some(challenge) = self.definition().filter(|m| m.is_challenge()).cloned() {
-            self.mark(|sheet| sheet.solved = Some(sheet.worth(&challenge)));
+            let first = match &self.event {
+                Some((event, player)) if self.scores() => event.solved(player, &challenge.id, challenge.points),
+                _ => 0,
+            };
+            self.mark(|sheet| sheet.solved = Some(sheet.worth(&challenge) + first));
             return self.tell_all(News::Finished);
         }
         // Whoever plays it again may decide again.
@@ -951,7 +1036,7 @@ impl Session {
     pub fn tick(&mut self, dt: Duration) {
         // Pausing the world doesn't pause this, nor makes speeding it up any shorter.
         self.tick_waits(dt);
-        if self.mission.is_none() || self.control.paused {
+        if self.mission.is_none() || self.control.paused || !self.is_open() {
             return;
         }
         // It doesn't matter who is looking at which car: only what the mission's one does.
@@ -1107,6 +1192,7 @@ fn transmit(tx: &mut Transmitter, now: SimTime, command: TxCommand) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::{Plan, test_plan};
     use crate::mission::progress::Progress;
     use crate::sim::scenario::MissionCar;
     use crate::sim::tester::Target;
@@ -1121,6 +1207,129 @@ mod tests {
 
     fn news(session: &Session) -> &[News] {
         &session.client(ME).unwrap().news
+    }
+
+    /// A team's session in an event, with one client.
+    fn in_event(event: &Arc<Event>, team: &str) -> Session {
+        event.enroll(team);
+        let mut session = Session::new(Arc::new(RoadNetwork::city(1)), 1.into(), 1, 0);
+        session.enter_event(Arc::clone(event), team);
+        assert_eq!(session.join("Me"), ME);
+        session
+    }
+
+    fn challenge(id: &str) -> Command {
+        start(1, Play::Mission(id.into()))
+    }
+
+    /// The right answer to "First contact".
+    fn brake_id(session: &Session) -> String {
+        let layout = session.subject().unwrap().vehicle.layout();
+        format!("{:X}", layout.find(semantic("BrakePedal").unwrap()).unwrap().0.def.id.raw())
+    }
+
+    fn say(session: &mut Session, text: String) {
+        session.handle(ME, Command::Answer { objective: 0, answer: Answer::Text(text) });
+    }
+
+    #[test]
+    fn an_event_has_its_own_rules() {
+        let event = Arc::new(Event::unsaved(Plan { challenges: vec!["c-brake".into()], ..test_plan() }));
+        let (mut red, mut blue) = (in_event(&event, "Red"), in_event(&event, "Blue"));
+        for play in ["c-papers", "a1-speed"].map(|id| Play::Mission(id.into())) {
+            red.handle(ME, start(1, play));
+            assert!(matches!(news(&red).last(), Some(News::Refused(_))) && red.mission.is_none());
+        }
+        red.handle(ME, start(1, Play::Sandbox(MissionCar::Merlin)));
+        assert!(matches!(news(&red).last(), Some(News::Refused(_))) && red.play == Play::Nothing);
+
+        for session in [&mut red, &mut blue] {
+            session.handle(ME, challenge("c-brake"));
+        }
+        let id = brake_id(&red);
+        assert_eq!(brake_id(&blue), id, "the puzzles are the same for everyone");
+        red.handle(ME, Command::Hint(0));
+        say(&mut red, id.clone());
+        std::thread::sleep(Duration::from_millis(3)); // the earlier one is ahead
+        say(&mut blue, id.clone());
+        // 10 for the hint, and 10 for being first.
+        assert_eq!(event.ranking(), [("Red".into(), 100), ("Blue".into(), 100)]);
+        assert_eq!(event.info("Red").firsts, ["c-brake"]);
+
+        // Nothing is paid twice, and leaving the game loses nothing.
+        red.handle(ME, start(1, Play::Nothing));
+        red.handle(ME, challenge("c-brake"));
+        say(&mut red, id);
+        assert_eq!(event.ranking()[0], ("Red".into(), 100));
+    }
+
+    #[test]
+    fn nothing_counts_before_or_after_an_event() {
+        let plan =
+            |starts: &str, ends: &str| Plan { starts: Some(starts.into()), ends: Some(ends.into()), ..test_plan() };
+        for (starts, ends) in
+            [("2020-01-01 00:00 Z", "2020-01-02 00:00 Z"), ("2999-01-01 00:00 Z", "2999-01-02 00:00 Z")]
+        {
+            let mut session = in_event(&Arc::new(Event::unsaved(plan(starts, ends))), "Red");
+            session.handle(ME, challenge("c-brake"));
+            assert!(session.mission.is_none() && matches!(news(&session)[..], [News::Refused(_)]));
+        }
+        // It ends while somebody is playing.
+        let mut session = in_event(&Arc::new(Event::unsaved(test_plan())), "Red");
+        session.handle(ME, challenge("c-brake"));
+        let over = Arc::new(Event::unsaved(plan("2020-01-01 00:00 Z", "2020-01-02 00:00 Z")));
+        over.enroll("Red");
+        session.event = Some((over, "Red".into()));
+        let id = brake_id(&session);
+        say(&mut session, id);
+        session.handle(ME, Command::Hint(0));
+        session.tick(Duration::from_secs(1));
+        let state = session.mission.as_ref().unwrap();
+        assert!(!state.done[0] && state.hints[0] == 0);
+        assert!(session.sheet().is_none());
+    }
+
+    /// Everything that a client is sent while all the challenges are played, searched for
+    /// what would give an answer away.
+    #[test]
+    fn an_event_keeps_its_secrets() {
+        let event = Arc::new(Event::unsaved(test_plan()));
+        event.enroll("Blue");
+        let mut session = in_event(&event, "Red");
+        let seed = session.notebook.progress.makes_seed;
+        assert_ne!(seed, 0);
+        let has = |bytes: &[u8], secret: &[u8]| bytes.windows(secret.len()).any(|w| w == secret);
+        let mut notebooks = 0;
+        for id in event.plan().challenges.clone() {
+            session.handle(ME, challenge(&id));
+            assert!(session.mission.is_some(), "{id}");
+            let car = &session.subject().unwrap().vehicle;
+            let mut secrets = vec![
+                ("the seed", postcard::to_extend(&seed, Vec::new()).unwrap()),
+                ("the seed as it is", seed.to_le_bytes().to_vec()),
+                ("the VIN", car.vin().as_bytes().to_vec()),
+                ("the network key", car.network_key().to_vec()),
+                ("the event's code", event.plan().code.clone().into_bytes()),
+                ("another team's code", event.team_code("Blue").unwrap().into_bytes()),
+            ];
+            secrets.extend(session.truths().into_iter().map(|t| ("a definition", t.into_bytes())));
+            session.handle(ME, Command::Hint(0));
+            session.handle(ME, Command::KeepSignal(PlayerSignal::default()));
+            say(&mut session, "7FF".into());
+            for _ in 0..40 {
+                for _ in 0..50 {
+                    session.step(Duration::from_millis(1), &mut Vec::new());
+                }
+                session.tick(Duration::from_millis(50));
+                let update = session.update(ME).unwrap();
+                notebooks += usize::from(update.notebook.is_some());
+                let sent = postcard::to_extend(&update, Vec::new()).unwrap();
+                for (what, secret) in &secrets {
+                    assert!(!has(&sent, secret), "{id}: {what}");
+                }
+            }
+        }
+        assert!(notebooks >= 6, "there was something to search");
     }
 
     fn playing(id: &str) -> Session {

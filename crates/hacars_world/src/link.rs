@@ -17,6 +17,7 @@ use can_bridge::BridgeStats;
 use can_core::{BusEvent, BusId, CanFrame, SimTime};
 use vehicle_sim::DriverInput;
 
+use crate::event::EventInfo;
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::session::{Failure, MissionState, SimControl};
 use crate::sim::cities::City;
@@ -260,7 +261,8 @@ pub struct Update {
     pub clients: Vec<ClientInfo>,
     /// `None` if there's no car for the player to drive.
     pub seat: Option<Seat>,
-    /// Only when it has changed, and something is being played.
+    /// Only when it has changed, and something is being played. (In an event it's there from
+    /// the start, and without the makes' seed.)
     pub notebook: Option<Box<Notebook>>,
     /// The tapped car being viewed (all zeros if there's none).
     pub car: CarSnapshot,
@@ -277,6 +279,8 @@ pub struct Update {
     pub flees_at: Option<SimTime>,
     /// `None` in the sandbox.
     pub mission: Option<MissionState>,
+    /// The competition that this is part of.
+    pub event: Option<EventInfo>,
     pub control: SimControl,
     /// Each client has its own, so they're not sent.
     #[serde(skip)]
