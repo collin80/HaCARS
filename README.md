@@ -122,7 +122,7 @@ scripts/install-server.sh pi@pi.local
 scripts/install-server.sh --measure pi@pi.local   # only find out how many teams this Pi can serve
 ```
 
-`hacars_server --measure` does the same on any computer: it serves more and more teams of its own until it can't keep up. The server takes 8 teams and 32 players unless told otherwise (`--teams`, `--clients`). A Raspberry Pi 4 keeps up with that many even if all of them run six taps at 4x speed, and with about 16 teams of two that play as usual; `scripts/hacars-server.service` says how to change that for the service. `journalctl -u hacars-server` shows who comes and goes.
+`hacars_server --measure` does the same on any computer: it serves more and more teams of its own until it can't keep up. The server takes 8 teams and 32 players unless told otherwise (`--teams`, `--clients`). A Raspberry Pi 4 keeps up with that many even if all of them run six taps at 4x speed, and with about 16 teams of two that play as usual; `scripts/hacars-server.service` says how to change that for the service. A small desktop computer with a Ryzen 5 PRO 2400GE (4 cores) keeps up with 32 of the heaviest teams, or at least 64 usual ones; `--teams 32 --clients 128` suits it. `journalctl -u hacars-server` shows who comes and goes.
 
 **Use it only on a network you trust.** Nothing is encrypted, there are no passwords, and anyone who can reach the server can join any team. Don't make it reachable from the internet.
 

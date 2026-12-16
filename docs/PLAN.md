@@ -458,6 +458,25 @@ hacars/
       | 16 | 1.24 | 0.76 | 55% | 9.7 | 693 ms |
 
       So 16 usual teams are comfortable and 32 about the most. Of the heaviest, it's 8 teams with 32 players: exactly the server's default limits, so whatever players do, a Pi 4 keeps up with those. They stay. 8 such teams get 12 MB/s, which is too much for a 100 Mbit/s network or a weak Wi-Fi.
+    - **On a small desktop computer** (2026-12-15): a ThinkCentre M715q with a Ryzen 5 PRO 2400GE, 4 cores with 8 threads. Release build, with the test's clients on the same computer. "Cores" are hardware threads here. The usual load:
+
+      | Teams | Worlds (cores) | Network (cores) | Speed | Updates/s | Longest wait | MB/s |
+      |---|---|---|---|---|---|---|
+      | 8 | 0.23 | 0.04 | 100% | 30.2 | 33 ms | 3.11 |
+      | 16 | 0.50 | 0.08 | 100% | 30.2 | 33 ms | 6.19 |
+      | 32 | 1.16 | 0.15 | 100% | 30.3 | 33 ms | 12.45 |
+      | 64 | 3.06 | 0.32 | 100% | 30.3 | 33 ms | 24.93 |
+
+      And the heaviest:
+
+      | Teams | Worlds (cores) | Network (cores) | Speed | Updates/s | Longest wait | MB/s |
+      |---|---|---|---|---|---|---|
+      | 8 | 0.90 | 0.12 | 100% | 30.2 | 33 ms | 12.56 |
+      | 16 | 1.85 | 0.22 | 100% | 30.2 | 33 ms | 24.87 |
+      | 32 | 4.78 | 0.51 | 100% | 30.2 | 43 ms | 50.08 |
+      | 64 | 5.56 | 0.96 | 87% | 21.6 | 360 ms | 88.96 |
+
+      So it keeps up with 64 usual teams, the most that's tested, and with 32 of the heaviest. A team costs more the busier the computer is, probably because two threads share a core. 32 of the heaviest teams need about 400 Mbit/s, so a slower network is full before the processor is.
     - With far too much to do, a world holds its session's lock for long stretches while it catches up, and joining takes longer than the 5 s a client waits. That ended the first report before the heavy load. Now it counts as too much, and the report goes on.
     - **Still to do by a person:** install the service on the Pi, and play the campaign against it.
   - Still given away, for M11 to deal with: the true state of the tapped car (the radar, plots and sounds use it), and `real_lamps` and `engine`, which tell a tapped car from the others. The mission files with their fixed answers are in the game as well.
