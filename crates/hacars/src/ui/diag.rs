@@ -8,6 +8,8 @@ use vehicle_sim::lanner::{CLUSTER_FIRMWARE, CLUSTER_UPDATE_VERSION};
 use super::{DIM, UiState, attacker, bad, good, warn};
 use hacars_world::link::{DiagCommand, TxCommand};
 
+use crate::game::Game;
+use crate::mission::data::Mission;
 use crate::sim::tester::{ADDRESSES, Entry, Target};
 use crate::sync::Latest;
 
@@ -23,6 +25,8 @@ pub(super) struct DiagDraft {
     routine: String,
     /// The XOR calculator's two inputs.
     xor: [String; 2],
+    /// In a challenge the tab suggests nothing, because finding out what to ask is the puzzle.
+    challenge: bool,
 }
 
 impl Default for DiagDraft {
@@ -37,7 +41,25 @@ impl Default for DiagDraft {
             mem_size: "16".into(),
             routine: String::new(),
             xor: Default::default(),
+            challenge: false,
         }
+    }
+}
+
+impl DiagDraft {
+    /// What the tab begins with.
+    fn new(challenge: bool) -> Self {
+        let suggested = Self { challenge, ..Self::default() };
+        if !challenge {
+            return suggested;
+        }
+        let [did, raw, mem_addr] = Default::default();
+        Self { did, raw, mem_addr, ..suggested }
+    }
+
+    /// An example for an empty field.
+    fn example(&self, text: &'static str) -> &'static str {
+        if self.challenge { "hex" } else { text }
     }
 }
 
@@ -79,8 +101,14 @@ fn controls_height(tab: f32) -> f32 {
     tab - LOG_HEIGHT.min(tab / 2.0)
 }
 
-/// The controls, and below them the conversation. `update`: the player has the maker's update for the Lanner's cluster.
-pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, update: bool, cmds: &mut Vec<TxCommand>) {
+/// The controls, and below them the conversation.
+pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, game: &Game, cmds: &mut Vec<TxCommand>) {
+    // Whether the player has the maker's update for the Lanner's cluster.
+    let update = game.has_cluster_update();
+    let challenge = game.mission().is_some_and(Mission::is_challenge);
+    if state.diag.challenge != challenge {
+        state.diag = DiagDraft::new(challenge);
+    }
     let most = controls_height(ui.available_height());
     ui.scope(|ui| {
         // A scroll bar that's always there shows that there are more controls.
@@ -93,12 +121,14 @@ pub(super) fn diag_view(ui: &mut Ui, latest: &Latest, state: &mut UiState, updat
             .show(ui, |ui| controls(ui, latest, state, update, cmds));
     });
     ui.separator();
-    conversation(ui, latest);
+    conversation(ui, latest, challenge);
 }
 
 fn controls(ui: &mut Ui, latest: &Latest, state: &mut UiState, update: bool, cmds: &mut Vec<TxCommand>) {
     ui.label("Ask an ECU questions. It only speaks when spoken to, and long answers arrive in pieces (ISO-TP).");
     let d = &mut state.diag;
+    let (did_example, address_example, request_example) =
+        (d.example("F190"), d.example("20000410"), d.example("22 F1 90"));
     let mut ask = |request: Vec<u8>| cmds.push(TxCommand::Diag(DiagCommand::Request(d.target, request)));
     let mut target = d.target;
     let mut scans = Vec::new();
@@ -136,19 +166,22 @@ fn controls(ui: &mut Ui, latest: &Latest, state: &mut UiState, update: bool, cmd
     });
     ui.horizontal_wrapped(|ui| {
         ui.label("Data ID");
-        hex_field(ui, &mut d.did, 50.0, "F190");
-        egui::ComboBox::from_id_salt("uds-did").selected_text("standard").show_ui(ui, |ui| {
-            for (name, id) in [
-                ("VIN", did::VIN),
-                ("Part number", did::PART_NUMBER),
-                ("Software version", did::SOFTWARE_VERSION),
-                ("Active session", did::ACTIVE_SESSION),
-            ] {
-                if ui.selectable_label(false, format!("{id:04X}  {name}")).clicked() {
-                    d.did = format!("{id:04X}");
+        hex_field(ui, &mut d.did, 50.0, did_example);
+        // It would name the answer to a challenge.
+        if !d.challenge {
+            egui::ComboBox::from_id_salt("uds-did").selected_text("standard").show_ui(ui, |ui| {
+                for (name, id) in [
+                    ("VIN", did::VIN),
+                    ("Part number", did::PART_NUMBER),
+                    ("Software version", did::SOFTWARE_VERSION),
+                    ("Active session", did::ACTIVE_SESSION),
+                ] {
+                    if ui.selectable_label(false, format!("{id:04X}  {name}")).clicked() {
+                        d.did = format!("{id:04X}");
+                    }
                 }
-            }
-        });
+            });
+        }
         let id = parse_did(&d.did);
         if ui.add_enabled(id.is_some(), egui::Button::new("Read")).on_hover_text("22 and the data ID").clicked()
             && let Some(id) = id
@@ -179,7 +212,7 @@ fn controls(ui: &mut Ui, latest: &Latest, state: &mut UiState, update: bool, cmd
     });
     ui.horizontal(|ui| {
         ui.label("Read memory");
-        hex_field(ui, &mut d.mem_addr, 80.0, "20000410");
+        hex_field(ui, &mut d.mem_addr, 80.0, address_example);
         ui.label("for");
         ui.add(egui::TextEdit::singleline(&mut d.mem_size).desired_width(40.0).font(egui::TextStyle::Monospace));
         ui.label("bytes");
@@ -218,7 +251,7 @@ fn controls(ui: &mut Ui, latest: &Latest, state: &mut UiState, update: bool, cmd
     }
     ui.horizontal(|ui| {
         ui.label("Or raw");
-        hex_field(ui, &mut d.raw, 200.0, "22 F1 90");
+        hex_field(ui, &mut d.raw, 200.0, request_example);
         let raw = parse_hex(&d.raw);
         if ui.add_enabled(raw.is_some(), egui::Button::new("Send")).clicked()
             && let Some(raw) = raw
@@ -264,11 +297,14 @@ fn controls(ui: &mut Ui, latest: &Latest, state: &mut UiState, update: bool, cmd
     });
 }
 
-fn conversation(ui: &mut Ui, latest: &Latest) {
+fn conversation(ui: &mut Ui, latest: &Latest, challenge: bool) {
     let area = egui::ScrollArea::vertical().id_salt("uds-log").min_scrolled_height(0.0);
     area.auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
         if latest.diag_log.is_empty() {
-            ui.weak("Nothing said yet. Reading the VIN (F190) is a good first question.");
+            ui.weak(match challenge {
+                true => "Nothing said yet.",
+                false => "Nothing said yet. Reading the VIN (F190) is a good first question.",
+            });
         }
         for e in &latest.diag_log {
             let (color, bytes, meaning) = match &e.entry {
@@ -299,6 +335,14 @@ mod tests {
             let log = tab - DIVIDER - controls;
             assert!(controls >= 0.0 && (tab < DIVIDER || log >= controls.min(LOG_HEIGHT)), "{tab}: {controls}, {log}");
         }
+    }
+
+    #[test]
+    fn challenges_get_no_suggestions() {
+        let d = DiagDraft::new(true);
+        assert!(d.did.is_empty() && d.raw.is_empty() && d.mem_addr.is_empty() && d.example("F190") == "hex");
+        let d = DiagDraft::new(false);
+        assert!(d.did == "F190" && d.raw == "22 F1 90" && d.example("F190") == "F190");
     }
 
     #[test]

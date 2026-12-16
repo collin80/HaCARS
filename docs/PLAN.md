@@ -622,6 +622,7 @@ hacars/
 - **2026-12-15: M11: challenge hints come from the server, once they're paid for.**
   - They were compiled into the game and the server, and players get both. Now they're only in `events/challenge-hints.ron`. An event's plan names the file, the server checks and reads it at the start, and a session sends a hint's text when it's revealed (`MissionState::hints`). The game shows only what it was sent. `an_event_keeps_its_secrets` also looks for hints that weren't paid for.
   - Challenges outside of events have no hints any more, because it would be the same text for free. Story missions keep theirs.
+  - In a challenge the UDS tab suggests nothing: empty fields, no list of standard data IDs. It used to begin with the request for the VIN, which is the last hint of *Papers, please*.
   - The repository has the file, so this holds only as long as players can't read it. If it becomes public, events need hints of their own.
   - `net::VERSION` is 12.
   - **Next: a trial with a few people**, on a Pi. That's the last step.
