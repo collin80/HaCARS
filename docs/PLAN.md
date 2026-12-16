@@ -381,7 +381,16 @@ hacars/
   - On Linux, building now needs the ALSA headers.
 - **2026-12-12: M7: show-ready check, the part a machine can do** (step 6 of §14).
   - `HACARS_FPS` measures the frame rate without waiting for the screen. On an M1 MacBook Air (integrated graphics), release build, 1920x1080, 41 cars, chase camera: about 180 fps by day and 123 to 140 at night on Normal, 176 to 208 at night on Low, 110 at night on High. The night overview ran at 128.
-  - At night the picture itself takes 3 to 4 ms of a frame on Normal and about 1 ms on Low. The rest, 4 to 5 ms, doesn't depend on the size. So Low should help a much weaker chip, but nothing older than the M1 has been measured.
+  - At night the picture itself takes 3 to 4 ms of a frame on Normal and about 1 ms on Low. The rest, 4 to 5 ms, doesn't depend on the size. So Low should help a much weaker chip.
+  - **On an older integrated chip** (2026-12-15): a ThinkCentre M715q with a Ryzen 5 PRO 2400GE and its Radeon Vega 11, on Linux (Mesa 26.3, Hyprland). Release build, 1920x1080 full screen, sandbox with the default traffic, 20 seconds a run. Frames per second on average, from two or three runs of the chase camera and one of the overview:
+
+    | Graphics | Day, chase | Night, chase | Night, overview |
+    |---|---|---|---|
+    | Low | 143 to 145 | 134 to 136 | |
+    | Normal | 73 to 89 | 72 to 76 | 95 |
+    | High | 51 to 54 | 44 to 49 | 60 |
+
+    So Normal averages over 60 here, and High doesn't. Not every frame on Normal makes it: the slowest 1% took over 19 to 23 ms by day and 36 to 37 ms at night, where 60 fps allows 16.7. On Low it was under 15 ms. A tiling window manager changes the window's size, so look at the size that `HACARS_FPS` prints; here the window was made full screen.
   - All 32 missions were opened on a fresh save. In about half of them the task was below the fold, with nothing to show it. The card now has half the panel (it had 42%) and a visible scroll bar, and "Your task: …" stays at its foot while the task is out of sight. A click scrolls to it.
   - Screenshots in the README (`docs/images/`).
   - **Open:** one run in 95 didn't exit after its window had closed, and was stopped after 30 seconds. It was while a release build was filling the memory. It never happened again, not in 45 runs with every core busy, so the cause is unknown. If it returns, take a stack sample (`sample <pid>` on macOS) before killing it.
