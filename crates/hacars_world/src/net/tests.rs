@@ -442,7 +442,7 @@ fn nonsense(rng: &mut SimRng) -> Command {
                 _ => Play::Mission("a4-getaway".into()),
             };
             let number = [0, 1, u64::MAX][rng.below(3) as usize];
-            let city = City::new(CityType::ALL[rng.below(4) as usize], number);
+            let city = City::new(CityType::ALL[rng.below(CityType::ALL.len() as u64) as usize], number);
             Command::Start(Start { city, seed: u64::MAX, traffic: usize::MAX, progress, play })
         }
         1 => Command::Time(TimeCommand::SetSpeed(odd_f(rng))),

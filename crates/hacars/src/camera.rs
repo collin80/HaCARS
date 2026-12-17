@@ -208,7 +208,7 @@ fn update_camera(
 ) {
     if game.at_title {
         // A slow flight around the city.
-        let (x0, y0, x1, y1) = net.0.grid;
+        let (x0, y0, x1, y1) = net.0.zones.map_or(net.0.grid, |[town, _]| town);
         let centre = world((x0 + x1) / 2.0, (y0 + y1) / 2.0, 0.0);
         let angle = 0.6 + time.elapsed_secs() * 0.025;
         let radius = ((x1 - x0).max(y1 - y0) as f32 * 0.45).max(120.0);
@@ -241,8 +241,8 @@ fn update_camera(
         None => (world(latest.car.x, latest.car.y, 0.0), heading_rotation(latest.car.heading)),
     };
     let dt = time.delta_secs();
-    let far = if rig.mode == CameraMode::Overview { 4000.0 } else { 900.0 };
-    fog.falloff = FogFalloff::Linear { start: far * 0.3, end: far };
+    // The overview sets its own, further down.
+    fog.falloff = FogFalloff::Linear { start: 270.0, end: 900.0 };
 
     match rig.mode {
         CameraMode::Chase => {
@@ -278,6 +278,8 @@ fn update_camera(
             let fit = (h / 2.0 / tan).max(w / 2.0 / (tan * aspect));
             rig.zoom = (rig.zoom * (1.0 - scrolled * 0.1)).clamp(0.08, 1.2);
             let height = fit * rig.zoom;
+            let far = (fit * 5.0).max(4000.0);
+            fog.falloff = FogFalloff::Linear { start: far * 0.3, end: far };
             if dragging {
                 let per_pixel = 2.0 * height * tan / cam.logical_viewport_size().map_or(600.0, |s| s.y);
                 rig.pan += Vec3::new(-motion.delta.x, 0.0, -motion.delta.y) * per_pixel;

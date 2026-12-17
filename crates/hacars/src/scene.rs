@@ -414,6 +414,37 @@ impl MeshParts {
     fn is_empty(&self) -> bool {
         self.indices.is_empty()
     }
+
+    /// Cut into squares if it's spread over a large city, so that what's out of sight isn't
+    /// drawn. Otherwise it stays one.
+    fn tiles(self) -> Vec<Self> {
+        const LARGE: f32 = 2200.0;
+        const TILE: f32 = 450.0;
+        let span = |k: usize| {
+            let at = || self.positions.iter().map(|p| p[k]);
+            at().fold(f32::NEG_INFINITY, f32::max) - at().fold(f32::INFINITY, f32::min)
+        };
+        if self.is_empty() || span(0).max(span(2)) < LARGE {
+            return vec![self];
+        }
+        let mut tiles: std::collections::BTreeMap<(i32, i32), (Self, HashMap<u32, u32>)> = Default::default();
+        for tri in self.indices.chunks(3) {
+            let p = self.positions[tri[0] as usize];
+            let (tile, known) = tiles.entry(((p[0] / TILE).floor() as i32, (p[2] / TILE).floor() as i32)).or_default();
+            for &i in tri {
+                let index = *known.entry(i).or_insert_with(|| {
+                    let k = i as usize;
+                    tile.positions.push(self.positions[k]);
+                    tile.normals.push(self.normals[k]);
+                    tile.uvs.push(self.uvs[k]);
+                    tile.alphas.extend(self.alphas.get(k));
+                    tile.positions.len() as u32 - 1
+                });
+                tile.indices.push(index);
+            }
+        }
+        tiles.into_values().map(|(tile, _)| tile).collect()
+    }
 }
 
 /// The part of a flat polygon (corners with a brightness) on one side of a line: where
@@ -467,16 +498,24 @@ fn spawn_parts(
     if parts.is_empty() {
         return;
     }
-    let mut e = commands.spawn((Scenery, Mesh3d(meshes.add(parts.build())), MeshMaterial3d(material)));
-    if !shadows {
-        e.insert(bevy::light::NotShadowCaster);
+    for tile in parts.tiles() {
+        let mut e = commands.spawn((Scenery, Mesh3d(meshes.add(tile.build())), MeshMaterial3d(material.clone())));
+        if !shadows {
+            e.insert(bevy::light::NotShadowCaster);
+        }
     }
 }
 
-/// The city's extent, with a margin: (min x, min y, max x, max y).
-fn extent(net: &RoadNetwork) -> (f64, f64, f64, f64) {
-    let (x0, _, x1, y1) = net.grid;
-    (x0 - 120.0, net.expressway_y - 40.0, x1 + 120.0, y1 + 120.0)
+/// A part of the map: min x, min y, max x, max y.
+type Area = (f64, f64, f64, f64);
+
+fn within(area: Area, x: f64, y: f64) -> bool {
+    x > area.0 && x < area.2 && y > area.1 && y < area.3
+}
+
+/// How far the land and the sea go.
+fn land_size(net: &RoadNetwork) -> f64 {
+    (net.grid.2 - net.grid.0 + 2200.0).max(3000.0)
 }
 
 /// Shadows up to `distance` metres away.
@@ -502,9 +541,10 @@ fn spawn_environment(
     surfaces: Res<Surfaces>,
 ) {
     let (cx, cy) = ((net.0.grid.0 + net.0.grid.2) / 2.0, (net.0.grid.1 + net.0.grid.3) / 2.0);
+    let size = land_size(&net.0);
     commands.spawn((
         Scenery,
-        Mesh3d(meshes.add(surfaces::meadow(world(cx, cy, 0.0), 3000.0))),
+        Mesh3d(meshes.add(surfaces::meadow(world(cx, cy, 0.0), size as f32))),
         MeshMaterial3d(surfaces.grass.clone()),
     ));
     if !net.0.kind.by_the_sea() {
@@ -513,12 +553,12 @@ fn spawn_environment(
     // The quay, then the harbour south of the expressway.
     let quay = net.0.expressway_y - (LANE_WIDTH * 2.0 + SHOULDER + 1.0);
     let mut concrete = MeshParts::default();
-    concrete.rect((cx - 1500.0, quay - 6.0), (cx + 1500.0, quay), 0.04);
+    concrete.rect((cx - size / 2.0, quay - 6.0), (cx + size / 2.0, quay), 0.04);
     spawn_parts(&mut commands, &mut meshes, flat(&mut materials, Color::srgb(0.58, 0.57, 0.54)), concrete, false);
     let water_depth = 1400.0;
     commands.spawn((
         Scenery,
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(3000.0, water_depth))),
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(size as f32, water_depth))),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.16, 0.34, 0.50),
             perceptual_roughness: 0.25,
@@ -592,7 +632,7 @@ fn spawn_roads(
     for (id, lane) in net.lanes.iter().enumerate() {
         let country = net.roads[lane.road].kind == RoadKind::Country;
         if lane.is_connector() {
-            if net.kind == CityType::Country {
+            if matches!(lane.kind, LaneKind::Connector { junction, .. } if net.rural(&net.junctions[junction])) {
                 // No box there, only the ways across.
                 let width = HALF_LANE + VERGE;
                 asphalt.strip(&lane.path, (0.0, lane.path.length()), (width, -width), ROAD_Y);
@@ -651,7 +691,7 @@ fn spawn_roads(
                 white.strip(p, (len - 0.5, len), (HALF_LANE, -HALF_LANE), MARK_Y + 0.003);
             }
         }
-        if net.kind == CityType::Country {
+        if net.rural(jn) {
             continue;
         }
         asphalt.rect((x - h, y - h), (x + h, y + h), ROAD_Y);
@@ -1090,11 +1130,29 @@ impl CityParts {
     }
 }
 
+/// Where blocks of buildings are: the streets around them, and how the high ones in the
+/// middle are.
+struct Blocks {
+    grid: Area,
+    /// How far trees go beyond that.
+    margin: f64,
+    /// How much of the width and the depth is high, on each side of the middle.
+    middle: (f64, f64),
+    /// The highest, above 16 m.
+    tall: f64,
+}
+
+impl Blocks {
+    fn all(net: &RoadNetwork) -> Self {
+        Self { grid: net.grid, margin: 120.0, middle: (0.3, 0.35), tall: 34.0 }
+    }
+}
+
 /// Blocks of buildings, high ones in the middle, with trees in the gaps.
-fn fill_blocks(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mut CityParts) {
-    let (gx0, gy0, gx1, gy1) = net.grid;
+fn fill_blocks(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mut CityParts, blocks: &Blocks) {
+    let (gx0, gy0, gx1, gy1) = blocks.grid;
     let (cx, cy) = ((gx0 + gx1) / 2.0, (gy0 + gy1) / 2.0);
-    let (x_min, _, x_max, y_max) = extent(net);
+    let (x_min, x_max, y_max) = (gx0 - blocks.margin, gx1 + blocks.margin, gy1 + blocks.margin);
     let y_min = net.expressway_y + LANE_WIDTH * 2.0 + SHOULDER + 4.0;
     let cell = 21.0;
     let mut y = y_min;
@@ -1112,7 +1170,8 @@ fn fill_blocks(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
                 && jx < gx1 + 40.0
                 && jy > gy0 - 5.0
                 && jy < gy1 + 40.0;
-            let downtown = ((jx - cx) / (gx1 - gx0)).abs() < 0.3 && ((jy - cy) / (gy1 - gy0)).abs() < 0.35;
+            let downtown =
+                ((jx - cx) / (gx1 - gx0)).abs() < blocks.middle.0 && ((jy - cy) / (gy1 - gy0)).abs() < blocks.middle.1;
             let roll = rng.next_f64();
             if clear > 1.0 && inside && roll < if downtown { 0.9 } else { 0.7 } {
                 let base = world(jx, jy, 0.0);
@@ -1121,7 +1180,7 @@ fn fill_blocks(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
                     let k = rng.below(city.houses.len() as u64) as usize;
                     city.house(rng, base, (w as f32 * 0.8, d as f32 * 0.8), k);
                 } else {
-                    let h = if downtown { 16.0 + rng.next_f64() * 34.0 } else { 7.0 + rng.next_f64() * 13.0 };
+                    let h = if downtown { 16.0 + rng.next_f64() * blocks.tall } else { 7.0 + rng.next_f64() * 13.0 };
                     let k = rng.below(city.walls.len() as u64) as usize;
                     city.building(rng, base, (w as f32, d as f32, h as f32), k, downtown);
                 }
@@ -1166,10 +1225,21 @@ fn fill_city(net: &RoadNetwork, index: &RoadIndex) -> (CityParts, places::Land) 
     // These have dice of their own, by place. In the harbor city every number always had the same.
     let mut own = SimRng::new(0xC17F ^ (net.grid.0.to_bits() ^ net.grid.3.to_bits().rotate_left(17)));
     match net.kind {
-        CityType::Harbor => fill_blocks(net, index, &mut rng, &mut city),
-        CityType::Crossing => fill_blocks(net, index, &mut own, &mut city),
+        CityType::Harbor => fill_blocks(net, index, &mut rng, &mut city, &Blocks::all(net)),
+        CityType::Crossing => fill_blocks(net, index, &mut own, &mut city, &Blocks::all(net)),
         CityType::Suburbs => places::suburbs(net, index, &mut own, &mut city, &mut land),
         CityType::Country => places::country(net, index, &mut own, &mut city, &mut land),
+        CityType::Metro => {
+            if let Some([(x0, y0, x1, y1), _]) = net.zones {
+                // To the outermost streets of downtown. What's behind those still belongs to it.
+                let edge = 45.0;
+                let grid = (x0 + edge, y0 + edge, x1 - edge, y1 - edge);
+                let blocks = Blocks { grid, margin: edge, middle: (0.4, 0.42), tall: 62.0 };
+                fill_blocks(net, index, &mut own, &mut city, &blocks);
+            }
+            places::suburbs(net, index, &mut own, &mut city, &mut land);
+            places::country(net, index, &mut own, &mut city, &mut land);
+        }
     }
     (city, land)
 }
@@ -1191,6 +1261,7 @@ fn spawn_city(
     land.spawn(&mut commands, &mut meshes, &mut materials, &surfaces);
 
     // Street lights along the right-hand pavement, and along the expressway.
+    let ramps = places::Ramps::new(net);
     let mut poles = MeshParts::default();
     let mut bulbs = MeshParts::default();
     let mut pools = MeshParts::default();
@@ -1215,8 +1286,8 @@ fn spawn_city(
             let road_kind = &net.roads[lane.road];
             let street = matches!(road_kind.kind, RoadKind::Street | RoadKind::Avenue) && road_kind.deck.is_none();
             let blocked = match &net.roads[lane.road].deck {
-                None => places::under_a_deck(net, foot.x, foot.y),
-                Some(_) => places::near_a_ramp(net, (foot.x, foot.y, f64::from(high)), 4.5),
+                None => places::under_a_deck(net, &ramps, foot.x, foot.y),
+                Some(_) => ramps.close_to((foot.x, foot.y, f64::from(high)), 4.5),
             };
             if blocked {
                 continue;
@@ -1257,13 +1328,15 @@ fn spawn_city(
         (bulbs, glow(&mut materials, Color::srgb(1.0, 0.90, 0.68))),
         (pools, light_film(&mut materials, sodium.with_alpha(0.30))),
     ] {
-        commands.spawn((
-            AfterDark,
-            Visibility::Hidden,
-            Mesh3d(meshes.add(parts.build())),
-            MeshMaterial3d(material),
-            bevy::light::NotShadowCaster,
-        ));
+        for tile in parts.tiles() {
+            commands.spawn((
+                AfterDark,
+                Visibility::Hidden,
+                Mesh3d(meshes.add(tile.build())),
+                MeshMaterial3d(material.clone()),
+                bevy::light::NotShadowCaster,
+            ));
+        }
     }
     let glass = |materials: &mut Assets<StandardMaterial>, (r, g, b): (f32, f32, f32)| {
         materials.add(StandardMaterial {
@@ -1316,6 +1389,24 @@ mod tests {
             let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(parts.positions[tri[k] as usize]));
             assert!((b - a).cross(c - a).y > 0.0);
         }
+    }
+
+    /// The scenery of a large city is cut up, and nothing of it gets lost.
+    #[test]
+    fn large_scenery_comes_in_tiles() {
+        let mut parts = MeshParts::default();
+        for k in 0..100 {
+            parts.cuboid(Vec3::new(k as f32 * 30.0, 0.0, 5.0), Vec3::ONE, 0.0);
+        }
+        let (corners, triangles) = (parts.positions.len(), parts.indices.len());
+        let tiles = parts.tiles();
+        assert!(tiles.len() > 4, "{}", tiles.len());
+        assert_eq!(tiles.iter().map(|t| t.positions.len()).sum::<usize>(), corners);
+        assert_eq!(tiles.iter().map(|t| t.indices.len()).sum::<usize>(), triangles);
+        assert!(tiles.iter().all(|t| t.indices.iter().all(|&i| (i as usize) < t.positions.len())));
+        let mut small = MeshParts::default();
+        small.cuboid(Vec3::ZERO, Vec3::ONE, 0.0);
+        assert_eq!(small.tiles().len(), 1);
     }
 
     #[test]

@@ -2,7 +2,9 @@
 //! one with the crossing expressways are built in `scene.rs` itself.
 
 use super::*;
-use crate::sim::cities::{Deck, clover};
+use std::collections::HashMap;
+
+use crate::sim::cities::{Deck, clover, exit};
 use crate::sim::roads::JUNCTION_HALF;
 
 /// What these places have and a city doesn't: one mesh for each colour.
@@ -90,11 +92,14 @@ fn plots(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, every: f64) -> 
 
 /// Houses with gardens, some parks, and shops around the middle of Market Avenue.
 pub fn suburbs(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mut CityParts, land: &mut Land) {
-    let (gx0, gy0, gx1, gy1) = net.grid;
+    // Everywhere, or around downtown.
+    let here = |x: f64, y: f64| net.zones.is_none_or(|[town, all]| within(all, x, y) && !within(town, x, y));
+    let (gx0, gy0, gx1, gy1) = net.zones.map_or(net.grid, |[_, all]| all);
     let y_min = net.expressway_y + LANE_WIDTH * 2.0 + SHOULDER + 4.0;
+    let most = if net.zones.is_some() { 9 } else { 4 };
     let mut parks: Vec<Disc> = Vec::new();
-    for _ in 0..200 {
-        if parks.len() == 4 {
+    for _ in 0..50 * most {
+        if parks.len() == most {
             break;
         }
         let (x, y) = (gx0 + rng.next_f64() * (gx1 - gx0), gy0 + rng.next_f64() * (gy1 - gy0));
@@ -104,7 +109,7 @@ pub fn suburbs(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
             let (sin, cos) = (f64::from(k) / 24.0 * std::f64::consts::TAU).sin_cos();
             [0.5, 1.0].iter().all(|part| index.clearance(x + cos * r * part, y + sin * r * part) > 4.0)
         });
-        if free && !inside(&parks, x, y, r + 60.0) {
+        if free && here(x, y) && !at_interchange(net, x, y) && !inside(&parks, x, y, r + 60.0) {
             parks.push((x, y, r));
         }
     }
@@ -120,7 +125,7 @@ pub fn suburbs(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
     let colours = city.houses.len() as u64;
     let mut houses: Vec<Disc> = Vec::new();
     for (x, y) in plots(net, index, rng, 18.0) {
-        if inside(&parks, x, y, 9.0) || y < y_min + 8.0 || rng.below(12) == 0 {
+        if !here(x, y) || inside(&parks, x, y, 9.0) || y < y_min + 8.0 || rng.below(12) == 0 {
             continue;
         }
         houses.push((x, y, 8.0));
@@ -147,7 +152,11 @@ pub fn suburbs(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
             let (tx, ty) = (x + (rng.next_f64() - 0.5) * 13.0, y + (rng.next_f64() - 0.5) * 13.0);
             let wanted = rng.below(10) < 6;
             x += cell;
-            if wanted && index.clearance(tx, ty) > 2.0 && !inside(&houses, tx, ty, 1.0) && !inside(&parks, tx, ty, 0.0)
+            if wanted
+                && here(tx, ty)
+                && index.clearance(tx, ty) > 2.0
+                && !inside(&houses, tx, ty, 1.0)
+                && !inside(&parks, tx, ty, 0.0)
             {
                 city.tree(rng, world(tx, ty, 0.0));
             }
@@ -159,9 +168,28 @@ pub fn suburbs(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
 /// Fields, woods and farms, and a village around the middle of Market Avenue.
 pub fn country(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mut CityParts, land: &mut Land) {
     let (gx0, _, gx1, gy1) = net.grid;
-    let (x0, y0, x1, y1) = (gx0 - 330.0, net.expressway_y - 330.0, gx1 + 330.0, gy1 + 330.0);
-    let middle = net.lane(net.parking.lane).path.pose_at(net.parking.s);
-    let village: Disc = (middle.x, middle.y, 125.0);
+    // Towards the sea there's only the expressway.
+    let sea = net.kind.by_the_sea();
+    let south = if sea { net.expressway_y + HALF + 4.0 } else { net.expressway_y - 330.0 };
+    let (x0, y0, x1, y1) = (gx0 - 330.0, south, gx1 + 330.0, gy1 + 330.0);
+    // What isn't country: the city, with the gardens behind the last houses.
+    let city_area = net.zones.map(|[_, all]| all);
+    let in_city = |x: f64, y: f64| city_area.is_some_and(|all| within(all, x, y));
+    let mut villages: Vec<Disc> = Vec::new();
+    if let Some(all) = city_area {
+        // At crossroads, away from the city and from each other.
+        let mut spots: Vec<_> = net.junctions.iter().filter(|j| net.rural(j) && j.arms.len() > 2).collect();
+        while !spots.is_empty() && villages.len() < 3 {
+            let j = spots.swap_remove(rng.below(spots.len() as u64) as usize);
+            let near = (all.0 - 130.0, all.1 - 130.0, all.2 + 130.0, all.3 + 130.0);
+            if !within(near, j.x, j.y) && j.y > south + 130.0 && !inside(&villages, j.x, j.y, 400.0) {
+                villages.push((j.x, j.y, 110.0));
+            }
+        }
+    } else {
+        let middle = net.lane(net.parking.lane).path.pose_at(net.parking.s);
+        villages.push((middle.x, middle.y, 125.0));
+    }
 
     // Woods are where a slow wave is high, so they have irregular edges.
     let phase = [rng.next_f64() * 9.0, rng.next_f64() * 9.0, rng.next_f64() * 9.0];
@@ -181,8 +209,9 @@ pub fn country(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
             let (cx, cy) = (x + wide / 2.0, y + deep / 2.0);
             let crop = rng.below(CROPS.len() as u64) as usize;
             let (hedge, bales, farm) = (rng.below(3) == 0, rng.below(3) == 0, rng.below(9) == 0);
-            let free = index.clearance(cx, cy) > 10.0 && !inside(&[village], cx, cy, 20.0);
-            if !inside(&[village], cx, cy, 10.0) {
+            let free = index.clearance(cx, cy) > 10.0 && !inside(&villages, cx, cy, 20.0);
+            let overlaps = city_area.is_some_and(|all| a.0 < all.2 && b.0 > all.0 && a.1 < all.3 && b.1 > all.1);
+            if !overlaps && !inside(&villages, cx, cy, 10.0) {
                 land.crops[crop].rect(a, b, FIELD_Y);
                 if crop != GRASS {
                     // Roads run over the rows, as they do over the field.
@@ -239,17 +268,18 @@ pub fn country(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
         }
     }
 
-    // The village: houses along its roads, and a church.
+    // The villages: houses along their roads, and a church.
     let colours = city.houses.len() as u64;
     let mut built: Vec<Disc> = Vec::new();
+    let mut churches: Vec<Option<Disc>> = vec![None; villages.len()];
     for (x, y) in plots(net, index, rng, 18.0) {
-        if !inside(&[village], x, y, 0.0) {
-            continue;
-        }
-        if built.is_empty() && index.clearance(x, y) > 11.0 && inside(&[village], x, y, -60.0) {
+        let Some(n) = villages.iter().position(|&village| inside(&[village], x, y, 0.0)) else { continue };
+        let first = !built.iter().any(|b| inside(&villages[n..=n], b.0, b.1, 0.0));
+        if first && index.clearance(x, y) > 11.0 && inside(&villages[n..=n], x, y, -60.0) {
             steeple(city, world(x, y, 0.0));
-            built.push((x - 2.5, y, 15.0));
-        } else if !inside(&built[..built.len().min(1)], x, y, 7.0) && rng.below(8) > 0 {
+            churches[n] = Some((x - 2.5, y, 15.0));
+            built.extend(churches[n]);
+        } else if !inside(churches[n].as_slice(), x, y, 7.0) && rng.below(8) > 0 {
             let k = rng.below(colours) as usize;
             let size = (9.0 + rng.next_f64() as f32 * 3.0, 7.5);
             city.house(rng, world(x, y, 0.0), size, k);
@@ -266,7 +296,10 @@ pub fn country(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
             x += cell;
             let clear = index.clearance(jx, jy);
             let base = world(jx, jy, 0.0);
-            if inside(&[village], jx, jy, 0.0) {
+            if in_city(jx, jy) {
+                continue;
+            }
+            if inside(&villages, jx, jy, 0.0) {
                 if clear > 2.5 && roll < 0.35 && !inside(&built, jx, jy, 1.0) {
                     city.tree(rng, base);
                 }
@@ -274,7 +307,7 @@ pub fn country(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
                 let trees = if wooded(jx, jy) { 3 } else { u64::from(roll < 0.05) };
                 for _ in 0..trees {
                     let (tx, ty) = (jx + (rng.next_f64() - 0.5) * 16.0, jy + (rng.next_f64() - 0.5) * 16.0);
-                    if index.clearance(tx, ty) > 2.0 && !inside(&[village], tx, ty, 0.0) {
+                    if index.clearance(tx, ty) > 2.0 && !inside(&villages, tx, ty, 0.0) && !in_city(tx, ty) {
                         city.tree(rng, world(tx, ty, 0.0));
                     }
                 }
@@ -291,6 +324,9 @@ pub fn country(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mu
         let (far_x, far_y) = ((x1 - x0) / 2.0 * 1.42 + r, (y1 - y0) / 2.0 * 1.42 + r);
         let at = world(cx + angle.cos() * far_x, cy + angle.sin() * far_y, -1.0);
         let h = 24.0 + rng.next_f64() as f32 * 42.0;
+        if sea && cy + angle.sin() * far_y < net.expressway_y + r {
+            continue;
+        }
         land.hills.prism(at, r as f32, r as f32 * 0.55, h * 0.65, 11);
         land.hills.prism(at + Vec3::Y * h * 0.65, r as f32 * 0.55, 0.0, h * 0.35, 11);
     }
@@ -339,9 +375,13 @@ const WIDER: f64 = 4.6;
 
 /// Half the width of `deck`, `d` metres along it.
 fn half_width(net: &RoadNetwork, deck: &Deck, d: f64) -> f64 {
-    let Some((x, y)) = net.interchange else { return HALF };
-    let from_middle = (d - deck.distance(x, y)).abs();
-    HALF + WIDER * ((clover::REACH + 15.0 - from_middle) / 15.0).clamp(0.0, 1.0)
+    let part = |(x, y): (f64, f64), reach: f64| {
+        let from_middle = (d - deck.distance(x, y)).abs();
+        ((reach + 15.0 - from_middle) / 15.0).clamp(0.0, 1.0)
+    };
+    let exits = net.exits.iter().filter(|(road, _)| net.roads[*road].deck.as_ref() == Some(deck));
+    let parts = net.interchange.map(|at| part(at, clover::REACH)).into_iter();
+    HALF + WIDER * parts.chain(exits.map(|&(_, at)| part(at, exit::REACH))).fold(0.0, f64::max)
 }
 
 /// How much further right the edge of the deck is here than usual.
@@ -358,20 +398,42 @@ pub fn at_interchange(net: &RoadNetwork, x: f64, y: f64) -> bool {
     })
 }
 
-/// Points along the ramps between expressways, with their height.
-fn ramp_points(net: &RoadNetwork) -> Vec<(f64, f64, f64)> {
-    let ramps = net.lanes.iter().enumerate().filter(|(_, l)| l.rise.is_some());
-    ramps
-        .flat_map(|(id, lane)| lane.path.sample(2.0).into_iter().map(move |(s, p)| (p.x, p.y, net.elevation(id, s).0)))
-        .collect()
-}
+/// Points along the ramps beside and between expressways, with their height, by place.
+pub struct Ramps(HashMap<(i64, i64), Vec<Point>>);
 
-fn close_to(points: &[(f64, f64, f64)], (x, y, z): (f64, f64, f64), near: f64) -> bool {
-    points.iter().any(|&(px, py, pz)| (px - x).hypot(py - y) < near && (pz - z).abs() < 3.0)
-}
+/// A place and its height.
+type Point = (f64, f64, f64);
 
-pub fn near_a_ramp(net: &RoadNetwork, at: (f64, f64, f64), near: f64) -> bool {
-    close_to(&ramp_points(net), at, near)
+impl Ramps {
+    /// The size of a cell, and the furthest one can ask for.
+    const CELL: f64 = 8.0;
+
+    pub fn new(net: &RoadNetwork) -> Self {
+        let mut cells: HashMap<_, Vec<_>> = HashMap::new();
+        for (id, lane) in net.lanes.iter().enumerate().filter(|(_, l)| l.rise.is_some()) {
+            for (s, p) in lane.path.sample(2.0) {
+                cells.entry(Self::cell(p.x, p.y)).or_default().push((p.x, p.y, net.elevation(id, s).0));
+            }
+        }
+        Self(cells)
+    }
+
+    fn cell(x: f64, y: f64) -> (i64, i64) {
+        ((x / Self::CELL).floor() as i64, (y / Self::CELL).floor() as i64)
+    }
+
+    /// The heights of the points nearer than that.
+    fn near(&self, x: f64, y: f64, near: f64) -> impl Iterator<Item = f64> + '_ {
+        let (i, j) = Self::cell(x, y);
+        let cells = (i - 1..=i + 1).flat_map(move |i| (j - 1..=j + 1).map(move |j| (i, j)));
+        let points = cells.filter_map(|cell| self.0.get(&cell)).flatten();
+        points.filter(move |(px, py, _)| (px - x).hypot(py - y) < near).map(|p| p.2)
+    }
+
+    /// Whether one is near, and about as high.
+    pub fn close_to(&self, (x, y, z): (f64, f64, f64), near: f64) -> bool {
+        self.near(x, y, near).any(|pz| (pz - z).abs() < 3.0)
+    }
 }
 
 /// Whether a place at this height is on the deck of one of the expressways.
@@ -451,8 +513,9 @@ fn ramp_decks(net: &RoadNetwork, concrete: &mut MeshParts) {
         let mut s = 14.0;
         while s < path.length() - 10.0 {
             let p = path.pose_at(s);
-            if others.clearance(p.x, p.y) > 0.8 {
-                concrete.prism(world(p.x, p.y, 0.0), 0.75, 0.75, (net.elevation(id, s).0 - THICK) as f32, 8);
+            let high = net.elevation(id, s).0 - THICK;
+            if others.clearance(p.x, p.y) > 0.8 && high > 2.0 {
+                concrete.prism(world(p.x, p.y, 0.0), 0.75, 0.75, high as f32, 8);
                 s += 22.0;
             } else {
                 s += 3.0;
@@ -463,7 +526,7 @@ fn ramp_decks(net: &RoadNetwork, concrete: &mut MeshParts) {
 
 /// The viaducts: deck, parapets and pillars. The lanes on top are drawn with all the others.
 pub fn viaducts(net: &RoadNetwork, concrete: &mut MeshParts, dark: &mut MeshParts) {
-    let ramps = ramp_points(net);
+    let ramps = Ramps::new(net);
     ramp_decks(net, concrete);
     for road in &net.roads {
         let Some(deck) = road.deck.as_ref().filter(|_| road.kind == RoadKind::Expressway) else { continue };
@@ -497,7 +560,7 @@ pub fn viaducts(net: &RoadNetwork, concrete: &mut MeshParts, dark: &mut MeshPart
                 let (i0, i1, o0, o1) = (s * w0, s * w1, s * (w0 + 0.35), s * (w1 + 0.35));
                 let post = (at(d0, (i0 + o0) / 2.0, h0) + at(d1, (i1 + o1) / 2.0, h1)) / 2.0;
                 // Open where a ramp goes across the edge.
-                let mouth = close_to(&ramps, (f64::from(post.x), f64::from(-post.z), (h0 + h1) / 2.0), 4.4);
+                let mouth = ramps.close_to((f64::from(post.x), f64::from(-post.z), (h0 + h1) / 2.0), 4.4);
                 let wall = if mouth { 0.0 } else { wall };
                 let (t0, t1) = (h0 + wall, h1 + wall);
                 quad(concrete, [at(d0, o0, f0), at(d1, o1, f1), at(d1, o1, t1), at(d0, o0, t0)], post);
@@ -531,8 +594,8 @@ pub fn viaducts(net: &RoadNetwork, concrete: &mut MeshParts, dark: &mut MeshPart
 }
 
 /// Whether there's a deck above (or at) this place, too low for a lamp post below it.
-pub fn under_a_deck(net: &RoadNetwork, x: f64, y: f64) -> bool {
-    let below_a_ramp = ramp_points(net).iter().any(|&(px, py, _)| (px - x).hypot(py - y) < 6.0);
+pub fn under_a_deck(net: &RoadNetwork, ramps: &Ramps, x: f64, y: f64) -> bool {
+    let below_a_ramp = ramps.near(x, y, 6.0).next().is_some();
     below_a_ramp
         || net.roads.iter().filter_map(|r| r.deck.as_ref()).any(|deck| {
             let d = deck.distance(x, y);

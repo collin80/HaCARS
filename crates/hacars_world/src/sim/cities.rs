@@ -23,10 +23,12 @@ pub enum CityType {
     Country,
     /// A city in four quarters, with two more expressways crossing above its middle.
     Crossing,
+    /// A city centre, suburbs round it and country beyond, joined by expressways with exits.
+    Metro,
 }
 
 impl CityType {
-    pub const ALL: [Self; 4] = [Self::Harbor, Self::Suburbs, Self::Country, Self::Crossing];
+    pub const ALL: [Self; 5] = [Self::Harbor, Self::Suburbs, Self::Country, Self::Crossing, Self::Metro];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -34,6 +36,7 @@ impl CityType {
             Self::Suburbs => "Suburbs",
             Self::Country => "Country",
             Self::Crossing => "Expressway crossing",
+            Self::Metro => "Metropolis",
         }
     }
 
@@ -45,6 +48,10 @@ impl CityType {
             Self::Crossing => {
                 "Two expressways on viaducts meet in a cloverleaf above the city. A third follows the harbor."
             }
+            Self::Metro => {
+                "A city centre, suburbs around it and open country beyond. Expressways with exits join them. \
+                 Several times the size of the others, with twice the traffic."
+            }
         }
     }
 
@@ -55,6 +62,7 @@ impl CityType {
             Self::Suburbs => "suburbs",
             Self::Country => "country",
             Self::Crossing => "crossing",
+            Self::Metro => "metro",
         }
     }
 
@@ -65,6 +73,11 @@ impl CityType {
     /// Is there water south of the expressway?
     pub fn by_the_sea(self) -> bool {
         self != Self::Country
+    }
+
+    /// How many cars there are for every one that's asked for.
+    pub fn crowd(self) -> usize {
+        if self == Self::Metro { 2 } else { 1 }
     }
 }
 
@@ -122,6 +135,32 @@ pub(super) struct Plan {
     /// The row of Market Avenue.
     pub avenue: usize,
     pub lights: Lights,
+    /// Where a line has ended already, so there's no junction: `[i][j]`.
+    pub gone: Vec<Vec<bool>>,
+    /// What the columns and the rows run through, if that's not the same everywhere.
+    pub zones: Option<(Vec<Zone>, Vec<Zone>)>,
+    /// Where expressways across the city have an exit: for one along a row the column, for one
+    /// along a column the row. The street there ends on both sides, and ramps begin.
+    pub exits: Vec<Exit>,
+    /// The block of Market Avenue to park in, or the nearest to it, and the column where a
+    /// drive starts.
+    pub centre: usize,
+    pub start: usize,
+}
+
+/// From the middle outwards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Zone {
+    Downtown,
+    Suburb,
+    Country,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Exit {
+    /// The expressway is a row, and this a column; or the other way round.
+    pub on_row: bool,
+    pub at: usize,
 }
 
 /// Which junctions of three or more arms have lights. The others have stop signs.
@@ -130,6 +169,8 @@ pub(super) enum Lights {
     Everywhere,
     OnTheAvenue,
     Nowhere,
+    /// Everywhere downtown, on the avenue and at exits in the suburbs, and nowhere beyond.
+    ByZone,
 }
 
 const ROWS: [&str; 6] = ["Water St", "Market Ave", "Union St", "Oak St", "Hill St", "Crest Ave"];
@@ -138,6 +179,10 @@ const SUBURB_ROWS: [&str; 5] = ["Lakeside Dr", "Market Ave", "Orchard Rd", "Ches
 const SUBURB_COLUMNS: [&str; 5] = ["Alder Ln", "Birch Ln", "Cedar Ln", "Dogwood Ln", "Elm Ln"];
 const COUNTRY_ROWS: [&str; 4] = ["Creek Rd", "Market Ave", "Quarry Rd", "Old Forest Rd"];
 const COUNTRY_COLUMNS: [&str; 4] = ["Windmill Rd", "Church Rd", "Barn Rd", "Hollow Rd"];
+
+/// How far from the middle of an interchange an exit can be, and from the next exit.
+const EXIT_FROM_CLOVER: f64 = clover::REACH + exit::REACH + 30.0;
+const EXITS_APART: f64 = 2.0 * exit::REACH + 120.0;
 
 /// `n` lines with gaps from the ranges `gap` gives, centred on zero.
 fn lines(rng: &mut SimRng, n: usize, gap: impl Fn(usize) -> (f64, f64)) -> Vec<f64> {
@@ -162,6 +207,7 @@ impl Plan {
             CityType::Suburbs => Self::suburbs(rng),
             CityType::Country => Self::country(rng),
             CityType::Crossing => Self::crossing(rng),
+            CityType::Metro => Self::metro(rng),
         }
     }
 
@@ -176,6 +222,11 @@ impl Plan {
             swing: 0.0,
             avenue: 1,
             lights,
+            gone: vec![vec![false; ny]; nx],
+            zones: None,
+            exits: Vec::new(),
+            centre: (nx / 2).saturating_sub(1),
+            start: 1,
         }
     }
 
@@ -273,10 +324,177 @@ impl Plan {
         plan
     }
 
+    /// Downtown by the harbour, suburbs on its other sides, and country beyond those. One
+    /// expressway runs between downtown and the northern suburbs, and one beside downtown out
+    /// to the north. They cross in a cloverleaf, have exits, and end in the country.
+    fn metro(rng: &mut SimRng) -> Self {
+        use Zone::{Country, Downtown, Suburb};
+        // From the west, or from the east in every other city.
+        let (blocks, mirrored) = (4 + rng.below(3) as usize, rng.below(2) == 0);
+        let mut zones = vec![Country, Country, Suburb, Suburb, Suburb];
+        zones.extend(std::iter::repeat_n(Downtown, blocks));
+        zones.extend([Suburb, Suburb, Country, Country]);
+        let mut middle = 4;
+        if mirrored {
+            zones.reverse();
+            middle = zones.len() - 1 - middle;
+        }
+        let row_zones = vec![Downtown, Downtown, Downtown, Downtown, Suburb, Suburb, Suburb, Suburb, Country, Country];
+        let middle_row = 4;
+        // Wide enough for the interchange and the ramps beside the expressways.
+        let gap = |zones: &[Zone], middle: usize, k: usize| {
+            let wider = zones[k].max(zones[k + 1]);
+            match wider {
+                _ if k + 1 == middle || k == middle => (174.0, 186.0),
+                _ if zones[k] == Country && zones[k + 1] == Country => (300.0, 370.0),
+                Country => (270.0, 340.0),
+                Suburb => (175.0, 215.0),
+                Downtown => (115.0, 140.0),
+            }
+        };
+        let xs = lines(rng, zones.len(), |k| gap(&zones, middle, k));
+        // The expressway along the column has to climb in the first block.
+        let ys = lines(rng, row_zones.len(), |k| if k == 0 { (188.0, 200.0) } else { gap(&row_zones, middle_row, k) });
+
+        let (mut streets_so_far, mut lanes, mut roads) =
+            (COLUMNS.iter(), SUBURB_COLUMNS.iter(), COUNTRY_COLUMNS.iter());
+        let columns: Vec<Line> = (0..zones.len())
+            .map(|i| {
+                let (name, kind) = match zones[i] {
+                    _ if i == middle => ("Crosstown", RoadKind::Expressway),
+                    Downtown => (*streets_so_far.next().expect("enough names"), RoadKind::Street),
+                    Suburb => (*lanes.next().expect("enough names"), RoadKind::Street),
+                    Country => (*roads.next().expect("enough names"), RoadKind::Country),
+                };
+                Line { at: xs[i], name: name.into(), kind }
+            })
+            .collect();
+        const NAMES: [&str; 10] = [
+            "Water St",
+            "Market Ave",
+            "Union St",
+            "Oak St",
+            "Midtown",
+            "Orchard Rd",
+            "Chestnut Dr",
+            "Ridge Rd",
+            "Quarry Rd",
+            "Old Forest Rd",
+        ];
+        let mut rows = streets(ys, &NAMES, RoadKind::Street);
+        (rows[1].kind, rows[middle_row].kind) = (RoadKind::Avenue, RoadKind::Expressway);
+        (rows[8].kind, rows[9].kind) = (RoadKind::Country, RoadKind::Country);
+        let mut plan = Self::of(columns, rows, Lights::ByZone);
+        let (nx, ny) = (plan.columns.len(), plan.rows.len());
+
+        // Only some lines go on into the country.
+        let first = zones.iter().position(|&z| z == Downtown).expect("there's a downtown");
+        let heart = first + blocks / 2;
+        let suburbs: Vec<usize> = (0..nx).filter(|&i| zones[i] == Suburb && i != middle).collect();
+        let outer = [suburbs[0], suburbs[suburbs.len() - 1]];
+        for i in 0..nx {
+            for (j, gone) in plan.gone[i].iter_mut().enumerate() {
+                *gone = match (zones[i] == Country, j) {
+                    (true, _) => matches!(j, 2 | 3 | 6 | 7),
+                    (false, 8) => i != heart && !outer.contains(&i),
+                    (false, 9) => i != heart && i != middle,
+                    _ => false,
+                };
+            }
+        }
+        plan.zones = Some((zones.clone(), row_zones.clone()));
+
+        // Exits: one in the western and one in the eastern half of each side of downtown, as
+        // far from the interchange as its ramps need, and one in the northern suburbs.
+        let far = |i: usize| (plan.columns[i].at - plan.columns[middle].at).abs();
+        let mut exits = Vec::new();
+        for side in [-1.0, 1.0] {
+            let mut last = 0.0;
+            let mut here: Vec<usize> = (0..nx)
+                .filter(|&i| (plan.columns[i].at - plan.columns[middle].at) * side > 0.0 && zones[i] != Country)
+                .collect();
+            here.sort_by(|&a, &b| far(a).total_cmp(&far(b)));
+            for i in here {
+                if far(i) > if last == 0.0 { EXIT_FROM_CLOVER } else { last + EXITS_APART } {
+                    exits.push(Exit { on_row: true, at: i });
+                    last = far(i);
+                }
+            }
+        }
+        exits.push(Exit { on_row: false, at: 6 });
+        for exit in &exits {
+            if exit.on_row {
+                plan.no_north[exit.at][middle_row - 1] = true;
+            } else {
+                plan.no_east[middle - 1][exit.at] = true;
+            }
+        }
+        plan.exits = exits;
+
+        // Downtown is straight, and so is everything beside an expressway.
+        for i in 0..nx {
+            for j in 0..ny {
+                let by = match plan.zone(i, j) {
+                    Downtown => 0.0,
+                    Suburb => 5.0,
+                    // The blocks by the sea are shorter.
+                    Country if j < 2 => 10.0,
+                    Country => 26.0,
+                };
+                let mut dice = || ((rng.next_f64() * 2.0 - 1.0) * by).round();
+                let moved = (dice(), dice());
+                if !plan.fixed(i, j) {
+                    plan.moved[i][j] = (moved.0, if j == 0 { moved.1.abs() } else { moved.1 });
+                }
+            }
+        }
+        (plan.centre, plan.start) = (first + (blocks - 1) / 2, first);
+        let n = 3 + rng.below(4) as usize;
+        plan.thin(rng, n);
+        plan
+    }
+
+    /// The zone of a junction, where there are any: that of the line further out.
+    pub fn zone(&self, i: usize, j: usize) -> Zone {
+        self.zones.as_ref().map_or(Zone::Suburb, |(columns, rows)| columns[i].max(rows[j]))
+    }
+
+    /// Whether a junction of a city with zones has to stay on its lines: it's downtown, or
+    /// something is built by them.
+    fn fixed(&self, i: usize, j: usize) -> bool {
+        let beside = |lines: &[Line], k: usize| {
+            (k.saturating_sub(1)..=k + 1).any(|k| lines.get(k).is_some_and(Line::expressway))
+        };
+        let corner = j == 0 && (i == 0 || i + 1 == self.columns.len());
+        corner || self.zone(i, j) == Zone::Downtown || beside(&self.columns, i) || beside(&self.rows, j)
+    }
+
+    /// How far the road between two junctions swings out, as a share of its length.
+    pub fn swing_between(&self, (i, j): (usize, usize), (i2, j2): (usize, usize)) -> f64 {
+        if self.zones.is_none() {
+            return self.swing;
+        }
+        if self.fixed(i, j) && self.fixed(i2, j2) {
+            return 0.0;
+        }
+        let ((x, y), (x2, y2)) = (self.place(i, j), self.place(i2, j2));
+        let (share, most): (f64, f64) =
+            if self.zone(i, j).max(self.zone(i2, j2)) == Zone::Country { (0.12, 34.0) } else { (0.035, 7.0) };
+        let length = (x2 - x).hypot(y2 - y);
+        // A short block has no room for more than its ends need. (0 is dead straight.)
+        if length < 150.0 { 0.001 } else { share.min(most / length) }
+    }
+
+    /// Whether the road between two junctions is a country road.
+    pub fn rural(&self, (i, j): (usize, usize), (i2, j2): (usize, usize)) -> bool {
+        self.zones.is_some() && self.zone(i, j).max(self.zone(i2, j2)) == Zone::Country
+    }
+
     /// Whether there's a junction where these lines meet.
     pub fn has(&self, i: usize, j: usize) -> bool {
         let inside = |k: usize, n: usize| k > 0 && k + 1 < n;
-        !(self.columns[i].expressway() && inside(j, self.rows.len())
+        !(self.gone[i][j]
+            || self.columns[i].expressway() && inside(j, self.rows.len())
             || self.rows[j].expressway() && inside(i, self.columns.len()))
     }
 
@@ -433,34 +651,39 @@ impl Deck {
     }
 }
 
-/// How high a ramp between two expressways is along its length. It begins on one deck and
-/// ends on the other. As long as it's on them it has their height.
+/// How high a ramp is along its length. It begins on one deck and ends on the other, or on
+/// the ground. As long as it's on them it has their height.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rise {
-    from: Deck,
-    to: Deck,
+    from: Option<Deck>,
+    to: Option<Deck>,
     /// Where it leaves the first deck and where it reaches the second, with the height and
     /// the slope there.
     ends: [(f64, f64, f64); 2],
 }
 
 impl Rise {
-    pub(super) fn new(path: &Path, from: &Deck, to: &Deck, shared: f64) -> Self {
-        let end = |deck: &Deck, s: f64| {
-            let height = |s: f64| deck.height_at(&path.pose_at(s));
+    pub(super) fn new(path: &Path, from: Option<&Deck>, to: Option<&Deck>, shared: f64) -> Self {
+        let end = |deck: Option<&Deck>, s: f64| {
+            let height = |s: f64| Self::on(deck, path, s);
             (s, height(s), (height(s + 0.5) - height(s - 0.5)))
         };
         let ends = [end(from, shared), end(to, path.length() - shared)];
-        Self { from: from.clone(), to: to.clone(), ends }
+        Self { from: from.cloned(), to: to.cloned(), ends }
+    }
+
+    /// Without a deck it's the ground.
+    fn on(deck: Option<&Deck>, path: &Path, s: f64) -> f64 {
+        deck.map_or(0.0, |deck| deck.height_at(&path.pose_at(s)))
     }
 
     pub fn height(&self, path: &Path, s: f64) -> f64 {
         let [(s0, h0, m0), (s1, h1, m1)] = self.ends;
         if s <= s0 {
-            return self.from.height_at(&path.pose_at(s));
+            return Self::on(self.from.as_ref(), path, s);
         }
         if s >= s1 {
-            return self.to.height_at(&path.pose_at(s));
+            return Self::on(self.to.as_ref(), path, s);
         }
         // The smooth curve with these heights and slopes at its ends.
         let (len, t) = (s1 - s0, (s - s0) / (s1 - s0));
@@ -492,4 +715,16 @@ pub mod clover {
     pub const TURN_TAPER: f64 = 45.0;
     /// How far an expressway's deck is wide enough for the lanes beside it.
     pub const REACH: f64 = TURN_AT + TURN_TAPER;
+}
+
+/// The measures of an exit. On each side of the expressway a ramp bends away to the street
+/// that ends there, and another comes back from it.
+pub mod exit {
+    pub const BEND: f64 = 45.0;
+    /// How long the moves are between the right lane and the one beside it.
+    pub const TAPER: f64 = 45.0;
+    /// How far from the line of the street the deck is wide enough for the lanes beside it.
+    pub const REACH: f64 = BEND + TAPER + 4.0;
+    /// How much of a ramp is still on the deck.
+    pub const SHARED: f64 = 28.0;
 }

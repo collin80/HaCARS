@@ -194,7 +194,7 @@ mod tests {
             let chart = Chart::new(&net);
             assert_eq!(chart.lines.len(), net.lanes.len());
             assert!(chart.names.iter().any(|n| n.2 == "Market Ave"), "{kind:?}");
-            assert!(chart.names.len() < 150, "{kind:?}: {} names", chart.names.len());
+            assert!(chart.names.len() < 250, "{kind:?}: {} names", chart.names.len());
         }
     }
 

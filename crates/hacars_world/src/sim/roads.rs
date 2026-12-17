@@ -17,7 +17,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use vehicle_sim::rng::SimRng;
 
-use super::cities::{City, CityType, Deck, Lights, Plan, Rise, clover};
+use super::cities::{City, CityType, Deck, Lights, Plan, Rise, Zone, clover, exit};
 use super::geom::{Path, Pose2, heading_delta};
 
 pub type LaneId = usize;
@@ -243,6 +243,11 @@ pub struct RoadNetwork {
     pub interchange: Option<(f64, f64)>,
     /// Where a mission's car starts a drive.
     pub drive_start: ParkingSpot,
+    /// Where expressways across the city have exits: the road, and the place on it.
+    pub exits: Vec<(usize, (f64, f64))>,
+    /// The edges between downtown, the suburbs and the country, if there are any: the boxes
+    /// (min x, min y, max x, max y) that the first two are in.
+    pub zones: Option<[(f64, f64, f64, f64); 2]>,
 }
 
 /// How far two lanes are in each other's way where one moves out of the other: an
@@ -279,6 +284,7 @@ impl RoadNetwork {
             CityType::Suburbs => 0x5B0B_0001,
             CityType::Country => 0xC0C0_0002,
             CityType::Crossing => 0xC405_0003,
+            CityType::Metro => 0x3E70_0004,
         };
         let mut rng = SimRng::new(city.number ^ salt);
         let plan = Plan::new(city.kind, &mut rng);
@@ -338,6 +344,24 @@ impl RoadNetwork {
         if !across.is_empty() {
             roads.push(Road::new("Interchange Ramp", RoadKind::Ramp));
         }
+        // Where a street goes on as a country road, that's a road of its own.
+        let twins = roads.len();
+        if plan.zones.is_some() {
+            for line in plan.rows.iter().chain(&plan.columns) {
+                roads.push(Road::new(&line.name, RoadKind::Country));
+            }
+        }
+        // The expressway's road, and the street's line.
+        let exit_road = |on_row: bool| across.iter().find(|a| a.1 == on_row).expect("exits are on an expressway");
+        let exits: Vec<(usize, usize)> = plan
+            .exits
+            .iter()
+            .map(|exit| {
+                let street = if exit.on_row { &plan.columns[exit.at] } else { &plan.rows[exit.at] };
+                roads.push(Road::new(&format!("{} Exit Ramp", street.name), RoadKind::Ramp));
+                (exit_road(exit.on_row).2, roads.len() - 1)
+            })
+            .collect();
         let limit = |road: usize| match roads[road].kind {
             RoadKind::Street => 50.0,
             RoadKind::Avenue | RoadKind::Country => 60.0,
@@ -357,18 +381,31 @@ impl RoadNetwork {
                 }
                 let corner = j == 0 && (i == 0 || i == nx - 1);
                 let mut arms = Vec::new();
-                if plan.north(i, j).is_some() {
+                // Ramps of an exit beside this junction.
+                let exit = |d: Dir| {
+                    let (ahead, along) = match d {
+                        Dir::North => (plan.rows.get(j + 1), i),
+                        Dir::South => (j.checked_sub(1).map(|k| &plan.rows[k]), i),
+                        Dir::East => (plan.columns.get(i + 1), j),
+                        Dir::West => (i.checked_sub(1).map(|k| &plan.columns[k]), j),
+                    };
+                    let on_row = matches!(d, Dir::North | Dir::South);
+                    ahead.is_some_and(|l| l.expressway())
+                        && plan.exits.iter().any(|e| e.on_row == on_row && e.at == along)
+                };
+                if plan.north(i, j).is_some() || exit(Dir::North) {
                     arms.push(Dir::North);
                 }
-                if plan.east(i, j).is_some() {
+                if plan.east(i, j).is_some() || exit(Dir::East) {
                     arms.push(Dir::East);
                 }
-                if corner || (0..j).any(|k| plan.north(i, k) == Some(j)) {
+                if corner || (0..j).any(|k| plan.north(i, k) == Some(j)) || exit(Dir::South) {
                     arms.push(Dir::South);
                 }
-                if (0..i).any(|k| plan.east(k, j) == Some(i)) {
+                if (0..i).any(|k| plan.east(k, j) == Some(i)) || exit(Dir::West) {
                     arms.push(Dir::West);
                 }
+                let at_exit = Dir::ALL.into_iter().any(exit);
                 let ramp = match corner {
                     true if i == 0 => Some(ramp_w),
                     true => Some(ramp_e),
@@ -385,6 +422,11 @@ impl RoadNetwork {
                     Lights::Everywhere => true,
                     Lights::OnTheAvenue => j == plan.avenue || expressway,
                     Lights::Nowhere => false,
+                    Lights::ByZone => match plan.zone(i, j) {
+                        Zone::Downtown => true,
+                        Zone::Suburb => j == plan.avenue || expressway || at_exit,
+                        Zone::Country => expressway,
+                    },
                 };
                 let signal = (controlled && lights).then(|| SignalPlan {
                     green: 9.0 + rng.next_f64() * 4.0,
@@ -450,9 +492,10 @@ impl RoadNetwork {
                     if roads[road].kind == RoadKind::Expressway {
                         continue;
                     }
+                    let road = if plan.rural((i, j), (i2, j2)) { twins + road } else { road };
                     let (a, b) = (jid(i, j), jid(i2, j2));
                     let back = opposite(d);
-                    let bent = bent_road(&junctions[a], &junctions[b], d, plan.swing, rng);
+                    let bent = bent_road(&junctions[a], &junctions[b], d, plan.swing_between((i, j), (i2, j2)), rng);
                     for (from, to, dir) in [(a, b, d), (b, a, back)] {
                         let start = out_pose(&junctions[from], dir);
                         let end = in_pose(&junctions[to], opposite(dir));
@@ -556,7 +599,15 @@ impl RoadNetwork {
         }
 
         // The expressways across the city, each from a junction straight to another.
+        #[derive(Clone, Copy)]
+        enum Slip {
+            Clover(usize),
+            /// The exit, its junction on this side, and the arm of that.
+            Off(usize, JunctionId, Dir),
+            On(usize, JunctionId, Dir),
+        }
         let mut clovers: Vec<(Dir, usize, [LaneId; 4])> = Vec::new();
+        let mut exit_slips = Vec::new();
         for &(line, row, road, ramp) in &across {
             let ends = if row { [jid(0, line), jid(nx - 1, line)] } else { [jid(line, 0), jid(line, ny - 1)] };
             let d = if row { Dir::East } else { Dir::North };
@@ -576,8 +627,9 @@ impl RoadNetwork {
                     add(&mut lanes, p, LaneKind::Road, ramp, limit(ramp))
                 };
                 lanes[inner].next = vec![exit];
-                // The right lane is in five pieces, because at the interchange ramps leave and
-                // join it: to the right, from the loop, into the loop, from the right.
+                // The right lane is in pieces, because ramps leave and join it. At the
+                // interchange there are four: to the right, from the loop, into the loop, from
+                // the right. Each exit has one off and one on.
                 let middle = if row { plan.columns.iter() } else { plan.rows.iter() }
                     .find(|l| l.expressway())
                     .map(|l| if row { (l.at - start.x).abs() } else { (l.at - start.y).abs() })
@@ -588,47 +640,74 @@ impl RoadNetwork {
                     Pose2::new(start.x + fx * s, start.y + fy * s, start.heading).shifted(-LANE_WIDTH)
                 };
                 let slow = 70.0;
-                let joints = [
-                    middle - clover::REACH,
-                    middle - clover::LOOP_AT + clover::LOOP_TAPER,
-                    middle + clover::LOOP_AT - clover::LOOP_TAPER,
-                    middle + clover::REACH,
+                // Where a lane leaves the right one, or has joined it, and what that is.
+                let mut joints = vec![
+                    (middle - clover::REACH, Slip::Clover(0)),
+                    (middle - clover::LOOP_AT + clover::LOOP_TAPER, Slip::Clover(1)),
+                    (middle + clover::LOOP_AT - clover::LOOP_TAPER, Slip::Clover(2)),
+                    (middle + clover::REACH, Slip::Clover(3)),
                 ];
-                let first = Path::builder(at).s_curve(taper, -LANE_WIDTH).straight(joints[0] - on - taper).build();
+                for (e, exit) in plan.exits.iter().enumerate().filter(|(_, e)| e.on_row == row) {
+                    // The junction is on the right of the traffic.
+                    let before = if row { dir == Dir::East } else { dir == Dir::South };
+                    let beside = if before { line - 1 } else { line + 1 };
+                    let (jn, arm) = if row {
+                        (jid(exit.at, beside), if before { Dir::North } else { Dir::South })
+                    } else {
+                        (jid(beside, exit.at), if beside > line { Dir::West } else { Dir::East })
+                    };
+                    let at = if row { (junctions[jn].x - start.x).abs() } else { (junctions[jn].y - start.y).abs() };
+                    let reach = half + exit::BEND + exit::TAPER;
+                    joints.push((at - reach, Slip::Off(e, jn, arm)));
+                    joints.push((at + reach, Slip::On(e, jn, arm)));
+                }
+                joints.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let (nearest, furthest) = (joints[0].0, joints[joints.len() - 1].0);
+                let first = Path::builder(at).s_curve(taper, -LANE_WIDTH).straight(nearest - on - taper).build();
                 let mut pieces = vec![add(&mut lanes, first, LaneKind::Road, road, limit(road))];
                 for pair in joints.windows(2) {
-                    let p = Path::builder(on_outer(pair[0])).straight(pair[1] - pair[0]).build();
-                    pieces.push(add(&mut lanes, p, LaneKind::Road, road, slow));
+                    let p = Path::builder(on_outer(pair[0].0)).straight(pair[1].0 - pair[0].0).build();
+                    // Slow between the ramps of one junction, but not on the way to the next.
+                    let open = matches!(pair[0].1, Slip::On(..) | Slip::Clover(3));
+                    pieces.push(add(&mut lanes, p, LaneKind::Road, road, if open { limit(road) } else { slow }));
                 }
-                let p = Path::builder(on_outer(joints[3]))
-                    .straight(whole - off - taper - joints[3])
+                let p = Path::builder(on_outer(furthest))
+                    .straight(whole - off - taper - furthest)
                     .s_curve(taper, LANE_WIDTH)
                     .build();
                 pieces.push(add(&mut lanes, p, LaneKind::Road, road, limit(road)));
                 for &piece in &pieces {
                     (lanes[piece].right_lane, lanes[piece].lane_line_left) = (true, true);
                 }
-                (lanes[pieces[0]].begins_right, lanes[pieces[4]].ends_left) = (true, true);
+                (lanes[pieces[0]].begins_right, lanes[pieces[joints.len()]].ends_left) = (true, true);
+                let last = pieces[joints.len()];
                 lanes[entry].next = vec![inner, pieces[0]];
-                lanes[pieces[4]].next = vec![exit];
-                lanes[pieces[4]].yield_to = vec![inner];
+                lanes[last].next = vec![exit];
+                lanes[last].yield_to = vec![inner];
                 part(&mut lanes, inner, pieces[0], SHARED_TAPER);
-                join(&mut lanes, inner, pieces[4], SHARED_TAPER);
-                for k in 0..4 {
+                join(&mut lanes, inner, last, SHARED_TAPER);
+                for k in 0..joints.len() {
                     lanes[pieces[k]].next = vec![pieces[k + 1]];
                 }
                 let mut slips = [0; 4];
-                for (k, slip) in slips.iter_mut().enumerate() {
-                    let (length, speed) =
-                        if k == 0 || k == 3 { (clover::TURN_TAPER, 60.0) } else { (clover::LOOP_TAPER, 50.0) };
-                    let leaves = k % 2 == 0;
+                for (k, &(joint, slip)) in joints.iter().enumerate() {
+                    let (length, speed) = match slip {
+                        Slip::Clover(0 | 3) => (clover::TURN_TAPER, 60.0),
+                        Slip::Clover(_) => (clover::LOOP_TAPER, 50.0),
+                        Slip::Off(..) | Slip::On(..) => (exit::TAPER, 60.0),
+                    };
+                    let leaves = matches!(slip, Slip::Clover(0 | 2) | Slip::Off(..));
                     let p = if leaves {
-                        Path::builder(on_outer(joints[k])).s_curve(length, -beside).build()
+                        Path::builder(on_outer(joint)).s_curve(length, -beside).build()
                     } else {
-                        Path::builder(on_outer(joints[k] - length).shifted(-beside)).s_curve(length, beside).build()
+                        Path::builder(on_outer(joint - length).shifted(-beside)).s_curve(length, beside).build()
                     };
                     let id = add(&mut lanes, p, LaneKind::Road, ramp, speed);
-                    *slip = id;
+                    match slip {
+                        Slip::Clover(n) => slips[n] = id,
+                        Slip::Off(e, jn, arm) => exit_slips.push((e, jn, arm, true, id)),
+                        Slip::On(e, jn, arm) => exit_slips.push((e, jn, arm, false, id)),
+                    }
                     let (before, after) = (pieces[k], pieces[k + 1]);
                     if leaves {
                         lanes[before].next.push(id);
@@ -673,11 +752,43 @@ impl RoadNetwork {
                 let p = p.build();
                 let speed = p.min_radius().map_or(60.0, turn_speed_kph);
                 let deck = |ramp: usize| roads[ramp].deck.as_ref().expect("both are on viaducts");
-                let rise = Rise::new(&p, deck(ramp), deck(to_ramp), shared);
+                let rise = Rise::new(&p, Some(deck(ramp)), Some(deck(to_ramp)), shared);
                 let id = add(&mut lanes, p, LaneKind::Road, between, speed);
                 lanes[id].rise = Some(rise);
                 lanes[id].next = vec![onto];
                 lanes[from].next = vec![id];
+            }
+        }
+
+        // The ramps of the exits, between the lane beside the expressway and the street.
+        for (e, jn, arm, off, slip) in exit_slips {
+            let (over, road) = exits[e];
+            let deck = roads[over].deck.as_ref();
+            let (p, rise) = if off {
+                let end = in_pose(&junctions[jn], arm);
+                let p = Path::builder(lanes[slip].path.end()).arc(exit::BEND, -FRAC_PI_2);
+                let p = p.straight_to(end.x, end.y).build();
+                let rise = Rise::new(&p, deck, None, exit::SHARED);
+                (p, rise)
+            } else {
+                let (start, to) = (out_pose(&junctions[jn], arm), lanes[slip].path.pose_at(0.0));
+                // As far as the bend to the right begins.
+                let bend = Pose2 { heading: to.heading, ..to }.shifted(-exit::BEND);
+                let (fx, fy) = to.forward();
+                let p = Path::builder(start).straight_to(bend.x - fx * exit::BEND, bend.y - fy * exit::BEND);
+                let p = p.arc(exit::BEND, -FRAC_PI_2).build();
+                let rise = Rise::new(&p, None, deck, exit::SHARED);
+                (p, rise)
+            };
+            let speed = p.min_radius().map_or(40.0, turn_speed_kph);
+            let id = add(&mut lanes, p, LaneKind::Road, road, speed);
+            lanes[id].rise = Some(rise);
+            if off {
+                lanes[slip].next = vec![id];
+                in_lane[jn][arm_index(arm)] = Some(id);
+            } else {
+                lanes[id].next = vec![slip];
+                out_lane[jn][arm_index(arm)] = Some(id);
             }
         }
 
@@ -723,14 +834,14 @@ impl RoadNetwork {
         // mid-city as it runs, but not below a viaduct), and a drive starting
         // from the next street.
         let mut columns: Vec<usize> = (0..nx - 1).collect();
-        columns.sort_by_key(|&i| (i as i64 - (nx as i64 / 2 - 1)).abs());
+        columns.sort_by_key(|&i| (i as i64 - plan.centre as i64).abs());
         let parking = columns
             .iter()
             .filter(|&&i| plan.east(i, plan.avenue) == Some(i + 1))
             .find_map(|&i| out_lane[jid(i, plan.avenue)][arm_index(Dir::East)])
             .map(|lane| ParkingSpot { lane, s: lanes[lane].path.length() * 0.45 })
             .expect("Market Avenue's edge blocks are never removed");
-        let start_j = jid(1, 0);
+        let start_j = jid(plan.start, 0);
         let drive_start = out_lane[start_j][arm_index(Dir::North)]
             .or(out_lane[start_j][arm_index(Dir::East)])
             .map(|lane| ParkingSpot { lane, s: 20.0 })
@@ -744,7 +855,24 @@ impl RoadNetwork {
             xs().fold(f64::NEG_INFINITY, f64::max),
             ys().fold(f64::NEG_INFINITY, f64::max),
         );
-        Self { kind, lanes, junctions, roads, grid, expressway_y: ye, parking, interchange, drive_start }
+        let zones = plan.zones.as_ref().map(|(columns, rows)| {
+            // Around everything that's no further out, and the gardens behind it.
+            [(Zone::Downtown, 45.0), (Zone::Suburb, 60.0)].map(|(zone, margin)| {
+                let span = |zones: &[Zone], lines: &[super::cities::Line]| {
+                    let at = || zones.iter().zip(lines).filter(|(z, _)| **z <= zone).map(|(_, l)| l.at);
+                    (at().fold(f64::INFINITY, f64::min) - margin, at().fold(f64::NEG_INFINITY, f64::max) + margin)
+                };
+                let ((x0, x1), (y0, y1)) = (span(columns, &plan.columns), span(rows, &plan.rows));
+                (x0, y0, x1, y1)
+            })
+        });
+        let exits = plan.exits.iter().zip(&exits).map(|(exit, &(road, _))| {
+            let line = across.iter().find(|a| a.2 == road).expect("it's one of them").0;
+            let place = if exit.on_row { plan.place(exit.at, line) } else { plan.place(line, exit.at) };
+            (road, place)
+        });
+        let exits = exits.collect();
+        Self { kind, lanes, junctions, roads, grid, expressway_y: ye, parking, interchange, drive_start, exits, zones }
     }
 
     /// The height of a lane `s` metres along it, and how steeply it climbs there.
@@ -759,6 +887,19 @@ impl RoadNetwork {
         let (d, (fx, fy)) = (deck.distance(at.x, at.y), at.forward());
         let slope = (deck.height(d + 1.0) - deck.height(d - 1.0)) / 2.0;
         (deck.height(d), slope * (fx * deck.along.0 + fy * deck.along.1))
+    }
+
+    /// How much drivers like to go there. In a city with country around it most stay in town.
+    pub fn pull(&self, lane: LaneId) -> f64 {
+        let rural = self.zones.is_some() && self.roads[self.lanes[lane].road].kind == RoadKind::Country;
+        if rural { 0.4 } else { 1.0 }
+    }
+
+    /// Whether only country roads meet at a junction, so it has no pavements.
+    pub fn rural(&self, junction: &Junction) -> bool {
+        let street =
+            |a: &Approach| matches!(self.roads[self.lanes[a.lane_in].road].kind, RoadKind::Street | RoadKind::Avenue);
+        self.kind == CityType::Country || self.zones.is_some() && !junction.approaches.iter().any(street)
     }
 
     pub fn lane(&self, id: LaneId) -> &Lane {
@@ -973,17 +1114,19 @@ mod tests {
                     assert_eq!(net.elevation(id, length).0, 0.0, "{seed}: junctions are on the ground");
                 }
             }
-            assert_eq!(highest > 12.0, net.kind == CityType::Crossing, "{seed}: {highest}");
+            let crossing = matches!(net.kind, CityType::Crossing | CityType::Metro);
+            assert_eq!(highest > 12.0, crossing, "{seed}: {highest}");
         }
     }
 
     /// From each of the four ways one can get to each of the others but back.
     #[test]
     fn the_interchange_joins_every_way_to_every_other() {
-        for number in 0..30 {
-            let net = RoadNetwork::new(City::new(CityType::Crossing, number));
+        for (kind, number) in (0..60).map(|n| ([CityType::Crossing, CityType::Metro][n % 2], n as u64 / 2)) {
+            let net = RoadNetwork::new(City::new(kind, number));
             let (cx, cy) = net.interchange.unwrap();
-            let ramps: Vec<&Lane> = net.lanes.iter().filter(|l| l.rise.is_some()).collect();
+            let interchange = |l: &&Lane| l.rise.is_some() && net.roads[l.road].name == "Interchange Ramp";
+            let ramps: Vec<&Lane> = net.lanes.iter().filter(interchange).collect();
             assert_eq!(ramps.len(), 8);
             let mut ways = BTreeSet::new();
             for ramp in ramps {
@@ -1004,13 +1147,70 @@ mod tests {
         }
     }
 
+    /// A metropolis has a centre, suburbs and country, and its expressways have exits to both
+    /// sides, with ramps down to the ground.
+    #[test]
+    fn a_metropolis_has_zones_and_exits() {
+        for number in 0..60 {
+            let net = RoadNetwork::new(City::new(CityType::Metro, number));
+            let [town, suburbs] = net.zones.unwrap();
+            let inside = |b: (f64, f64, f64, f64), x: f64, y: f64| x > b.0 && x < b.2 && y > b.1 && y < b.3;
+            let parked = net.lane(net.parking.lane).path.pose_at(net.parking.s);
+            assert!(inside(town, parked.x, parked.y), "{number}: missions start downtown");
+            let zone =
+                |j: &&Junction| if inside(town, j.x, j.y) { 0 } else { 1 + usize::from(!inside(suburbs, j.x, j.y)) };
+            let mut count = [0; 3];
+            net.junctions.iter().for_each(|j| count[zone(&j)] += 1);
+            assert!(count[0] >= 16 && count[1] >= 15 && count[2] >= 8, "{number}: {count:?}");
+            assert!(
+                net.junctions.iter().filter(|j| zone(j) == 0 && j.arms.len() > 2).all(|j| j.signal.is_some()),
+                "{number}: lights"
+            );
+            assert!((3..=5).contains(&net.exits.len()), "{number}: {:?}", net.exits);
+            let west = net.exits.iter().filter(|e| e.1.0 < net.interchange.unwrap().0 - 1.0).count();
+            assert!(west > 0 && west < net.exits.len() - 1, "{number}: exits on both sides of the interchange");
+            let ramps: Vec<&Lane> = net
+                .lanes
+                .iter()
+                .filter(|l| l.rise.is_some() && net.roads[l.road].name.ends_with("Exit Ramp"))
+                .collect();
+            assert_eq!(ramps.len(), 4 * net.exits.len(), "{number}");
+            let on_country_roads = net.lanes.iter().filter(|l| net.roads[l.road].kind == RoadKind::Country);
+            assert!(on_country_roads.map(|l| l.path.length()).sum::<f64>() > 5_000.0, "{number}");
+        }
+    }
+
+    /// Draws a city, to look at: `HACARS_MAP=/tmp/city.svg cargo test ... draw_map -- --ignored`
+    #[test]
+    #[ignore = "writes a file"]
+    fn draw_map() {
+        let number = std::env::var("HACARS_MAP_CITY").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let net = RoadNetwork::new(City::new(CityType::Metro, number));
+        let mut svg = String::from("<svg xmlns='http://www.w3.org/2000/svg' viewBox='-2300 -1500 4600 3000'>");
+        svg += "<rect x='-2300' y='-1500' width='4600' height='3000' fill='white'/>";
+        for lane in &net.lanes {
+            let color = match net.roads[lane.road].kind {
+                RoadKind::Street => "black",
+                RoadKind::Avenue => "purple",
+                RoadKind::Expressway => "blue",
+                RoadKind::Ramp => "red",
+                RoadKind::Country => "green",
+            };
+            let points: Vec<String> =
+                lane.path.sample(4.0).iter().map(|(_, p)| format!("{:.1},{:.1}", p.x, -p.y)).collect();
+            svg += &format!("<polyline fill='none' stroke='{color}' stroke-width='3' points='{}'/>", points.join(" "));
+        }
+        std::fs::write(std::env::var("HACARS_MAP").expect("HACARS_MAP is a file"), svg + "</svg>").unwrap();
+    }
+
     #[test]
     fn types_differ() {
         for number in 0..20 {
             let of = |kind| RoadNetwork::new(City::new(kind, number));
             let expressways = |net: &RoadNetwork| net.roads.iter().filter(|r| r.kind == RoadKind::Expressway).count();
             let size = |net: &RoadNetwork| net.grid.2 - net.grid.0;
-            let [harbor, suburbs, country, crossing] = CityType::ALL.map(of);
+            let [harbor, suburbs, country, crossing, metro] = CityType::ALL.map(of);
+            assert!(size(&metro) > 3.0 * size(&harbor) && expressways(&metro) == 3, "{number}: {}", size(&metro));
             assert_eq!([&harbor, &suburbs, &country, &crossing].map(expressways), [1, 1, 1, 3]);
             let stops = |net: &RoadNetwork| net.junctions.iter().filter(|j| j.all_way_stop).count();
             assert!(stops(&harbor) + stops(&crossing) == 0 && stops(&suburbs) > 2 && stops(&country) > 1);

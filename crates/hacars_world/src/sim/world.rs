@@ -632,7 +632,7 @@ fn choose_next(net: &RoadNetwork, lane: LaneId, rng: &mut SimRng, speed: f64, pl
         return next[0];
     }
     let turn_weight = |l: LaneId| -> f64 {
-        match net.lane(l).turn() {
+        let weight = match net.lane(l).turn() {
             Some(Turn::Straight) => 2.0,
             Some(_) => 1.0,
             // Most stay on the expressway where a ramp leaves it.
@@ -646,7 +646,8 @@ fn choose_next(net: &RoadNetwork, lane: LaneId, rng: &mut SimRng, speed: f64, pl
             // The expressway split: fast drivers favour the inner lane.
             None if !net.lane(l).right_lane && speed > 1.04 => 4.0,
             None => 1.0,
-        }
+        };
+        weight * net.pull(l)
     };
     if player {
         return next.iter().copied().max_by(|&a, &b| turn_weight(a).total_cmp(&turn_weight(b))).unwrap_or(next[0]);
@@ -808,7 +809,8 @@ impl World {
     /// and clear of the cars already there.
     pub fn spawn_traffic(&mut self, n: usize) {
         let road_lanes: Vec<LaneId> = self.net.road_lanes().collect();
-        let total: f64 = road_lanes.iter().map(|&l| self.net.lane(l).path.length()).sum();
+        let share = |net: &RoadNetwork, l: LaneId| net.lane(l).path.length() * net.pull(l);
+        let total: f64 = road_lanes.iter().map(|&l| share(&self.net, l)).sum();
         let mut placed: Vec<(LaneId, f64)> = self.cars.iter().map(|c| (c.lane, c.s)).collect();
         let target = placed.len() + n;
         let mut attempts = 0;
@@ -818,7 +820,7 @@ impl World {
             let lane = *road_lanes
                 .iter()
                 .find(|&&l| {
-                    pick -= self.net.lane(l).path.length();
+                    pick -= share(&self.net, l);
                     pick <= 0.0
                 })
                 .unwrap_or(&road_lanes[0]);
@@ -2229,6 +2231,32 @@ mod tests {
         for number in 9..25 {
             flows_safely(City::new(CityType::Crossing, number), number, 45);
         }
+        // And a metropolis has exits too, and more traffic.
+        for number in 9..25 {
+            flows_safely(City::new(CityType::Metro, number), number, 80);
+        }
+    }
+
+    /// People do leave the expressway in mid-city, and get on it there.
+    #[test]
+    fn exits_are_used() {
+        for number in 0..4 {
+            let net = Arc::new(RoadNetwork::new(City::new(CityType::Metro, number)));
+            let mut world = World::new(Arc::clone(&net), number, 80);
+            let exit = |lane: LaneId| net.lane(lane).rise.is_some() && net.road_name(lane).ends_with("Exit Ramp");
+            let (mut off, mut on) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+            for _ in 0..30_000 {
+                world.step(Duration::from_millis(10), &mut Vec::new());
+                for car in world.cars().iter().filter(|c| exit(c.lane)) {
+                    if net.lane(car.lane).approach.is_some() {
+                        off.insert(car.id)
+                    } else {
+                        on.insert(car.id)
+                    };
+                }
+            }
+            assert!(off.len() > 3 && on.len() > 3, "{number}: {} off and {} on", off.len(), on.len());
+        }
     }
 
     /// Where lanes join, a queue builds up. Nobody runs into it, or into each other.
@@ -2359,7 +2387,7 @@ mod tests {
     /// everybody gets back to their lane and drives on.
     #[test]
     fn traffic_recovers_from_crashes() {
-        for (n, kind) in CityType::ALL.into_iter().cycle().take(4).enumerate() {
+        for (n, kind) in CityType::ALL.into_iter().cycle().take(5).enumerate() {
             let net = Arc::new(RoadNetwork::new(City::new(kind, n as u64 + 1)));
             let mut world = World::new(Arc::clone(&net), n as u64, 60);
             let mut dice = SimRng::new(n as u64);
@@ -2490,7 +2518,7 @@ mod tests {
     /// solid, and when they let go it finds its way back to a lane.
     #[test]
     fn a_wild_driver_stays_on_the_road_and_gets_home() {
-        for (n, kind) in CityType::ALL.into_iter().cycle().take(4).enumerate() {
+        for (n, kind) in CityType::ALL.into_iter().cycle().take(5).enumerate() {
             let net = Arc::new(RoadNetwork::new(City::new(kind, n as u64 + 1)));
             let mut world = World::new(Arc::clone(&net), n as u64, 60);
             let mut dice = SimRng::new(n as u64 + 77);
@@ -2683,7 +2711,7 @@ mod tests {
     #[test]
     fn mission_car_drives_the_city() {
         mission_car_drives(1.into(), 120);
-        for kind in [CityType::Suburbs, CityType::Country, CityType::Crossing] {
+        for kind in [CityType::Suburbs, CityType::Country, CityType::Crossing, CityType::Metro] {
             for number in 1..4 {
                 mission_car_drives(City::new(kind, number), 420);
             }

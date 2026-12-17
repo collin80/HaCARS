@@ -55,8 +55,8 @@ OPTIONS:
         --seed <N>      Random seed for traffic and bus timing (default 1)
         --city <N>      Which generated city to play in, whatever the save says
         --city-type <TYPE>
-                        What kind of city: harbor, suburbs, country or crossing
-        --traffic <N>   Cars driving around besides yours (default 40)
+                        What kind of city: harbor, suburbs, country, crossing or metro
+        --traffic <N>   Cars driving around besides yours (default 40; a metropolis has twice as many)
         --car <CAR>     Your car in the sandbox, whatever the settings say:
                         sparrow, merlin, or lanner (CAN FD)
     -h, --help          Show this help

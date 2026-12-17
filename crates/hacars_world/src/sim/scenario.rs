@@ -127,8 +127,10 @@ impl Setup {
     pub fn build(self, net: &Arc<RoadNetwork>, seed: u64) -> World {
         let mut world = World::new(Arc::clone(net), seed, 0);
         world.use_makes(self.makes_seed);
+        let more = (self.traffic * net.kind.crowd()).min(MAX_TRAFFIC.max(self.traffic));
+        let this = Self { traffic: more, ..self };
         if let Some(scene) = self.fleet {
-            self.stage(scene, &mut world);
+            this.stage(scene, &mut world);
             return world;
         }
         let (spot, driver) = match self.scenario {
@@ -150,7 +152,7 @@ impl Setup {
         if self.workshop {
             world.connect_workshop();
         }
-        world.spawn_traffic(self.traffic);
+        world.spawn_traffic(this.traffic);
         world
     }
 

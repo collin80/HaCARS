@@ -634,6 +634,12 @@ hacars/
 - **2026-12-16: the interface no longer flashes.** Now and then all panels were gone for one frame, with the colour of the sky in their place. It happened whenever egui's font texture grew or started again, because bevy_egui (0.43.1) doesn't say that its textures have to be updated before Bevy looks for changed assets. `UiPlugin` now sets that order.
 - **2026-12-16: cars stop harder.** Skids felt too long. Tyre grip is now 1.1 before the wheels lock and 0.92 while they slide (it was 1.0 and 0.8), so a skid from 100 km/h takes about 42 m instead of 49. Locking up is still the longest way to stop, with ABS in between, as "Locked up" teaches.
 - **2026-12-16: a minimap** over the top right of the 3-D view (`ui/minimap.rs`): the streets around the car on camera with their names, north up, and the cars with a pin. Those beyond it are at its edge. M or the settings hide it, and the overview camera does without. It shows no other cars, so the fleet missions stay puzzles.
+- **2026-12-16: the metropolis,** a fifth type of city, about 2.8 by 1.9 km: downtown by the harbor, suburbs around it, and country with farms and villages beyond. The other types are as they were.
+  - A `Plan` can have **zones** for its columns and rows. They decide the width of blocks, how much streets bend, traffic lights, and what stands there. Where a street leaves the suburbs it becomes a country road, a `Road` of its own with the same name. Most streets end before that (`Plan::gone`).
+  - The expressways across the city run from country to country, so they have **exits**: a street ends on both sides of the viaduct, and ramps go down to it. They use the same slip lanes as the cloverleaf; the right lane is now in as many pieces as there are ramps. A `Rise` can end on the ground.
+  - Drivers prefer town (`RoadNetwork::pull`), and there are two cars for every one asked for (`CityType::crowd`), at most 100.
+  - `fill_blocks`, `suburbs` and `country` each fill their own zone. Scenery spread over more than 2.2 km is cut into tiles of 450 m (`MeshParts::tiles`), so that what's out of sight isn't drawn.
+  - `net::VERSION` is 13. To look at a plan: `HACARS_MAP=/tmp/city.svg cargo test -p hacars_world draw_map -- --ignored`.
 
 ---
 

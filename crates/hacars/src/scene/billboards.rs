@@ -317,6 +317,7 @@ impl Sites {
 
     fn beside_the_expressways(net: &RoadNetwork, index: &RoadIndex, built: &[Built]) -> Vec<Roadside> {
         let mut signs: Vec<Roadside> = Vec::new();
+        let ramps = places::Ramps::new(net);
         for (id, lane) in net.lanes.iter().enumerate() {
             let road = &net.roads[lane.road];
             if lane.is_connector() || road.kind != RoadKind::Expressway || !lane.right_lane {
@@ -334,7 +335,7 @@ impl Sites {
                 let mut across = (0..=6).map(|k| p.shifted(-EDGE - WIDTH * f64::from(k) / 6.0));
                 let room = across.all(|q| {
                     let over_a_road = if high > 4.0 {
-                        places::under_a_deck(net, q.x, q.y) || places::at_interchange(net, q.x, q.y)
+                        places::under_a_deck(net, &ramps, q.x, q.y) || places::at_interchange(net, q.x, q.y)
                     } else {
                         index.clearance(q.x, q.y) < 0.0
                     };
