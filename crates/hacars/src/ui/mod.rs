@@ -20,6 +20,7 @@ mod event;
 mod faces;
 pub mod fleet;
 mod lessons;
+mod minimap;
 mod mission;
 mod palette;
 mod pins;
@@ -55,7 +56,7 @@ use crate::game::{DriverSeat, Game};
 use crate::mission::data::Tool;
 use crate::mission::progress::PlayerSignal;
 use crate::settings::Settings;
-use crate::sync::{Capture, Latest, Sim};
+use crate::sync::{Capture, FrameSet, Latest, Sim};
 
 pub struct UiPlugin;
 
@@ -65,8 +66,8 @@ impl Plugin for UiPlugin {
             .insert_resource(UiState::default())
             .insert_resource(fleet::TapNotes::default())
             .add_systems(Startup, (spawn_ui_camera, badge::load, faces::load))
-            .add_systems(Update, (badge::prepare, faces::prepare))
-            .add_systems(EguiPrimaryContextPass, (draw_ui, pins::draw.after(draw_ui)))
+            .add_systems(Update, (badge::prepare, faces::prepare, minimap::toggle.in_set(FrameSet::Apply)))
+            .add_systems(EguiPrimaryContextPass, (draw_ui, (pins::draw, minimap::draw).chain().after(draw_ui)))
             // bevy_egui leaves this order open. When egui's font texture grows or starts again,
             // the new one would reach the graphics chip a frame after it's first used, and for
             // that frame the whole interface is missing: a flash.
@@ -611,7 +612,7 @@ pub fn pictures() -> impl Iterator<Item = &'static str> {
 /// The HUD over the top-left of the 3-D view. Returns its bottom edge.
 fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &Game, notes: &fleet::TapNotes) -> f32 {
     let car = &latest.car;
-    let keys = "Keys: C camera · Space pause · . step · [ ] speed\n\
+    let keys = "Keys: C camera · M map · Space pause · . step · [ ] speed\n\
         Click a car to select it · Tab next tap · Esc back to your tap, then the menu";
     let anonymous = latest.taps.iter().any(|t| t.anonymous);
     let area = egui::Area::new("hud".into()).fixed_pos(egui::pos2(12.0, top + 10.0)).show(ctx, |ui| {

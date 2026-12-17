@@ -6,6 +6,7 @@
 //! | `.` | step 10 ms (pauses first) |
 //! | `[` / `]` | slower / faster |
 //! | C | cycle camera (see `camera.rs`) |
+//! | M | show or hide the minimap (see `ui/minimap.rs`) |
 
 use bevy::input::InputSystems;
 use bevy::prelude::*;

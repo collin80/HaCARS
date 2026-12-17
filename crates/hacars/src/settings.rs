@@ -73,6 +73,8 @@ pub struct Settings {
     pub game_music: f32,
     /// Status colours that don't need red and green told apart.
     pub colour_blind: bool,
+    /// The map over the 3-D view.
+    pub minimap: bool,
     /// The player's car in the sandbox.
     pub car: MissionCar,
     /// The time of day in the sandbox.
@@ -112,6 +114,7 @@ impl Default for Settings {
             music: 0.8,
             game_music: 0.6,
             colour_blind: false,
+            minimap: true,
             car: MissionCar::default(),
             time: TimeOfDay::default(),
             city: 1,

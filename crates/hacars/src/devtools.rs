@@ -126,6 +126,7 @@ fn parse_input(spec: &str) -> Option<VecDeque<(f32, Deed)>> {
             "D" => KeyCode::KeyD,
             "H" => KeyCode::KeyH,
             "K" => KeyCode::KeyK,
+            "M" => KeyCode::KeyM,
             "P" => KeyCode::KeyP,
             _ => return None,
         })
@@ -188,6 +189,7 @@ fn act(
                     KeyCode::KeyC => Key::Character("c".into()),
                     KeyCode::KeyD => Key::Character("d".into()),
                     KeyCode::KeyH => Key::Character("h".into()),
+                    KeyCode::KeyM => Key::Character("m".into()),
                     _ => Key::Character("p".into()),
                 };
                 keys.write(KeyboardInput { key_code, logical_key, state, text: None, repeat: false, window: entity });

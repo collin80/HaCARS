@@ -51,6 +51,7 @@ On Linux, sound needs the ALSA development files to build: `libasound2-dev` on D
 | `.` | Step 10 ms |
 | `[` / `]` | Slower / faster (0.1× to 4×) |
 | C | Camera: chase, orbit (drag and scroll), overview (drag to pan, scroll to zoom) |
+| M | Show or hide the minimap: the streets around the car on camera, north up, with your other taps in blue |
 | Click a car | Select it: the camera follows it, and its card offers **Tap its bus**. A tapped car's bus also goes to the console |
 | Tab / Esc | Select the next tapped car / go back to the one in the console |
 | Esc with nothing selected | The pause menu |

@@ -75,6 +75,10 @@ pub(super) fn settings_window(
                         .on_hover_text("Blue, yellow and orange instead of green, amber and red");
                     ui.end_row();
 
+                    ui.label("Minimap");
+                    ui.checkbox(&mut s.minimap, "Show it over the city (M)");
+                    ui.end_row();
+
                     ui.label("Sandbox time");
                     ui.horizontal(|ui| {
                         for time in TimeOfDay::ALL {
