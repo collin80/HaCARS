@@ -34,7 +34,7 @@ cargo run -p hacars -- --city-type crossing     # another type of city: harbor, 
 cargo run -p hacars -- --car lanner             # the sandbox in the CAN FD car
 ```
 
-Builds and runs on Linux and on macOS (Apple Silicon, M1 and later). The SocketCAN bridge is Linux-only; on macOS the game and CLI run fine without it (the bridge simply reports it's unsupported, so `--no-bridge` and the `scripts/setup-vcan.sh` steps below don't apply).
+Builds and runs on Linux, on Windows and on macOS (Apple Silicon, M1 and later). The SocketCAN bridge is Linux-only; on Windows and macOS the game and CLI run fine without it (the bridge simply reports it's unsupported, so `--no-bridge` and the `scripts/setup-vcan.sh` steps below don't apply).
 
 For smooth play, use a release build: `cargo run --release -p hacars`. On an M1 MacBook Air it runs at over 120 fps in full HD with Normal graphics. A small desktop computer with a Ryzen 5 PRO 2400GE and its integrated Vega 11 graphics averages over 70 fps on Normal, about 50 on High and about 140 on Low. On a weaker machine, try Low in the settings. `HACARS_FPS="20,chase"` measures yours.
 
@@ -42,6 +42,8 @@ For smooth play, use a release build: `cargo run --release -p hacars`. On an M1 
 
 - `HaCARs-<version>-x86_64.AppImage`: the game in one file. Make it executable and start it.
 - `hacars-<version>-linux-x86_64.tar.xz`: the game, the server and the CLI. Run `./hacars` from the folder, or `./install.sh` to have it in the menu.
+
+**A release for Windows** comes from `packaging/windows/build.ps1`, run on Windows with Rust's MSVC toolchain and Python. It puts `hacars-<version>-windows-x86_64.zip` in `dist/`: the game, the server and the CLI, for 64-bit Windows 10 and 11, with nothing else to install. It isn't signed yet, so Windows warns before the first start ("More info", then "Run anyway").
 
 On Linux, sound needs the ALSA development files to build: `libasound2-dev` on Debian and Ubuntu, `alsa-lib-devel` on Fedora, `alsa-lib` on Arch.
 

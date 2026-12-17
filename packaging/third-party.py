@@ -52,8 +52,11 @@ for p in libraries:
 print("\nThese come without a text of their own, under the licences named above:")
 print(", ".join(without) + ".")
 print("\nThe text of the MPL 2.0 is at https://mozilla.org/MPL/2.0/. Each library's source is at the address in the list.")
-print("\nThe AppImage starts with the AppImage type 2 runtime (MIT), which contains libfuse (LGPL 2.1),")
-print("squashfuse (BSD), musl (MIT) and zstd (BSD). https://github.com/AppImage/type2-runtime")
+if "linux" in target:
+    print("\nThe AppImage starts with the AppImage type 2 runtime (MIT), which contains libfuse (LGPL 2.1),")
+    print("squashfuse (BSD), musl (MIT) and zstd (BSD). https://github.com/AppImage/type2-runtime")
+if "windows-msvc" in target:
+    print("\nThe programs contain Microsoft's C runtime, which its licence allows to pass on with them.")
 for text, names in sorted(texts.items(), key=lambda t: t[1]):
     print("\n" + "=" * 80)
     print(", ".join(dict.fromkeys(names)))

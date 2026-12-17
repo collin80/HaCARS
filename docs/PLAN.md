@@ -648,6 +648,12 @@ hacars/
   - **Soft ground** (`dynamics::Ground`) holds the car back, more the faster it goes, and takes away grip: about 45 km/h is the most on grass, 30 in fields. It's part of the car's own physics, so engine, wheels and bus agree.
   - Whoever lets go far from the road (leaves the seat, the connection, or presses K) is put back on the nearest street when there's a gap in the traffic. Finding the way back between houses would be a lot of work for little.
   - A steered car on a viaduct was compared with every lane of the city in every millisecond. `RoadNetwork::lanes_near` leaves out those that are far away.
+- **2026-12-17: a release for Windows.** `packaging/windows/build.ps1` builds a ZIP with the game, the server, the CLI and the pack, on Windows itself.
+  - Saves and settings are in `%APPDATA%\hacars`, and on macOS in `~/Library/Application Support/hacars`, where an old `~/.local/share/hacars` moves the first time. Before, Windows had no folder at all and kept nothing.
+  - The C runtime is built in (`+crt-static`), so nothing has to be installed first; the script refuses programs that ask for its DLLs.
+  - A release build of the game opens no console window. What it prints, `--help` included, is then lost: borrowing the console of the shell it was started from takes `unsafe`, which the workspace forbids.
+  - The icon and the name in `hacars.exe` come from `build.rs`; `make-icon.ps1` makes `hacars.ico` out of the Linux icon.
+  - Not done: signing, so SmartScreen warns about it, and an installer.
 
 ---
 

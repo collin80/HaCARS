@@ -5,6 +5,10 @@
 //! inject. The viewed bus is bridged to a SocketCAN interface (vcan0 by
 //! default), so real tools see exactly what the game shows.
 
+// A game started from the Start menu has no use for a console window. Release builds on
+// Windows have none, so what they print isn't seen: a debug build shows it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod audio;
 mod camera;
 mod car_view;
