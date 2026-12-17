@@ -631,6 +631,7 @@ hacars/
   - Signs on posts stand beside expressways where there's room. Those on walls go where the most drivers look at them, with no building in between; Market Ave counts most, because missions begin there.
   - Nothing else in a city has moved: spots are chosen after the buildings, with dice of their own. Trees are now drawn last, and only those right in front of a sign are left out.
   - The sun stands nearly overhead, so upright signs looked dim. Their material is brighter than white by day, and lit after dark.
+- **2026-12-16: the interface no longer flashes.** Now and then all panels were gone for one frame, with the colour of the sky in their place. It happened whenever egui's font texture grew or started again, because bevy_egui (0.43.1) doesn't say that its textures have to be updated before Bevy looks for changed assets. `UiPlugin` now sets that order.
 
 ---
 

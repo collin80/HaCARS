@@ -33,6 +33,7 @@ mod tools;
 use palette::*;
 pub(crate) use tools::crack_selected;
 
+use bevy::asset::AssetEventSystems;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraOutputMode, Viewport};
 use bevy::diagnostic::FrameTimeDiagnosticsPlugin;
@@ -41,7 +42,7 @@ use bevy::render::render_resource::BlendState;
 use bevy::window::PrimaryWindow;
 use bevy_egui::egui::output::OutputEvent;
 use bevy_egui::egui::{self, LayerId, RichText, Ui, UiBuilder};
-use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPrimaryContextPass, PrimaryEguiContext};
+use bevy_egui::{EguiContexts, EguiGlobalSettings, EguiPostUpdateSet, EguiPrimaryContextPass, PrimaryEguiContext};
 use can_core::{BusEvent, CanId};
 use hacars_world::link::{BridgeStatus, ClientInfo, Command, LinkStatus, TimeCommand, TxCommand};
 use hacars_world::runner::bridged_bus;
@@ -65,7 +66,11 @@ impl Plugin for UiPlugin {
             .insert_resource(fleet::TapNotes::default())
             .add_systems(Startup, (spawn_ui_camera, badge::load, faces::load))
             .add_systems(Update, (badge::prepare, faces::prepare))
-            .add_systems(EguiPrimaryContextPass, (draw_ui, pins::draw.after(draw_ui)));
+            .add_systems(EguiPrimaryContextPass, (draw_ui, pins::draw.after(draw_ui)))
+            // bevy_egui leaves this order open. When egui's font texture grows or starts again,
+            // the new one would reach the graphics chip a frame after it's first used, and for
+            // that frame the whole interface is missing: a flash.
+            .configure_sets(PostUpdate, EguiPostUpdateSet::PostProcessOutput.before(AssetEventSystems));
     }
 }
 
