@@ -632,6 +632,7 @@ hacars/
   - Nothing else in a city has moved: spots are chosen after the buildings, with dice of their own. Trees are now drawn last, and only those right in front of a sign are left out.
   - The sun stands nearly overhead, so upright signs looked dim. Their material is brighter than white by day, and lit after dark.
 - **2026-12-16: the interface no longer flashes.** Now and then all panels were gone for one frame, with the colour of the sky in their place. It happened whenever egui's font texture grew or started again, because bevy_egui (0.43.1) doesn't say that its textures have to be updated before Bevy looks for changed assets. `UiPlugin` now sets that order.
+- **2026-12-16: cars stop harder.** Skids felt too long. Tyre grip is now 1.1 before the wheels lock and 0.92 while they slide (it was 1.0 and 0.8), so a skid from 100 km/h takes about 42 m instead of 49. Locking up is still the longest way to stop, with ABS in between, as "Locked up" teaches.
 
 ---
 

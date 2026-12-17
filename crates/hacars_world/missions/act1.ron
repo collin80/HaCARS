@@ -195,7 +195,7 @@ Your speed signal from the last mission is saved in the Signals tab, with its li
 
 The bus carries what sensors measure, and that isn't always what happens. Only the radar gun looks at the car from outside.
 
-Locking up also stops you later. From 100 km/h, a skid takes about 49 m and braking just short of it about 39 m, because sliding rubber grips less than rolling rubber. ABS exists for that: it lets the brakes off a dozen times a second, so the wheels keep turning. On a car with ABS this speed signal would saw up and down instead of falling to zero. The Sparrow has none.",
+Locking up also stops you later. From 100 km/h, a skid takes about 42 m and braking just short of it about 35 m, because sliding rubber grips less than rolling rubber. ABS exists for that: it lets the brakes off a dozen times a second, so the wheels keep turning. On a car with ABS this speed signal would saw up and down instead of falling to zero. The Sparrow has none.",
             outro: [
                 (speaker: John, text: "Remember that the next time someone shows you a log and says the car was standing still."),
             ],

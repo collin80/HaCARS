@@ -50,8 +50,8 @@ impl Default for VehicleParams {
             max_drive_force_n: 5200.0,
             max_power_w: 90_000.0,
             max_brake_force_n: 16_000.0,
-            peak_grip: 1.0,
-            sliding_grip: 0.8,
+            peak_grip: 1.1,
+            sliding_grip: 0.92,
             abs: false,
             drag_coeff: 0.42,
             rolling_resistance_n: 180.0,
@@ -265,14 +265,14 @@ mod tests {
 
     #[test]
     fn the_hardest_stop_is_just_short_of_locking() {
-        let (firm, locked, _) = stop_from_100(0.8, false);
+        let (firm, locked, _) = stop_from_100(0.9, false);
         assert!(!locked);
-        // About 1 g: 39 m.
-        assert!((37.0..42.0).contains(&firm), "{firm}");
+        // Almost 1.1 g: 36 m.
+        assert!((34.0..38.0).contains(&firm), "{firm}");
         let (skid, locked, abs_worked) = stop_from_100(1.0, false);
         assert!(locked && !abs_worked);
-        // About 0.8 g: 49 m.
-        assert!((46.0..52.0).contains(&skid), "{skid}");
+        // About 0.92 g: 42 m.
+        assert!((39.0..43.0).contains(&skid), "{skid}");
         let (abs, locked, abs_worked) = stop_from_100(1.0, true);
         assert!(!locked && abs_worked);
         assert!(firm < abs && abs < skid, "{firm} {abs} {skid}");
@@ -294,7 +294,7 @@ mod tests {
         assert!(s.wheels_locked && s.speed_mps > 15.0 && s.wheel_mps == 0.0);
         assert!(s.engine_rpm < p.idle_rpm + 100.0, "the engine idles: {}", s.engine_rpm);
         // Less, but still more than the sliding tyres can take: it stays locked.
-        input.brake = 0.75;
+        input.brake = 0.85;
         step(&mut s, &input, &p, 0.001);
         assert!(s.wheels_locked);
         input.brake = 0.6;
