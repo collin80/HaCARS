@@ -497,11 +497,14 @@ impl DriverSeat {
 /// Pedals move at this rate (full travel per second) rather than jumping,
 /// so their signals ramp the way a real foot makes them.
 const PEDAL_RATE: f64 = 2.5;
-const STEER_RATE_DEG: f64 = 240.0;
+/// How fast a key turns the wheel, at most, and how long it takes at least to get as far as the
+/// tyres can take. At speed that isn't far, and a tap has to stay a small correction.
+const STEER_RATE_DEG: f64 = 600.0;
+const STEER_SECS: f64 = 0.2;
 const MAX_STEER_DEG: f64 = 540.0;
 /// A key is either pressed or not, so on the move it only turns the wheel as far as the tyres
 /// can take (m/s² sideways).
-const KEY_GRIP: f64 = 6.0;
+const KEY_GRIP: f64 = 8.5;
 /// How fast the wheel goes back by itself at speed, when no key is held.
 const SELF_CENTRE_DEG: f64 = 400.0;
 
@@ -510,11 +513,12 @@ const SELF_CENTRE_DEG: f64 = 400.0;
 fn turn_wheel(deg: f64, turn: f64, v: f64, dt: f64) -> f64 {
     use crate::sim::autopilot::steering_wheel_deg;
     let most = if v < 1.5 { MAX_STEER_DEG } else { steering_wheel_deg(KEY_GRIP / (v * v)).min(MAX_STEER_DEG) };
+    let turn_in = STEER_RATE_DEG.min(most / STEER_SECS);
     let (aim, rate) = match turn {
         0.0 => (0.0, SELF_CENTRE_DEG * (v / 5.0).min(1.0)),
         // Straightening up is quicker than turning in.
-        _ if deg * turn < 0.0 => (turn * most, STEER_RATE_DEG * 2.0),
-        _ => (turn * most, STEER_RATE_DEG),
+        _ if deg * turn < 0.0 => (turn * most, turn_in * 2.0),
+        _ => (turn * most, turn_in),
     };
     deg + (aim - deg).clamp(-rate * dt, rate * dt)
 }
@@ -776,8 +780,32 @@ mod tests {
         assert!((hold(0.0, 1.0, 0.0, 10.0) - MAX_STEER_DEG).abs() < 1e-9, "to the end while parked");
         assert_eq!(hold(120.0, 0.0, 0.0, 5.0), 120.0, "and there it stays");
         let (town, fast) = (hold(0.0, -1.0, 8.0, 5.0), hold(0.0, -1.0, 30.0, 5.0));
-        assert!(town < -150.0 && fast < -5.0 && fast > -30.0, "{town} {fast}");
+        assert!(town < -150.0 && fast < -5.0 && fast > -35.0, "{town} {fast}");
         assert_eq!(hold(town, 0.0, 8.0, 2.0), 0.0, "it goes back on the move");
+    }
+
+    /// Holding a key has to be enough for a corner in town.
+    #[test]
+    fn keys_turn_sharp_corners() {
+        use crate::sim::autopilot::{STEERING_RATIO, WHEELBASE_M};
+        use crate::sim::bump::Loose;
+        use crate::sim::geom::Pose2;
+        // How far ahead and aside a car gets before it has turned by 90 degrees.
+        let corner = |kph: f64| {
+            let (mut loose, mut at, mut deg, dt) = (Loose::default(), Pose2::new(0.0, 0.0, 0.0), 0.0, 0.002);
+            let v = kph / 3.6;
+            while at.heading < std::f64::consts::FRAC_PI_2 {
+                deg = turn_wheel(deg, 1.0, v, dt);
+                let curvature = (deg / STEERING_RATIO).to_radians().tan() / WHEELBASE_M;
+                at = loose.drive(at, v, curvature, dt).0;
+            }
+            (at.x, at.y)
+        };
+        for (kph, most) in [(15.0, 6.5), (25.0, 9.5), (35.0, 15.0), (50.0, 27.0)] {
+            let (ahead, aside) = corner(kph);
+            println!("TURN {kph} km/h: {ahead:.1} m ahead, {aside:.1} m aside");
+            assert!(ahead < most, "{kph} km/h: {ahead:.1} m");
+        }
     }
 
     #[test]

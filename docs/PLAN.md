@@ -640,6 +640,7 @@ hacars/
   - Drivers prefer town (`RoadNetwork::pull`), and there are two cars for every one asked for (`CityType::crowd`), at most 100.
   - `fill_blocks`, `suburbs` and `country` each fill their own zone. Scenery spread over more than 2.2 km is cut into tiles of 450 m (`MeshParts::tiles`), so that what's out of sight isn't drawn.
   - `net::VERSION` is 13. To look at a plan: `HACARS_MAP=/tmp/city.svg cargo test -p hacars_world draw_map -- --ignored`.
+- **2026-12-16: sharper turns.** Sharp corners were hard to take with the keys. They now turn the wheel by up to 600°/s instead of 240, slower at speed so that a tap stays a small correction, and go on up to 8.5 m/s² sideways instead of 6. Tyres grip sideways with 9 m/s² instead of 7 (`bump::GRIP`), also after crashes. A 90° turn at 25 km/h takes 7.9 m ahead instead of 12.0, at 50 km/h 24 instead of 34 (`keys_turn_sharp_corners`).
 
 ---
 

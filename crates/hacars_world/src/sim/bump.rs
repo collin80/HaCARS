@@ -12,7 +12,7 @@ use super::geom::{Pose2, heading_delta};
 use super::world::Body;
 
 /// How hard tyres can push sideways, and so how fast a slide ends (m/s²).
-const GRIP: f64 = 7.0;
+const GRIP: f64 = 9.0;
 /// How fast they can change how a car turns (rad/s²).
 const SPIN_GRIP: f64 = 6.0;
 /// How much of the speed of a hit is given back. Cars crumple more than they bounce.
