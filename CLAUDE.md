@@ -26,7 +26,7 @@ cargo fmt --all
 
 ### Checking the UI
 
-The game can take scripted screenshots and exit. Each shot is `seconds,camera,tab,path`; `crates/hacars/src/devtools.rs` documents the other `HACARS_*` variables. Build first, so linking doesn't eat a timeout, and always set `HACARS_DATA_DIR`: the default is the player's real save in `~/.local/share/hacars/`.
+The game can take scripted screenshots and exit. Each shot is `seconds,camera,tab,path`; `crates/hacars/src/devtools.rs` documents the other `HACARS_*` variables. Build first, so linking doesn't eat a timeout, and always set `HACARS_DATA_DIR`: the default is the player's real save in `~/.local/share/hacars/` (`%APPDATA%\hacars\` on Windows, `~/Library/Application Support/hacars/` on macOS).
 
 ```sh
 cargo build -p hacars

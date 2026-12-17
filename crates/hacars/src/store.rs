@@ -10,15 +10,45 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// `$HACARS_DATA_DIR`, else the XDG data directory.
+/// `$HACARS_DATA_DIR`, else the system's place for an application's data:
+/// `%APPDATA%\hacars` on Windows, `~/Library/Application Support/hacars` on macOS,
+/// the XDG data directory elsewhere.
 pub fn dir() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("HACARS_DATA_DIR") {
+    if let Some(d) = std::env::var_os("HACARS_DATA_DIR").filter(|d| !d.is_empty()) {
         return Some(d.into());
     }
-    let base = std::env::var_os("XDG_DATA_HOME")
+    Some(base()?.join("hacars"))
+}
+
+#[cfg(windows)]
+fn base() -> Option<PathBuf> {
+    // Windows has no $HOME as a rule. Roaming, like most games' settings.
+    let home = || std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("AppData").join("Roaming"));
+    std::env::var_os("APPDATA").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(home)
+}
+
+#[cfg(target_os = "macos")]
+fn base() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
+    let base = home.join("Library/Application Support");
+    // Earlier versions used the XDG folder here too. Its saves move over the first time,
+    // and if they can't, they stay in use where they are.
+    let (old, new) = (home.join(".local/share/hacars"), base.join("hacars"));
+    if old.is_dir() && !new.exists() {
+        let moved = fs::create_dir_all(&base).and_then(|()| fs::rename(&old, &new));
+        if moved.is_err() {
+            return Some(home.join(".local/share"));
+        }
+    }
+    Some(base)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn base() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|d| !d.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-    Some(base.join("hacars"))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
 }
 
 #[derive(Debug, PartialEq)]
