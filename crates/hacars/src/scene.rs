@@ -20,8 +20,13 @@ use bevy::render::render_resource::PrimitiveTopology;
 use vehicle_sim::rng::SimRng;
 
 use crate::daylight::{AfterDark, Sun};
+#[cfg(test)]
 use crate::sim::cities::CityType;
 use crate::sim::geom::{Path, Pose2};
+use crate::sim::land::{
+    Building, FLOOR, Facade, HOUSE_COLOURS, House, Landscape, Ramps, RoadIndex, SHOULDER, Tree, WALL_COLOURS,
+    under_a_deck, wider,
+};
 use crate::sim::roads::{
     Dir, JUNCTION_HALF, LANE_WIDTH, Lane, LaneId, LaneKind, Light, RoadKind, RoadNetwork, SIDEWALK_WIDTH,
     STREET_HALF_WIDTH,
@@ -32,12 +37,10 @@ mod billboards;
 mod places;
 mod surfaces;
 
-use billboards::{Billboards, Built, Sites};
+use billboards::{Billboards, Sites};
 use surfaces::Surfaces;
 
 const HALF_LANE: f64 = LANE_WIDTH / 2.0;
-/// Expressway shoulder, right of the outer lane.
-const SHOULDER: f64 = 1.5;
 /// The road surface, above the ground (and above a deck).
 const ROAD_Y: f32 = 0.05;
 const MARK_Y: f32 = 0.07;
@@ -506,13 +509,6 @@ fn spawn_parts(
     }
 }
 
-/// A part of the map: min x, min y, max x, max y.
-type Area = (f64, f64, f64, f64);
-
-fn within(area: Area, x: f64, y: f64) -> bool {
-    x > area.0 && x < area.2 && y > area.1 && y < area.3
-}
-
 /// How far the land and the sea go.
 fn land_size(net: &RoadNetwork) -> f64 {
     (net.grid.2 - net.grid.0 + 2200.0).max(3000.0)
@@ -844,63 +840,6 @@ fn update_traffic_lights(
     }
 }
 
-/// A road sample point (x, y) and the clearance it needs.
-type Sample = (f64, f64, f64);
-
-/// Road sample points in 25 m cells, each with the clearance it needs.
-struct RoadIndex {
-    cells: HashMap<(i32, i32), Vec<Sample>>,
-}
-
-const CELL: f64 = 25.0;
-const MAX_CLEARANCE: f64 = 12.0;
-
-impl RoadIndex {
-    fn new(net: &RoadNetwork) -> Self {
-        Self::of(net, |_| true)
-    }
-
-    /// Of some of the lanes, and all junctions.
-    fn of(net: &RoadNetwork, wanted: impl Fn(&Lane) -> bool) -> Self {
-        let mut cells: HashMap<(i32, i32), Vec<Sample>> = HashMap::new();
-        let mut add = |x: f64, y: f64, clear: f64| {
-            cells.entry(((x / CELL).floor() as i32, (y / CELL).floor() as i32)).or_default().push((x, y, clear));
-        };
-        for lane in net.lanes.iter().filter(|l| wanted(l)) {
-            let clear = match lane.kind {
-                LaneKind::Connector { .. } => JUNCTION_HALF,
-                LaneKind::Road => match net.roads[lane.road].kind {
-                    RoadKind::Street | RoadKind::Avenue | RoadKind::Country => {
-                        STREET_HALF_WIDTH - HALF_LANE + SIDEWALK_WIDTH
-                    }
-                    RoadKind::Expressway | RoadKind::Ramp => HALF_LANE + SHOULDER + 3.0,
-                },
-            };
-            for (_, p) in lane.path.sample(3.0) {
-                add(p.x, p.y, clear);
-            }
-        }
-        for jn in &net.junctions {
-            add(jn.x, jn.y, JUNCTION_HALF * 1.42);
-        }
-        Self { cells }
-    }
-
-    /// How far a circle at (x, y) is clear of every road's verge (negative: overlapping).
-    fn clearance(&self, x: f64, y: f64) -> f64 {
-        let (cx, cy) = ((x / CELL).floor() as i32, (y / CELL).floor() as i32);
-        let mut best = f64::INFINITY;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for &(px, py, clear) in self.cells.get(&(cx + dx, cy + dy)).into_iter().flatten() {
-                    best = best.min((px - x).hypot(py - y) - clear);
-                }
-            }
-        }
-        best.min(CELL - MAX_CLEARANCE)
-    }
-}
-
 /// The city's building and tree meshes, one per material.
 #[derive(Default)]
 struct CityParts {
@@ -916,29 +855,6 @@ struct CityParts {
     trunks: MeshParts,
     conifers: MeshParts,
     broadleaves: MeshParts,
-    /// Where the buildings are, and the trees, which are drawn once the billboards are up.
-    built: Vec<Built>,
-    trees: Vec<Tree>,
-}
-
-struct Tree {
-    base: Vec3,
-    scale: f32,
-    /// The radius of its crown, if it has leaves.
-    crown: Option<f32>,
-}
-
-const FLOOR: f32 = 3.3;
-
-/// How a building's façades are glazed.
-#[derive(Clone, Copy, PartialEq)]
-enum Facade {
-    /// Office: a strip of glass along every floor.
-    Ribbon,
-    /// Flats: rows of separate windows.
-    Punched,
-    /// A glass tower with a band at every floor.
-    Curtain,
 }
 
 impl CityParts {
@@ -1000,14 +916,9 @@ impl CityParts {
         }
     }
 
-    fn building(&mut self, rng: &mut SimRng, base: Vec3, (w, d, h): (f32, f32, f32), colour: usize, downtown: bool) {
-        let facade = match rng.below(10) {
-            _ if h > 30.0 && rng.below(2) == 0 => Facade::Curtain,
-            0..=4 if downtown => Facade::Ribbon,
-            0..=2 => Facade::Ribbon,
-            _ => Facade::Punched,
-        };
-        self.note(base, (w, d, h), facade != Facade::Curtain);
+    fn building(&mut self, b: &Building) {
+        let ((w, d, h), downtown, facade) = (b.size, b.downtown, b.facade);
+        let base = world(b.at.0, b.at.1, 0.0);
         let size = Vec3::new(w, h, d);
         let mut start = 0.6;
         if facade == Facade::Curtain {
@@ -1025,7 +936,7 @@ impl CityParts {
                 }
             }
         } else {
-            self.walls[colour].cuboid(base, size, 0.0);
+            self.walls[b.colour].cuboid(base, size, 0.0);
             if downtown {
                 // Shopfronts along the ground floor, under a fascia.
                 for (n, centre, len) in Self::faces(base, w, d) {
@@ -1043,7 +954,7 @@ impl CityParts {
             let size = along * len + n.abs() * 0.3 + Vec3::Y * 0.8;
             self.frame.cuboid(centre - n * 0.15, size, 0.0);
         }
-        match rng.below(4) {
+        match b.roof {
             0 | 1 if downtown => {
                 self.plant.cuboid(top + Vec3::new(w * 0.1, 0.0, -d * 0.1), Vec3::new(w * 0.4, 2.6, d * 0.35), 0.0);
             }
@@ -1062,11 +973,9 @@ impl CityParts {
         }
     }
 
-    /// A house with a pitched roof, its ridge along x.
-    fn house(&mut self, rng: &mut SimRng, base: Vec3, (w, d): (f32, f32), colour: usize) {
-        let (w, d) = if d > w { (d, w) } else { (w, d) };
-        let h = 3.2 + rng.below(2) as f32 * FLOOR;
-        self.note(base, (w, d, h), false);
+    fn house(&mut self, house: &House) {
+        let ((w, d), h, colour) = (house.size, house.height, house.colour);
+        let base = world(house.at.0, house.at.1, 0.0);
         self.houses[colour].cuboid(base, Vec3::new(w, h, d), 0.0);
         let rise = d * 0.32;
         let overhang = 0.45;
@@ -1097,111 +1006,24 @@ impl CityParts {
         self.frame.panel(base - Vec3::Z * (d / 2.0 + 0.04) + Vec3::new(-w * 0.2, 1.05, 0.0), Vec3::NEG_Z, 1.0, 2.1);
     }
 
-    /// Remembers that something stands here.
-    fn note(&mut self, base: Vec3, (w, d, h): (f32, f32, f32), plain: bool) {
-        let [x, z, w, d, height] = [base.x, base.z, w, d, h].map(f64::from);
-        self.built.push(Built { at: (x, -z), size: (w, d), height, plain });
-    }
-
-    fn tree(&mut self, rng: &mut SimRng, base: Vec3) {
-        let scale = 0.8 + rng.next_f64() as f32 * 0.5;
-        let crown = (rng.below(2) != 0).then(|| (1.6 + rng.next_f64() as f32 * 0.6) * scale);
-        self.trees.push(Tree { base, scale, crown });
-    }
-
-    /// Draws the trees, but for those that would hide a billboard.
-    fn plant_trees(&mut self, sites: &Sites) {
-        for Tree { base, scale, crown } in std::mem::take(&mut self.trees) {
-            if sites.hidden_by(f64::from(base.x), f64::from(-base.z)) {
-                continue;
-            }
-            let Some(r) = crown else {
-                self.trunks.prism(base, 0.22, 0.17, 2.0 * scale, 5);
-                self.conifers.prism(base + Vec3::Y * 1.5 * scale, 1.9 * scale, 0.0, 3.6 * scale, 7);
-                self.conifers.prism(base + Vec3::Y * 3.4 * scale, 1.4 * scale, 0.0, 3.0 * scale, 7);
-                continue;
-            };
-            self.trunks.prism(base, 0.25, 0.18, 2.6 * scale, 5);
-            let c = base + Vec3::Y * 2.0 * scale;
-            self.broadleaves.prism(c, r * 0.55, r, r * 0.55, 7);
-            self.broadleaves.prism(c + Vec3::Y * r * 0.55, r, r * 0.85, r * 0.6, 7);
-            self.broadleaves.prism(c + Vec3::Y * r * 1.15, r * 0.85, 0.0, r * 0.75, 7);
-        }
-    }
-}
-
-/// Where blocks of buildings are: the streets around them, and how the high ones in the
-/// middle are.
-struct Blocks {
-    grid: Area,
-    /// How far trees go beyond that.
-    margin: f64,
-    /// How much of the width and the depth is high, on each side of the middle.
-    middle: (f64, f64),
-    /// The highest, above 16 m.
-    tall: f64,
-}
-
-impl Blocks {
-    fn all(net: &RoadNetwork) -> Self {
-        Self { grid: net.grid, margin: 120.0, middle: (0.3, 0.35), tall: 34.0 }
-    }
-}
-
-/// Blocks of buildings, high ones in the middle, with trees in the gaps.
-fn fill_blocks(net: &RoadNetwork, index: &RoadIndex, rng: &mut SimRng, city: &mut CityParts, blocks: &Blocks) {
-    let (gx0, gy0, gx1, gy1) = blocks.grid;
-    let (cx, cy) = ((gx0 + gx1) / 2.0, (gy0 + gy1) / 2.0);
-    let (x_min, x_max, y_max) = (gx0 - blocks.margin, gx1 + blocks.margin, gy1 + blocks.margin);
-    let y_min = net.expressway_y + LANE_WIDTH * 2.0 + SHOULDER + 4.0;
-    let cell = 21.0;
-    let mut y = y_min;
-    while y < y_max {
-        let mut x = x_min;
-        while x < x_max {
-            let jx = x + (rng.next_f64() - 0.5) * 5.0;
-            let jy = y + (rng.next_f64() - 0.5) * 5.0;
-            let w = 9.0 + rng.next_f64() * 8.0;
-            let d = 8.0 + rng.next_f64() * 8.0;
-            let footprint = w.max(d) * 0.71;
-            let clear = index.clearance(jx, jy) - footprint;
-            let inside = !places::at_interchange(net, jx, jy)
-                && jx > gx0 - 40.0
-                && jx < gx1 + 40.0
-                && jy > gy0 - 5.0
-                && jy < gy1 + 40.0;
-            let downtown =
-                ((jx - cx) / (gx1 - gx0)).abs() < blocks.middle.0 && ((jy - cy) / (gy1 - gy0)).abs() < blocks.middle.1;
-            let roll = rng.next_f64();
-            if clear > 1.0 && inside && roll < if downtown { 0.9 } else { 0.7 } {
-                let base = world(jx, jy, 0.0);
-                let edge = !downtown && rng.below(5) < 2;
-                if edge {
-                    let k = rng.below(city.houses.len() as u64) as usize;
-                    city.house(rng, base, (w as f32 * 0.8, d as f32 * 0.8), k);
-                } else {
-                    let h = if downtown { 16.0 + rng.next_f64() * blocks.tall } else { 7.0 + rng.next_f64() * 13.0 };
-                    let k = rng.below(city.walls.len() as u64) as usize;
-                    city.building(rng, base, (w as f32, d as f32, h as f32), k, downtown);
-                }
-            } else if index.clearance(jx, jy) > 2.5 && roll < 0.75 {
-                for _ in 0..1 + rng.below(3) {
-                    let tx = jx + (rng.next_f64() - 0.5) * 9.0;
-                    let ty = jy + (rng.next_f64() - 0.5) * 9.0;
-                    if index.clearance(tx, ty) < 2.0 || ty < y_min {
-                        continue;
-                    }
-                    city.tree(rng, world(tx, ty, 0.0));
-                }
-            }
-            x += cell;
-        }
-        y += cell;
+    fn tree(&mut self, tree: &Tree) {
+        let (base, scale) = (world(tree.at.0, tree.at.1, 0.0), tree.scale);
+        let Some(r) = tree.crown else {
+            self.trunks.prism(base, 0.22, 0.17, 2.0 * scale, 5);
+            self.conifers.prism(base + Vec3::Y * 1.5 * scale, 1.9 * scale, 0.0, 3.6 * scale, 7);
+            self.conifers.prism(base + Vec3::Y * 3.4 * scale, 1.4 * scale, 0.0, 3.0 * scale, 7);
+            return;
+        };
+        self.trunks.prism(base, 0.25, 0.18, 2.6 * scale, 5);
+        let c = base + Vec3::Y * 2.0 * scale;
+        self.broadleaves.prism(c, r * 0.55, r, r * 0.55, 7);
+        self.broadleaves.prism(c + Vec3::Y * r * 0.55, r, r * 0.85, r * 0.6, 7);
+        self.broadleaves.prism(c + Vec3::Y * r * 1.15, r * 0.85, 0.0, r * 0.75, 7);
     }
 }
 
 /// The colours of walls, and of houses.
-const PALETTE: [(f32, f32, f32); 6] = [
+const PALETTE: [(f32, f32, f32); WALL_COLOURS as usize] = [
     (0.70, 0.68, 0.64),
     (0.55, 0.57, 0.60),
     (0.78, 0.72, 0.60),
@@ -1209,39 +1031,21 @@ const PALETTE: [(f32, f32, f32); 6] = [
     (0.66, 0.55, 0.48),
     (0.82, 0.82, 0.80),
 ];
-const HOUSE_PALETTE: [(f32, f32, f32); 5] =
+const HOUSE_PALETTE: [(f32, f32, f32); HOUSE_COLOURS as usize] =
     [(0.86, 0.80, 0.64), (0.62, 0.34, 0.27), (0.90, 0.90, 0.87), (0.66, 0.74, 0.78), (0.80, 0.66, 0.52)];
 
-/// What stands between the roads of a city, whatever its type.
-fn fill_city(net: &RoadNetwork, index: &RoadIndex) -> (CityParts, places::Land) {
-    let mut rng = SimRng::new(0xC17E);
+/// What stands between the roads, in meshes.
+fn draw_land(land: &Landscape) -> (CityParts, places::Land) {
     let mut city = CityParts {
         walls: PALETTE.iter().map(|_| MeshParts::default()).collect(),
         houses: HOUSE_PALETTE.iter().map(|_| MeshParts::default()).collect(),
         ..default()
     };
-
-    let mut land = places::Land::default();
-    // These have dice of their own, by place. In the harbor city every number always had the same.
-    let mut own = SimRng::new(0xC17F ^ (net.grid.0.to_bits() ^ net.grid.3.to_bits().rotate_left(17)));
-    match net.kind {
-        CityType::Harbor => fill_blocks(net, index, &mut rng, &mut city, &Blocks::all(net)),
-        CityType::Crossing => fill_blocks(net, index, &mut own, &mut city, &Blocks::all(net)),
-        CityType::Suburbs => places::suburbs(net, index, &mut own, &mut city, &mut land),
-        CityType::Country => places::country(net, index, &mut own, &mut city, &mut land),
-        CityType::Metro => {
-            if let Some([(x0, y0, x1, y1), _]) = net.zones {
-                // To the outermost streets of downtown. What's behind those still belongs to it.
-                let edge = 45.0;
-                let grid = (x0 + edge, y0 + edge, x1 - edge, y1 - edge);
-                let blocks = Blocks { grid, margin: edge, middle: (0.4, 0.42), tall: 62.0 };
-                fill_blocks(net, index, &mut own, &mut city, &blocks);
-            }
-            places::suburbs(net, index, &mut own, &mut city, &mut land);
-            places::country(net, index, &mut own, &mut city, &mut land);
-        }
-    }
-    (city, land)
+    land.buildings.iter().for_each(|b| city.building(b));
+    land.houses.iter().for_each(|h| city.house(h));
+    land.trees.iter().for_each(|t| city.tree(t));
+    let parts = places::Land::new(land, &mut city);
+    (city, parts)
 }
 
 fn spawn_city(
@@ -1254,14 +1058,13 @@ fn spawn_city(
 ) {
     let net = &net.0;
     let index = RoadIndex::new(net);
-    let (mut city, land) = fill_city(net, &index);
-    let sites = Sites::new(net, &index, &city.built);
-    city.plant_trees(&sites);
+    let (city, parts) = draw_land(net.land());
+    let sites = Sites::new(net, &index, net.land());
     sites.spawn(net, &mut commands, &mut meshes, &mut materials, &billboards);
-    land.spawn(&mut commands, &mut meshes, &mut materials, &surfaces);
+    parts.spawn(&mut commands, &mut meshes, &mut materials, &surfaces);
 
     // Street lights along the right-hand pavement, and along the expressway.
-    let ramps = places::Ramps::new(net);
+    let ramps = Ramps::new(net);
     let mut poles = MeshParts::default();
     let mut bulbs = MeshParts::default();
     let mut pools = MeshParts::default();
@@ -1277,7 +1080,7 @@ fn spawn_city(
         while s < len - 8.0 {
             let p: Pose2 = lane.path.pose_at(s);
             // Beyond the lanes beside this one, if there are any.
-            let offset = offset - places::wider(net, lane, &p);
+            let offset = offset - wider(net, lane, &p);
             let foot = p.shifted(offset);
             let s_here = s;
             s += every;
@@ -1286,7 +1089,7 @@ fn spawn_city(
             let road_kind = &net.roads[lane.road];
             let street = matches!(road_kind.kind, RoadKind::Street | RoadKind::Avenue) && road_kind.deck.is_none();
             let blocked = match &net.roads[lane.road].deck {
-                None => places::under_a_deck(net, &ramps, foot.x, foot.y),
+                None => under_a_deck(net, &ramps, foot.x, foot.y),
                 Some(_) => ramps.close_to((foot.x, foot.y, f64::from(high)), 4.5),
             };
             if blocked {

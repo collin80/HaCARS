@@ -15,7 +15,7 @@ use can_core::{Bus, BusEvent, BusId, CanFrame, CanId, MacKey, NodeId, RollingCou
 
 use crate::diag::{Context, DiagServer, DidSource, KeyRefusals, Routine, Setting};
 use crate::diag_router::DiagRouter;
-use crate::dynamics::{self, VehicleParams};
+use crate::dynamics::{self, Ground, VehicleParams};
 use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
 use crate::ids::Ids;
 use crate::layout::{EcuKind, GATEWAY_NODE, LayoutError, MessageSpec, SignalRole, VehicleLayout};
@@ -233,6 +233,11 @@ impl Vehicle {
         let slip = if s.speed_mps.abs() > 1e-6 { 1.0 - s.wheel_mps / s.speed_mps } else { 0.0 };
         s.speed_mps = speed_mps;
         s.wheel_mps = speed_mps * (1.0 - slip.clamp(0.0, 1.0));
+    }
+
+    /// It's on another kind of ground now.
+    pub fn set_ground(&mut self, ground: Ground) {
+        self.params.ground = ground;
     }
 
     pub fn now(&self) -> SimTime {

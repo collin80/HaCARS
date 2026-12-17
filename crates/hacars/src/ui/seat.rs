@@ -147,7 +147,7 @@ pub(super) fn driver_seat(
                 // (Always there in the sandbox, so that the buttons stay under the mouse.)
                 if sandbox || latest.car.speed_kph > 0.5 {
                     ui.small(if sandbox && input.steers {
-                        "You steer. K has the car find its lane again."
+                        "You steer, on the road or off it. K has the car find its lane again, or puts it back on the road."
                     } else if sandbox {
                         "The car keeps to its lane until you steer. Others brake for you, and if you hit them, you push them."
                     } else {

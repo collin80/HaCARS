@@ -14,11 +14,13 @@
 //! Pure 2-D geometry, no Bevy. Right-hand traffic. Only a [`Deck`] knows about heights.
 
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::sync::OnceLock;
 
 use vehicle_sim::rng::SimRng;
 
 use super::cities::{City, CityType, Deck, Lights, Plan, Rise, Zone, clover, exit};
 use super::geom::{Path, Pose2, heading_delta};
+use super::land::Landscape;
 
 pub type LaneId = usize;
 pub type JunctionId = usize;
@@ -248,6 +250,10 @@ pub struct RoadNetwork {
     /// The edges between downtown, the suburbs and the country, if there are any: the boxes
     /// (min x, min y, max x, max y) that the first two are in.
     pub zones: Option<[(f64, f64, f64, f64); 2]>,
+    /// What stands beside the roads, once somebody has asked.
+    land: OnceLock<Box<Landscape>>,
+    /// The boxes that the lanes are in: min x, min y, max x, max y.
+    boxes: Vec<(f64, f64, f64, f64)>,
 }
 
 /// How far two lanes are in each other's way where one moves out of the other: an
@@ -855,6 +861,18 @@ impl RoadNetwork {
             xs().fold(f64::NEG_INFINITY, f64::max),
             ys().fold(f64::NEG_INFINITY, f64::max),
         );
+        let around = |lane: &Lane| {
+            // A bend can't get further out between two samples than this.
+            let spare = 1.0;
+            let start = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            let (x0, y0, x1, y1) = lane
+                .path
+                .sample(2.0)
+                .iter()
+                .fold(start, |b, (_, p)| (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y)));
+            (x0 - spare, y0 - spare, x1 + spare, y1 + spare)
+        };
+        let boxes = lanes.iter().map(around).collect();
         let zones = plan.zones.as_ref().map(|(columns, rows)| {
             // Around everything that's no further out, and the gardens behind it.
             [(Zone::Downtown, 45.0), (Zone::Suburb, 60.0)].map(|(zone, margin)| {
@@ -872,7 +890,21 @@ impl RoadNetwork {
             (road, place)
         });
         let exits = exits.collect();
-        Self { kind, lanes, junctions, roads, grid, expressway_y: ye, parking, interchange, drive_start, exits, zones }
+        Self {
+            kind,
+            lanes,
+            junctions,
+            roads,
+            grid,
+            expressway_y: ye,
+            parking,
+            interchange,
+            drive_start,
+            exits,
+            zones,
+            land: OnceLock::new(),
+            boxes,
+        }
     }
 
     /// The height of a lane `s` metres along it, and how steeply it climbs there.
@@ -887,6 +919,18 @@ impl RoadNetwork {
         let (d, (fx, fy)) = (deck.distance(at.x, at.y), at.forward());
         let slope = (deck.height(d + 1.0) - deck.height(d - 1.0)) / 2.0;
         (deck.height(d), slope * (fx * deck.along.0 + fy * deck.along.1))
+    }
+
+    /// The lanes that can be within `reach` of a place.
+    pub fn lanes_near(&self, x: f64, y: f64, reach: f64) -> impl Iterator<Item = (LaneId, &Lane)> {
+        let near =
+            move |b: &(f64, f64, f64, f64)| x > b.0 - reach && x < b.2 + reach && y > b.1 - reach && y < b.3 + reach;
+        self.boxes.iter().enumerate().filter(move |(_, b)| near(b)).map(|(id, _)| (id, &self.lanes[id]))
+    }
+
+    /// What stands beside the roads. The first to ask has to wait a little.
+    pub fn land(&self) -> &Landscape {
+        self.land.get_or_init(|| Box::new(Landscape::new(self)))
     }
 
     /// How much drivers like to go there. In a city with country around it most stay in town.

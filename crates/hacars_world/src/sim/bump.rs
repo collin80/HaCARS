@@ -8,6 +8,8 @@
 //! Contacts are between rectangles seen from above, solved with impulses: momentum is kept, and
 //! a hit away from the middle turns a car. Nothing bends or breaks.
 
+use vehicle_sim::dynamics::Ground;
+
 use super::geom::{Pose2, heading_delta};
 use super::world::Body;
 
@@ -48,6 +50,16 @@ pub struct Loose {
     pub stuck_since: Option<f64>,
     pub back_until: f64,
     pub at_wall: bool,
+    /// It has left the road, and is on the ground beside it.
+    pub open: bool,
+    /// No lane is near, so it isn't in any one's way.
+    pub away: bool,
+    pub ground: Ground,
+    /// How much higher it still is than what it's on, after driving off an edge.
+    pub drop: f64,
+    /// Nobody steers it any more, but it's too far from the road to find back: it brakes, and
+    /// then it's put there.
+    pub stranded: bool,
 }
 
 impl Loose {
@@ -80,10 +92,11 @@ impl Loose {
     /// What the tyres do to its slide and spin in `dt`. Returns its new speed forwards.
     fn tyres(&mut self, v: f64, curvature: f64, dt: f64) -> f64 {
         // Too fast for the bend, the front wheels slip and it goes wide.
-        let most = GRIP * 1.1 / v.abs().max(0.1);
+        let grip = GRIP * self.ground.grip();
+        let most = grip * 1.1 / v.abs().max(0.1);
         let turn = (v * curvature).clamp(-most, most);
         self.spin += (turn - self.spin).clamp(-SPIN_GRIP * dt, SPIN_GRIP * dt);
-        self.slip -= self.slip.clamp(-GRIP * dt, GRIP * dt);
+        self.slip -= self.slip.clamp(-grip * dt, grip * dt);
         // It turns under its own momentum, which keeps its direction.
         let (sin, cos) = (self.spin * dt).sin_cos();
         let (v, slip) = (v * cos + self.slip * sin, self.slip * cos - v * sin);

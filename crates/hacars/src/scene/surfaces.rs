@@ -30,7 +30,7 @@ pub struct Surfaces {
     pub deck: Handle<StandardMaterial>,
     pub paving: Handle<StandardMaterial>,
     pub gravel: Handle<StandardMaterial>,
-    pub crops: [Handle<StandardMaterial>; super::places::CROPS.len()],
+    pub crops: [Handle<StandardMaterial>; crate::sim::land::CROPS],
 }
 
 pub fn draw_surfaces(
@@ -49,9 +49,9 @@ pub fn draw_surfaces(
         })
     };
     let crops = std::array::from_fn(|i| {
-        let (r, g, b) = super::places::CROPS[i];
+        let (r, g, b) = super::places::COLOURS[i];
         let color = [r, g, b];
-        if i == super::places::GRASS { surface(grass(color, 2), 7.0) } else { surface(field(color, i as u64), 9.0) }
+        if i == crate::sim::land::GRASS { surface(grass(color, 2), 7.0) } else { surface(field(color, i as u64), 9.0) }
     });
     commands.insert_resource(Surfaces {
         grass: surface(grass(GRASS, 1), 9.0),

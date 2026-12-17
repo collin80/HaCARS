@@ -641,6 +641,13 @@ hacars/
   - `fill_blocks`, `suburbs` and `country` each fill their own zone. Scenery spread over more than 2.2 km is cut into tiles of 450 m (`MeshParts::tiles`), so that what's out of sight isn't drawn.
   - `net::VERSION` is 13. To look at a plan: `HACARS_MAP=/tmp/city.svg cargo test -p hacars_world draw_map -- --ignored`.
 - **2026-12-16: sharper turns.** Sharp corners were hard to take with the keys. They now turn the wheel by up to 600°/s instead of 240, slower at speed so that a tap stays a small correction, and go on up to 8.5 m/s² sideways instead of 6. Tyres grip sideways with 9 m/s² instead of 7 (`bump::GRIP`), also after crashes. A 90° turn at 25 km/h takes 7.9 m ahead instead of 12.0, at 50 km/h 24 instead of 34 (`keys_turn_sharp_corners`).
+- **2026-12-16: off the road.** Whoever steers can now drive anywhere on the map that isn't solid.
+  - What stands where had only been known to the drawing code. It moved to `sim/land.rs` in `hacars_world`, as plain data that the game draws and the simulation collides with, so servers know it too. No city looks any different: all meshes of 20 cities were compared before and after.
+  - `sim/solids.rs` has what stops a car: walls, tree trunks, pillars, billboard posts, bales, ponds, hills, the sides of viaducts and ramps where they're low, and the end of the map, 300 m beyond the last street or at the water. Lamp posts, traffic lights and hedges don't stop anybody.
+  - On viaducts and ramps the parapets work as before. `Car::raised` says which of the two rules counts.
+  - **Soft ground** (`dynamics::Ground`) holds the car back, more the faster it goes, and takes away grip: about 45 km/h is the most on grass, 30 in fields. It's part of the car's own physics, so engine, wheels and bus agree.
+  - Whoever lets go far from the road (leaves the seat, the connection, or presses K) is put back on the nearest street when there's a gap in the traffic. Finding the way back between houses would be a lot of work for little.
+  - A steered car on a viaduct was compared with every lane of the city in every millisecond. `RoadNetwork::lanes_near` leaves out those that are far away.
 
 ---
 

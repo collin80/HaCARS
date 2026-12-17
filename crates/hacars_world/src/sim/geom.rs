@@ -34,7 +34,6 @@ impl Pose2 {
         Self { x: self.x + nx * d, y: self.y + ny * d, heading: self.heading }
     }
 
-    #[cfg(test)]
     pub fn distance(&self, other: &Pose2) -> f64 {
         (self.x - other.x).hypot(self.y - other.y)
     }

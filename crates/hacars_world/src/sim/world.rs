@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use can_core::{BusEvent, BusId, CanFrame, NodeId, SimTime};
+use vehicle_sim::dynamics::Ground;
 use vehicle_sim::ids::Alert;
 use vehicle_sim::procgen::Make;
 use vehicle_sim::rng::SimRng;
@@ -38,6 +39,7 @@ use super::roads::{
     Approach, CURB_OFFSET, LANE_WIDTH, Lane, LaneId, LaneKind, Light, ParkingSpot, RoadKind, RoadNetwork,
     SIDEWALK_WIDTH, STREET_HALF_WIDTH, Turn,
 };
+use super::solids::STEP;
 use super::transmit::Transmitter;
 use super::workshop::Workshop;
 
@@ -461,6 +463,27 @@ impl Car {
         }
     }
 
+    /// How high it is, and how steeply the road climbs there.
+    fn height(&self, net: &RoadNetwork) -> (f64, f64) {
+        let drop = self.loose.map_or(0.0, |l| l.drop);
+        let (z, slope) = if self.off_road() { (0.0, 0.0) } else { net.elevation(self.lane, self.s) };
+        (z + drop, slope)
+    }
+
+    /// Whether it's on the ground beside the road, where only a steered car can be.
+    fn off_road(&self) -> bool {
+        self.loose.is_some_and(|l| l.free.is_some() && l.open)
+    }
+
+    /// Where it is, in words.
+    fn place(&self, net: &RoadNetwork) -> String {
+        match self.loose {
+            Some(l) if self.off_road() && l.away => "open ground".into(),
+            Some(_) if self.off_road() => format!("the ground beside {}", net.describe(self.lane)),
+            _ => net.describe(self.lane),
+        }
+    }
+
     /// The car as a solid body.
     fn solid(&self, net: &RoadNetwork) -> Solid {
         let (slip, spin) = match &self.loose {
@@ -510,7 +533,8 @@ impl Car {
 
     /// Whether it's in its lane, for those behind it. Whoever steers can be anywhere.
     fn in_lane(&self) -> bool {
-        !self.ghost() && self.loose.is_none_or(|l| l.free.is_none() || (l.side.abs() < 1.2 && l.yaw.abs() < 0.7))
+        !self.ghost()
+            && self.loose.is_none_or(|l| l.free.is_none() || (!l.away && l.side.abs() < 1.2 && l.yaw.abs() < 0.7))
     }
 
     /// Lets go of the rails, where it is.
@@ -523,16 +547,19 @@ impl Car {
     }
 
     /// Finds the lane for a car that's somewhere on the map: the nearest one, at its height.
-    /// `turned` says how many metres further away one is that leads the opposite way.
+    /// `turned` says how many metres further away one is that leads the opposite way. Also
+    /// finds out what the car is on.
     fn find_lane(&mut self, net: &RoadNetwork, turned: f64) {
         let at = self.pose(net);
-        let z = net.elevation(self.lane, self.s).0;
+        let z = self.height(net).0;
+        let mut paved = net.kind.by_the_sea() && at.y < net.expressway_y;
         let mut best: Option<(f64, LaneId, f64)> = None;
-        for (id, lane) in net.lanes.iter().enumerate() {
+        for (id, lane) in net.lanes_near(at.x, at.y, FIND_LANE_M) {
             let (s, side, beyond) = lane.path.nearest(at.x, at.y);
             if side.hypot(beyond) > FIND_LANE_M || (net.elevation(id, s).0 - z).abs() > 1.5 {
                 continue;
             }
+            paved |= beyond < 1.0 && on_the_pavement(net, lane, side);
             let yaw = at.heading - lane.path.pose_at(s).heading;
             let stay = if id == self.lane { 0.3 } else { 0.0 };
             let score = side.abs() + 2.0 * beyond + turned * (1.0 - yaw.cos()) / 2.0 - stay;
@@ -549,6 +576,26 @@ impl Car {
             self.measure(net);
             self.extend_route(net);
         }
+        let lane = net.lane(self.lane);
+        let (s, side, beyond) = lane.path.nearest(at.x, at.y);
+        let height = net.elevation(self.lane, s).0;
+        let before = z;
+        let Some(loose) = &mut self.loose else { return };
+        loose.away = best.is_none() || beyond > 1.0;
+        // Decks and ramps carry a car only while it's on them.
+        let (left, right) = room_beside(net, lane);
+        let beside = side > left || side < -right || beyond > 1.0 || (height - z).abs() > 0.7;
+        let structure = lane.rise.is_some() || height > 0.05;
+        // Whoever is up there can't just leave it: there's a parapet.
+        loose.open = if structure { beside && z <= STEP + 0.1 } else { !paved };
+        loose.ground = if paved || !loose.open { Ground::Road } else { net.land().ground(at.x, at.y) };
+        let now = if loose.open { 0.0 } else { height };
+        loose.drop = (before - now).clamp(0.0, 1.0);
+    }
+
+    /// On a viaduct or a ramp, which has parapets and no ground beside it.
+    fn raised(&self, net: &RoadNetwork) -> bool {
+        !self.off_road() && (net.lane(self.lane).rise.is_some() || net.elevation(self.lane, self.s).0 > STEP)
     }
 
     /// Works out how a car that's free on the map is to its lane.
@@ -688,6 +735,8 @@ const NUDGE_ACCEL: f64 = 4.0;
 const ASTRAY_MPS: f64 = 6.0;
 /// How far ahead drivers see a car standing in their way that isn't in its own lane.
 const ASTRAY_SEEN_M: f64 = 70.0;
+/// How fast a car comes down that has driven off the side of a low ramp.
+const DROP_MPS: f64 = 2.5;
 /// Beside an expressway's lanes, up to the parapet if there's one.
 const SHOULDER: f64 = 1.5;
 /// Cars whose middles are closer than this might touch before the next plan.
@@ -1273,6 +1322,7 @@ impl World {
             for car in self.cars.iter_mut().filter(|c| c.loose.is_some_and(|l| l.free.is_some())) {
                 car.find_lane(&net, 2.0);
             }
+            self.fetch_the_stranded();
             self.rebuild_occupancy();
             self.find_near();
             self.last_plan = Some(self.now);
@@ -1308,7 +1358,7 @@ impl World {
         let net = &*self.net;
         let at = |c: &Car| {
             let p = c.pose(net);
-            (p.x, p.y, net.elevation(c.lane, c.s).0)
+            (p.x, p.y, c.height(net).0)
         };
         let places: Vec<_> = self.cars.iter().map(at).collect();
         self.near.clear();
@@ -1337,15 +1387,27 @@ impl World {
         }
         for car in self.cars.iter_mut().filter(|c| c.loose.is_some()) {
             let body = car.solid(net);
+            if car.loose.is_some_and(|l| l.free.is_some()) && !car.raised(net) {
+                // Whoever steers may go anywhere, but for what's solid.
+                let contacts = net.land().solids.touching(&body, car.height(net).0);
+                if let Some(l) = &mut car.loose {
+                    l.at_wall = !contacts.is_empty();
+                }
+                for contact in contacts {
+                    let mut body = car.solid(net);
+                    push_back(car, net, &mut body, &contact, t, dt);
+                }
+                continue;
+            }
             let (over_left, over_right, rail) = if car.loose.is_some_and(|l| l.free.is_some()) {
-                // Whoever steers may go wherever there's any road.
-                let z = net.elevation(car.lane, car.s).0;
+                // Up here, wherever there's any road.
+                let z = car.height(net).0;
                 let beside = |(id, lane): (LaneId, &Lane)| {
                     let (s, side, beyond) = lane.path.nearest(body.at.x, body.at.y);
                     let here = beyond < 1.0 && side.abs() < FIND_LANE_M && (net.elevation(id, s).0 - z).abs() < 1.5;
                     here.then(|| past_the_edge(net, lane, &body, s, side))
                 };
-                let edges = net.lanes.iter().enumerate().filter_map(beside);
+                let edges = net.lanes_near(body.at.x, body.at.y, FIND_LANE_M).filter_map(beside);
                 let least = edges.min_by(|a, b| a.0.max(a.1).total_cmp(&b.0.max(b.1)));
                 let Some(least) = least else { continue };
                 least
@@ -1371,14 +1433,55 @@ impl World {
             let point = ((corners[0].0 + second.0) / 2.0, (corners[0].1 + second.1) / 2.0);
             let contact = bump::Contact { point, normal, depth: over };
             let mut body = body;
-            let mut wall = Solid { velocity: (0.0, 0.0), spin: 0.0, inv_mass: 0.0, inv_inertia: 0.0, ..body };
-            bump::collide(&mut body, &mut wall, &contact);
-            // The edge isn't the same everywhere, so a car can find itself well beyond it. It's
-            // pushed back, not put back.
-            let [(x, y), _] = bump::part(&body, &wall, &contact);
-            let slower = (EDGE_PUSH_MPS * dt.as_secs_f64() / x.hypot(y).max(1e-9)).min(1.0);
-            let back = (x * slower, y * slower);
-            car.bumped(net, &body, back, t);
+            push_back(car, net, &mut body, &contact, t, dt);
+        }
+    }
+
+    /// Puts cars back on the road that were left beside it, once they stand still and there's
+    /// a gap in the traffic.
+    fn fetch_the_stranded(&mut self) {
+        let net = Arc::clone(&self.net);
+        for i in 0..self.cars.len() {
+            let car = &self.cars[i];
+            let Some(at) = car.loose.filter(|l| l.stranded && l.slip.abs() < 0.05).and_then(|l| l.free) else {
+                continue;
+            };
+            if car.v.abs() > 0.05 {
+                continue;
+            }
+            // Not into a junction, nor onto an expressway.
+            let streets = net.lanes.iter().enumerate().filter(|(_, l)| {
+                let kind = net.roads[l.road].kind;
+                !l.is_connector()
+                    && l.path.length() > 40.0
+                    && matches!(kind, RoadKind::Street | RoadKind::Avenue | RoadKind::Country)
+            });
+            let spot = streets
+                .map(|(id, lane)| {
+                    let s = lane.path.nearest(at.x, at.y).0.clamp(12.0, lane.path.length() - 18.0);
+                    (lane.path.pose_at(s).distance(&at), id, s)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((_, lane, s)) = spot else { continue };
+            let to = net.lane(lane).path.pose_at(s);
+            let clear = |c: &Car| {
+                let p = c.pose(&net);
+                let coming = (to.x - p.x) * p.forward().0 + (to.y - p.y) * p.forward().1 > 0.0;
+                p.distance(&to) > if coming && c.v > 1.0 { 12.0 + 3.0 * c.v } else { 12.0 }
+                    || (c.height(&net).0).abs() > 3.0
+            };
+            if !self.cars.iter().enumerate().all(|(j, c)| j == i || clear(c)) {
+                continue;
+            }
+            let car = &mut self.cars[i];
+            (car.loose, car.lane, car.s, car.v) = (None, lane, s, 0.0);
+            (car.decision, car.behind) = (None, None);
+            car.route.clear();
+            if let Some(full) = car.full.as_deref_mut() {
+                full.vehicle.knock(0.0, 0.0);
+                full.vehicle.set_ground(Ground::Road);
+            }
+            car.extend_route(&net);
         }
     }
 
@@ -1388,12 +1491,12 @@ impl World {
         let net = &*self.net;
         let car = &self.cars[i];
         let (mine, half) = (car.pose(net), bump::size(car.look.body).0);
-        let z = net.elevation(car.lane, car.s).0;
+        let z = car.height(net).0;
         let mut found = Vec::new();
         for &j in self.astray.iter().filter(|&&j| j != i) {
             let other = self.cars[j].solid(net);
             if (other.at.x - mine.x).hypot(other.at.y - mine.y) > ASTRAY_SEEN_M
-                || (net.elevation(self.cars[j].lane, self.cars[j].s).0 - z).abs() > 3.0
+                || (self.cars[j].height(net).0 - z).abs() > 3.0
             {
                 continue;
             }
@@ -1849,7 +1952,7 @@ impl World {
             .iter()
             .map(|car| {
                 let pose = car.pose(&self.net);
-                let (z, slope) = self.net.elevation(car.lane, car.s);
+                let (z, slope) = car.height(&self.net);
                 let (lamps, wheel) = match &car.full {
                     Some(full) => {
                         let o = full.vehicle.outputs();
@@ -1911,7 +2014,7 @@ impl World {
                     plate: car.plate.clone(),
                     tapped: car.tapped() && !self.anonymous_taps,
                     speed_kph: car.v.abs() * 3.6,
-                    place: self.net.describe(car.lane),
+                    place: car.place(&self.net),
                 }
             })
             .collect()
@@ -1936,7 +2039,7 @@ impl World {
             y: pose.y,
             heading: pose.heading,
             speed_kph: seen.v.abs() * 3.6,
-            place: self.net.describe(seen.lane),
+            place: seen.place(&self.net),
             dashboard: self.dashboard,
             ..Default::default()
         };
@@ -2011,20 +2114,43 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
     let free = car.loose.is_some_and(|l| l.free.is_some());
     match steers {
         Some(_) if !free && car.v.abs() > 0.05 => car.cut_loose(net),
-        None if free => {
+        None if free && !car.loose.is_some_and(|l| l.stranded) => {
             // The car takes over: to the lane that leads its way.
             car.find_lane(net, 12.0);
+            let over = {
+                let (left, right, _) = past_the_edge(net, net.lane(car.lane), &car.solid(net), car.s, 0.0);
+                let side = car.loose.map_or(0.0, |l| l.side);
+                (left + side).max(right - side)
+            };
+            let far = !car.raised(net) && over > 1.0;
             if let Some(loose) = &mut car.loose {
-                loose.free = None;
+                // From further off it couldn't find the way between the houses.
+                loose.stranded = far || loose.away;
+                if !loose.stranded {
+                    *loose = Loose { free: None, open: false, away: false, drop: 0.0, ground: Ground::Road, ..*loose };
+                }
             }
         }
         _ => {}
     }
+    if let Some(loose) = &mut car.loose {
+        loose.stranded &= steers.is_none();
+        loose.drop = (loose.drop - DROP_MPS * dts).max(0.0);
+        if let Some(full) = car.full.as_deref_mut() {
+            full.vehicle.set_ground(loose.ground);
+        }
+    }
+    let stranded = car.loose.is_some_and(|l| l.stranded);
     let k = net.lane(car.lane).path.curvature_at(car.s);
     // What the front wheels are turned for.
     let assisted = car.loose.as_ref().map_or(k, |l| l.steering(if backing { car.v.min(-0.01) } else { car.v }, k));
     let wheel = steers.map_or(assisted, |deg| (deg / STEERING_RATIO).to_radians().tan() / WHEELBASE_M);
+    let wheel = if stranded { 0.0 } else { wheel };
     match car.full.as_deref_mut() {
+        None if stranded => {
+            car.accel = 0.0;
+            car.v -= car.v.clamp(-SHOCK_DECEL * dts, SHOCK_DECEL * dts);
+        }
         None => {
             car.accel = plan.accel;
             car.v = if backing {
@@ -2064,6 +2190,7 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
                 }
                 Driver::Player(input) => input.clone(),
             };
+            let input = if stranded { DriverInput { throttle: 0.0, brake: 0.5, horn: false, ..input } } else { input };
             let first = events.len();
             full.vehicle.advance(dt, &input, events);
             for e in &events[first..] {
@@ -2115,6 +2242,29 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
     if car.loose.is_some_and(|l| l.recovered(t)) {
         car.loose = None;
     }
+}
+
+/// Stops a car that has run into something that doesn't move.
+fn push_back(car: &mut Car, net: &RoadNetwork, body: &mut Solid, contact: &bump::Contact, t: f64, dt: Duration) {
+    let mut wall = Solid { velocity: (0.0, 0.0), spin: 0.0, inv_mass: 0.0, inv_inertia: 0.0, ..*body };
+    bump::collide(body, &mut wall, contact);
+    // A car can find itself well beyond an edge, which isn't the same everywhere. It's pushed
+    // back, not put back.
+    let [(x, y), _] = bump::part(body, &wall, contact);
+    let slower = (EDGE_PUSH_MPS * dt.as_secs_f64() / x.hypot(y).max(1e-9)).min(1.0);
+    car.bumped(net, body, (x * slower, y * slower), t);
+}
+
+/// Whether somewhere beside a lane is still asphalt, pavement or gravel.
+fn on_the_pavement(net: &RoadNetwork, lane: &Lane, side: f64) -> bool {
+    let half = LANE_WIDTH / 2.0;
+    let right = match net.roads[lane.road].kind {
+        _ if lane.is_connector() => return side.abs() < STREET_HALF_WIDTH,
+        RoadKind::Street | RoadKind::Avenue => STREET_HALF_WIDTH + SIDEWALK_WIDTH - half,
+        RoadKind::Country => STREET_HALF_WIDTH - half,
+        RoadKind::Expressway | RoadKind::Ramp => half + SHOULDER,
+    };
+    side < half + 0.1 && side > -right
 }
 
 /// How far a body is beyond the edge on the left and on the right of a lane, and where that is.
@@ -2514,10 +2664,350 @@ mod tests {
         }
     }
 
-    /// Somebody steers at random. The car never jumps and never leaves the roads, others stay
-    /// solid, and when they let go it finds its way back to a lane.
+    /// How deep a steered car is in something solid, or beyond the parapet if it's on a viaduct.
+    fn astray(net: &RoadNetwork, car: &Car) -> f64 {
+        let body = car.solid(net);
+        if !car.raised(net) {
+            let contacts = net.land().solids.touching(&body, car.height(net).0);
+            return contacts.iter().map(|c| c.depth).fold(0.0, f64::max);
+        }
+        let off = net.lanes_near(body.at.x, body.at.y, FIND_LANE_M).filter_map(|(_, lane)| {
+            let (s, side, beyond) = lane.path.nearest(body.at.x, body.at.y);
+            let (a, b, _) = past_the_edge(net, lane, &body, s, side);
+            (beyond < 1.0).then_some(a.max(b))
+        });
+        off.fold(f64::MAX, f64::min)
+    }
+
+    /// Somebody's at the wheel of the only car, with a foot down, from a place on the map.
+    fn set_off(net: &Arc<RoadNetwork>, at: Pose2, throttle: f64) -> (World, CarId) {
+        let mut world = World::new(Arc::clone(net), 1, 0);
+        let id = world.add(NewCar {
+            spot: net.drive_start,
+            look: CarLook::red_hatchback(),
+            personality: Personality::steady(),
+            odometer_km: 1000.0,
+            tapped: Some(TapDriver::Player),
+            parked: false,
+            make: None,
+        });
+        world.set_player_input(DriverInput {
+            steers: true,
+            throttle,
+            selector: GearSelector::Drive,
+            ..DriverInput::default()
+        });
+        let car = world.car_mut(id).unwrap();
+        car.v = 0.0;
+        car.loose = Some(Loose { free: Some(at), open: true, away: true, ..Loose::default() });
+        (world, id)
+    }
+
+    fn drive(world: &mut World, secs: f64) {
+        for _ in 0..(secs * 1000.0) as u32 {
+            world.step(Duration::from_millis(1), &mut Vec::new());
+        }
+    }
+
+    /// Blindly over the land in every type of city, from all over the map: never through
+    /// anything solid, and never over the edge.
     #[test]
-    fn a_wild_driver_stays_on_the_road_and_gets_home() {
+    fn nobody_drives_through_anything_solid() {
+        for kind in CityType::ALL {
+            let net = Arc::new(RoadNetwork::new(City::new(kind, 3)));
+            let solids = &net.land().solids;
+            let (x0, y0, x1, y1) = solids.bounds;
+            let mut dice = SimRng::new(11);
+            let (mut hits, mut far, mut runs) = (0, 0.0, 0);
+            while runs < 40 {
+                let mut within = |a: f64, b: f64| a + dice.next_f64() * (b - a);
+                let at = Pose2::new(within(x0, x1), within(y0, y1), within(0.0, std::f64::consts::TAU));
+                if !solids.touching(&Solid::new(Body::Van, at, 0.0, 0.0, 0.0), 0.0).is_empty() {
+                    continue;
+                }
+                runs += 1;
+                let (mut world, id) = set_off(&net, at, 1.0);
+                let (mut last, mut deep_for, mut hit) = (at, 0, false);
+                for ms in 0..15_000 {
+                    drive(&mut world, 0.001);
+                    let car = world.car(id).unwrap();
+                    let now = car.pose(&net);
+                    assert!(last.distance(&now) < 0.06, "{kind:?} from {at:?}, {ms} ms: jumped to {now:?}");
+                    far += last.distance(&now);
+                    last = now;
+                    let deep = astray(&net, car);
+                    hit |= deep > 0.0;
+                    deep_for = if deep > 0.25 { deep_for + 1 } else { 0 };
+                    assert!(deep_for < 300 && deep < 1.0, "{kind:?} from {at:?}, {ms} ms: {deep} m deep at {now:?}");
+                }
+                hits += u32::from(hit);
+            }
+            println!("ANYWHERE {kind:?}: {far:.0} m in {runs} runs, {hits} hit something");
+            assert!(hits > 3 && far > 1500.0, "{kind:?}: {far:.0} m, {hits} hits");
+        }
+    }
+
+    /// Up and down every ramp, steering by hand along the middle of the lane: nothing is in the
+    /// way, and the car is as high as the road all the time. Then up there at random, and it
+    /// doesn't fall off.
+    #[test]
+    fn ramps_can_be_driven_by_hand() {
+        for kind in [CityType::Crossing, CityType::Metro] {
+            let net = Arc::new(RoadNetwork::new(City::new(kind, 2)));
+            let up = |id: LaneId| net.lanes[id].rise.is_some() || net.roads[net.lanes[id].road].deck.is_some();
+            let mut highest = 0.0f64;
+            // From every junction onto every ramp, and on from there for a while.
+            for first in (0..net.lanes.len()).filter(|&l| net.lanes[l].is_connector() && up(net.lanes[l].next[0])) {
+                for way in 0..1 + usize::from(kind == CityType::Crossing) {
+                    let mut route = vec![first];
+                    while route.len() < 12 {
+                        let next = &net.lanes[route[route.len() - 1]].next;
+                        route.push(next[(way + route.len()) % next.len()]);
+                    }
+                    let mut line = Vec::new();
+                    for &id in &route {
+                        line.extend(
+                            net.lanes[id]
+                                .path
+                                .sample(1.0)
+                                .into_iter()
+                                .skip(1)
+                                .map(|(s, p)| (p, net.elevation(id, s).0)),
+                        );
+                        if line.len() > 1500 || !up(id) && line.len() > 400 {
+                            break;
+                        }
+                    }
+                    line.truncate(700);
+                    let (mut world, id) = set_off(&net, line[0].0, 0.4);
+                    let mut k = 0;
+                    for ms in 0..240_000 {
+                        let car = world.car(id).unwrap();
+                        let (at, v, z) = (car.pose(&net), car.v, car.height(&net).0);
+                        while k + 1 < line.len() && line[k + 1].0.distance(&at) <= line[k].0.distance(&at) {
+                            k += 1;
+                        }
+                        if k + 12 > line.len() {
+                            break;
+                        }
+                        assert!(ms < 239_000, "{kind:?}: stuck at {at:?}, {:?}", car.loose);
+                        let here = net.describe(car.lane);
+                        assert!((z - line[k].1).abs() < 0.35, "{kind:?} {here}: {z:.2} m up, not {:.2}", line[k].1);
+                        assert!(line[k].0.distance(&at) < 2.0, "{kind:?} {here}: {at:?} isn't on the line");
+                        assert_eq!(car.knocks.count, 0, "{kind:?} {here}: something's in the way at {at:?}");
+                        highest = highest.max(z);
+                        let aim = line[(k + 4 + (v * 0.4) as usize).min(line.len() - 1)].0;
+                        let (dx, dy) = (aim.x - at.x, aim.y - at.y);
+                        let aside = dx * at.left().0 + dy * at.left().1;
+                        let curvature = 2.0 * aside / (dx * dx + dy * dy).max(4.0);
+                        let bend = heading_delta(line[k].0.heading, line[(k + 15).min(line.len() - 1)].0.heading);
+                        let most = if bend.abs() > 0.8 || curvature.abs() > 0.06 { 3.0 } else { 8.0 };
+                        world.set_player_input(DriverInput {
+                            steers: true,
+                            steering_deg: steering_wheel_deg(curvature),
+                            throttle: if v < most { 0.4 } else { 0.0 },
+                            brake: if v > most + 1.0 { 0.3 } else { 0.0 },
+                            selector: GearSelector::Drive,
+                            ..DriverInput::default()
+                        });
+                        drive(&mut world, 0.001);
+                    }
+                }
+            }
+            assert!(highest > 6.0, "{highest}");
+            // Full speed into the parapets.
+            let mut dice = SimRng::new(5);
+            for (id, lane) in net.lanes.iter().enumerate().filter(|(id, _)| up(*id)) {
+                let s = lane.path.length() * 0.5;
+                let z = net.elevation(id, s).0;
+                if z < 4.0 {
+                    continue;
+                }
+                let (mut world, me) = set_off(&net, lane.path.pose_at(s), 1.0);
+                let car = world.car_mut(me).unwrap();
+                (car.lane, car.s) = (id, s);
+                car.loose.as_mut().unwrap().open = false;
+                let mut before = z;
+                'run: for _ in 0..12 {
+                    let steering_deg = (dice.next_f64() - 0.5) * 500.0;
+                    let selector = if dice.below(4) == 0 { GearSelector::Reverse } else { GearSelector::Drive };
+                    let input =
+                        DriverInput { steers: true, steering_deg, throttle: 1.0, selector, ..Default::default() };
+                    world.set_player_input(input);
+                    for _ in 0..10 {
+                        drive(&mut world, 0.1);
+                        let car = world.car(me).unwrap();
+                        let (off, z) = (astray(&net, car), car.height(&net).0);
+                        assert!(off < 1.0, "{kind:?}: {off} m over the edge of {}, {z:.1} m up", net.describe(id));
+                        assert!(before - z < 0.7, "{kind:?}: fell off {}: {:?}", net.describe(id), car.pose(&net));
+                        before = z;
+                        if z < 0.7 {
+                            break 'run; // at the foot of it
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Straight at a viaduct from the land beside it: under it where it's high, and against its
+    /// side where it comes down.
+    #[test]
+    fn viaducts_stop_a_car_only_where_they_are_low() {
+        let net = Arc::new(RoadNetwork::new(City::new(CityType::Metro, 2)));
+        for deck in net.roads.iter().filter(|r| r.kind == RoadKind::Expressway).filter_map(|r| r.deck.as_ref()) {
+            let (mut under, mut stopped) = (0, 0);
+            for k in 5..(deck.length() / 10.0) as usize {
+                let d = k as f64 * 10.0;
+                let h = deck.height(d);
+                let side = (deck.along.1, -deck.along.0);
+                let place = |off: f64| {
+                    let (x, y) = (deck.from.0 + deck.along.0 * d, deck.from.1 + deck.along.1 * d);
+                    Pose2::new(x + side.0 * off, y + side.1 * off, (-side.1).atan2(-side.0))
+                };
+                let clear = |off: f64| {
+                    let body = Solid::new(Body::Hatchback, place(off), 0.0, 0.0, 0.0);
+                    net.land().solids.touching(&body, 0.0).is_empty()
+                };
+                if !(14..26).all(|off| clear(f64::from(off))) || (1.0..5.0).contains(&h) && h > 3.0 || h < 0.8 {
+                    continue;
+                }
+                let low = h < 3.0;
+                if !low && !(-14..14).all(|off| clear(f64::from(off))) {
+                    continue; // a pillar
+                }
+                let (mut world, id) = set_off(&net, place(22.0), 1.0);
+                drive(&mut world, 9.0);
+                let car = world.car(id).unwrap();
+                let at = car.pose(&net);
+                let off = (at.x - deck.from.0) * side.0 + (at.y - deck.from.1) * side.1;
+                assert!(car.height(&net).0 < 0.01, "at {h:.1} m it climbed to {:?}", car.height(&net));
+                if low {
+                    assert!(off > 8.0, "it went into a deck {h:.1} m up, to {off:.1}");
+                    stopped += 1;
+                } else {
+                    assert!(off < -5.0, "it didn't get below a deck {h:.1} m up: {off:.1}");
+                    under += 1;
+                }
+            }
+            println!("VIADUCT: {under} times under, {stopped} times stopped");
+            assert!(under > 3 && stopped > 2, "{under} {stopped}");
+        }
+    }
+
+    /// `cargo test --release -p hacars_world free_car_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures"]
+    fn free_car_cost() {
+        for kind in CityType::ALL {
+            let net = Arc::new(RoadNetwork::new(City::new(kind, 2)));
+            let t = std::time::Instant::now();
+            let solid = net.land().solids.bounds;
+            let land = t.elapsed();
+            let (mut world, _) = set_off(&net, Pose2::new(solid.0 + 100.0, solid.3 - 100.0, 0.0), 0.5);
+            let t = std::time::Instant::now();
+            drive(&mut world, 10.0);
+            println!("COST {kind:?}: the land takes {land:?}, a second of driving {:?}", t.elapsed() / 10);
+        }
+    }
+
+    /// Straight at a house, and at a tree.
+    #[test]
+    fn houses_and_trees_stop_a_car() {
+        let net = Arc::new(RoadNetwork::new(City::new(CityType::Suburbs, 1)));
+        let land = net.land();
+        let houses = land.houses.iter().map(|h| (h.at, f64::from(h.size.0) / 2.0));
+        let trees = land.trees.iter().map(|t| (t.at, 0.25));
+        for (what, places) in [("house", houses.collect::<Vec<_>>()), ("tree", trees.collect())] {
+            // With a clear run from the west.
+            let from = |((x, y), half): &((f64, f64), f64)| Pose2::new(x - half - 12.0, *y, 0.0);
+            let free = |p: &&((f64, f64), f64)| {
+                (0..9).all(|k| {
+                    let at = Pose2 { x: from(p).x + f64::from(k), ..from(p) };
+                    land.solids.touching(&Solid::new(Body::Van, at, 0.0, 0.0, 0.0), 0.0).is_empty()
+                })
+            };
+            let &(at, half) = places.iter().find(free).unwrap();
+            let (mut world, id) = set_off(&net, from(&(at, half)), 1.0);
+            let (mut fastest, mut furthest) = (0.0f64, f64::MIN);
+            for _ in 0..5000 {
+                drive(&mut world, 0.001);
+                let car = world.car(id).unwrap();
+                fastest = fastest.max(car.v);
+                if (car.pose(&net).y - at.1).abs() < 0.5 {
+                    furthest = furthest.max(car.pose(&net).x);
+                }
+            }
+            let car = world.car(id).unwrap();
+            assert!(fastest > 3.0 && car.knocks.count > 0, "{what}: {fastest} m/s, {:?}", car.knocks);
+            assert!(furthest < at.0 - half - 1.7, "{what}: got {:.1} m in", furthest - (at.0 - half - 2.0));
+        }
+    }
+
+    /// On grass a car gets nowhere near as fast as on a road, and slows down by itself. The
+    /// engine and the speed on the bus are part of that.
+    #[test]
+    fn cars_bog_down_off_the_road() {
+        let net = Arc::new(RoadNetwork::new(City::new(CityType::Harbor, 1)));
+        // North of the city there's only grass.
+        let at = Pose2::new(net.grid.0 - 200.0, net.grid.3 + 200.0, 0.0);
+        let (mut world, id) = set_off(&net, at, 1.0);
+        drive(&mut world, 20.0);
+        let car = world.car(id).unwrap();
+        let (top, loose) = (car.v * 3.6, car.loose.unwrap());
+        assert!(loose.open && loose.away && loose.ground == Ground::Grass, "{loose:?}");
+        assert_eq!(car.place(&net), "open ground");
+        assert!((35.0..50.0).contains(&top), "{top:.0} km/h on grass");
+        let heard = car.full().unwrap().vehicle.outputs().cluster_speed_kph;
+        assert!((heard - top).abs() < 3.0, "{heard} and {top}");
+        world.set_player_input(DriverInput { steers: true, selector: GearSelector::Drive, ..DriverInput::default() });
+        drive(&mut world, 3.0);
+        let after = world.car(id).unwrap().v * 3.6;
+        assert!(after < 0.5 * top, "it rolls on at {after:.0} km/h");
+    }
+
+    /// Whoever lets go of the wheel far from any road is put back on one, with room around it.
+    #[test]
+    fn a_car_left_in_a_field_is_fetched() {
+        let net = Arc::new(RoadNetwork::new(City::new(CityType::Country, 1)));
+        for leave in [true, false] {
+            let mut world = World::new(Arc::clone(&net), 3, 40);
+            let id = world.cars[0].id;
+            world.tap(id).unwrap();
+            world.take_wheel(id).unwrap();
+            let input =
+                DriverInput { steers: true, throttle: 0.6, selector: GearSelector::Drive, ..Default::default() };
+            world.set_player_input(input.clone());
+            let at = Pose2::new(net.grid.0 - 150.0, net.grid.3 + 120.0, 0.5);
+            world.car_mut(id).unwrap().loose =
+                Some(Loose { free: Some(at), open: true, away: true, ..Loose::default() });
+            drive(&mut world, 5.0);
+            assert!(world.car(id).unwrap().off_road());
+            // By leaving the seat, or with K.
+            if leave {
+                world.release_wheel()
+            } else {
+                world.set_player_input(DriverInput { steers: false, ..input })
+            }
+            let mut secs = 0;
+            while world.car(id).unwrap().loose.is_some() && secs < 60 {
+                drive(&mut world, 1.0);
+                secs += 1;
+            }
+            println!("FETCHED after {secs} s");
+            assert!(secs < 60, "{:?}", world.car(id).unwrap().loose);
+            assert!(deepest_overlap(&world) == 0.0);
+            let from = world.car(id).unwrap().odometer_km();
+            drive(&mut world, 20.0);
+            assert!(world.cars.iter().all(|c| c.loose.is_none()), "nobody ran into it");
+            assert!(world.car(id).unwrap().odometer_km() - from > 0.03, "it drives on");
+        }
+    }
+
+    /// Somebody steers at random through traffic. The car never jumps, others stay solid, and
+    /// when they let go it gets back to a lane.
+    #[test]
+    fn a_wild_driver_gets_home() {
         for (n, kind) in CityType::ALL.into_iter().cycle().take(5).enumerate() {
             let net = Arc::new(RoadNetwork::new(City::new(kind, n as u64 + 1)));
             let mut world = World::new(Arc::clone(&net), n as u64, 60);
@@ -2557,16 +3047,10 @@ mod tests {
                 lanes.insert(car.lane);
                 height = height.max(net.elevation(car.lane, car.s).0);
                 let l = car.loose.unwrap();
-                let body = car.solid(&net);
                 if ms % 100 == 0 {
-                    let off = net.lanes.iter().filter_map(|lane| {
-                        let (s, side, beyond) = lane.path.nearest(at.x, at.y);
-                        let (a, b, _) = past_the_edge(&net, lane, &body, s, side);
-                        (beyond < 1.0).then_some(a.max(b))
-                    });
-                    let off = off.fold(f64::MAX, f64::min);
+                    let off = astray(&net, car);
                     off_for = if off > 0.7 { off_for + 1 } else { 0 };
-                    assert!(off_for < 25 && off < 5.0, "{kind:?} {n}, {ms} ms: {off} m off the road, {l:?}");
+                    assert!(off_for < 25 && off < 5.0, "{kind:?} {n}, {ms} ms: {off} m into something, {l:?}");
                     deep_for = if deepest_overlap(&world) > 0.3 { deep_for + 1 } else { 0 };
                     assert!(deep_for < 5, "{kind:?} {n}, {ms} ms: {}", deepest_overlap(&world));
                 }
@@ -2585,7 +3069,7 @@ mod tests {
                 lanes.len()
             );
             assert!(car.loose.is_none(), "{kind:?} {n}: {:?} {}", car.loose, car.plan.why);
-            assert!(lanes.len() > 1 && far > 100.0, "{far} m over {} lanes", lanes.len());
+            assert!(!lanes.is_empty() && far > 100.0, "{far} m over {} lanes", lanes.len());
         }
     }
 

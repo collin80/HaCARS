@@ -29,6 +29,8 @@ pub struct VehicleParams {
     /// Aerodynamic drag force = drag_coeff * v².
     pub drag_coeff: f64,
     pub rolling_resistance_n: f64,
+    /// What the car stands on.
+    pub ground: Ground,
     pub wheel_radius_m: f64,
     pub final_drive: f64,
     pub gear_ratios: [f64; 5],
@@ -40,6 +42,38 @@ pub struct VehicleParams {
     /// Steering-wheel turns per road-wheel turn.
     pub steering_ratio: f64,
     pub wheelbase_m: f64,
+}
+
+/// What the wheels roll on. Off the road they sink in, so the car bogs down, and the tyres
+/// have less to hold on to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ground {
+    #[default]
+    Road,
+    Grass,
+    /// Ploughed earth, or crops.
+    Field,
+}
+
+impl Ground {
+    /// What holds the car back (N), at `v` m/s. Not so much at walking pace, or it could hardly
+    /// back away from a wall.
+    pub fn drag(self, v: f64) -> f64 {
+        match self {
+            Self::Road => 0.0,
+            Self::Grass => 700.0 + 330.0 * v.abs(),
+            Self::Field => 1_000.0 + 480.0 * v.abs(),
+        }
+    }
+
+    /// How much grip there is, as a share of that on a road.
+    pub fn grip(self) -> f64 {
+        match self {
+            Self::Road => 1.0,
+            Self::Grass => 0.65,
+            Self::Field => 0.6,
+        }
+    }
 }
 
 impl Default for VehicleParams {
@@ -55,6 +89,7 @@ impl Default for VehicleParams {
             abs: false,
             drag_coeff: 0.42,
             rolling_resistance_n: 180.0,
+            ground: Ground::Road,
             wheel_radius_m: 0.31,
             final_drive: 3.9,
             gear_ratios: [3.6, 2.1, 1.4, 1.0, 0.78],
@@ -94,7 +129,8 @@ const ACCEL_SECS: f64 = 0.05;
 fn brakes(state: &mut VehicleState, params: &VehicleParams, dt: f64) -> (f64, f64) {
     let v = state.speed_mps;
     let demand = state.brake * params.max_brake_force_n;
-    let weight = params.mass_kg * G;
+    // As much as the ground lets them have.
+    let weight = params.mass_kg * G * params.ground.grip();
     let (peak, sliding) = (params.peak_grip * weight, params.sliding_grip * weight);
     if v.abs() < ROLLING_MPS {
         (state.wheels_locked, state.abs_active) = (false, false);
@@ -158,7 +194,7 @@ pub fn step(state: &mut VehicleState, input: &DriverInput, params: &VehicleParam
     let opposing = braking
         + park_lock
         + params.drag_coeff * v * v
-        + if v.abs() > 1e-3 { params.rolling_resistance_n } else { 0.0 };
+        + if v.abs() > 1e-3 { params.rolling_resistance_n + params.ground.drag(v) } else { 0.0 };
 
     // Drive force first. Then the opposing forces pull toward zero but never
     // past it, since brakes and drag can't reverse the car.
@@ -171,7 +207,7 @@ pub fn step(state: &mut VehicleState, input: &DriverInput, params: &VehicleParam
     // What the accelerometer feels: the change of speed, and turning, as the steering
     // and the tyres allow. Locked wheels don't steer.
     let road_wheel = (state.steering_deg / params.steering_ratio).to_radians();
-    let most = params.peak_grip * G;
+    let most = params.peak_grip * G * params.ground.grip();
     let turning =
         if state.wheels_locked { 0.0 } else { (v * v * road_wheel.tan() / params.wheelbase_m).clamp(-most, most) };
     let felt = [(new_v - v + state.jolt[0]) / dt, turning + state.jolt[1] / dt];

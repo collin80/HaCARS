@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use super::surfaces::{Rgb, image};
 use super::*;
+use crate::sim::land::{Built, Roadside, SIGN_WIDTH};
 
 /// The size of the pictures, and of the units in the file.
 const PIXELS: (usize, usize) = (1152, 384);
@@ -232,55 +233,6 @@ pub fn paint_billboards(
     commands.insert_resource(Billboards(painted.collect()));
 }
 
-/// What has been built: the middle of its footprint on the map, its size, and whether it has
-/// plain walls to hang something on.
-#[derive(Clone, Copy, Debug)]
-pub struct Built {
-    pub at: (f64, f64),
-    pub size: (f64, f64),
-    pub height: f64,
-    pub plain: bool,
-}
-
-impl Built {
-    /// How far a place is from its walls.
-    fn distance(&self, x: f64, y: f64) -> f64 {
-        ((x - self.at.0).abs() - self.size.0 / 2.0).max((y - self.at.1).abs() - self.size.1 / 2.0)
-    }
-
-    /// Whether it stands in the way from one place to another.
-    fn between(&self, from: (f64, f64), to: (f64, f64)) -> bool {
-        let (mut begin, mut end) = (0.0f64, 1.0f64);
-        for (a, b, at, size) in [(from.0, to.0, self.at.0, self.size.0), (from.1, to.1, self.at.1, self.size.1)] {
-            let (low, high) = (at - size / 2.0, at + size / 2.0);
-            if (b - a).abs() < 1e-9 {
-                if a < low || a > high {
-                    return false;
-                }
-                continue;
-            }
-            let (t0, t1) = ((low - a) / (b - a), (high - a) / (b - a));
-            (begin, end) = (begin.max(t0.min(t1)), end.min(t0.max(t1)));
-        }
-        begin < end
-    }
-}
-
-fn free(built: &[Built], x: f64, y: f64, margin: f64) -> bool {
-    built.iter().all(|b| b.distance(x, y) > margin)
-}
-
-/// A sign on a post beside an expressway.
-#[derive(Debug)]
-struct Roadside {
-    /// The foot of the post.
-    post: Pose2,
-    /// The middle of the sign, with the heading of the traffic that it's for.
-    middle: Pose2,
-    /// The height of its lower edge.
-    bottom: f64,
-}
-
 /// A sign on a wall: the middle of it, and where the wall looks, on the map.
 #[derive(Debug)]
 struct OnWall {
@@ -290,63 +242,23 @@ struct OnWall {
     width: f64,
 }
 
-const WIDTH: f64 = 13.0;
-/// From the middle of the outer lane to the near edge of the sign, and to the post.
-const EDGE: f64 = 6.7;
-const POST: f64 = 8.7;
-const BOTTOM: f64 = 5.0;
+const WIDTH: f64 = SIGN_WIDTH;
 const DEPTH: f32 = 1.2;
-/// How far they're apart, at least, on both sides of the road together.
-const APART: f64 = 130.0;
 /// How far a sign is turned towards the road.
 const TURNED: f32 = 0.14;
 const MOST_WALLS: usize = 9;
 
 /// Where the signs of a city are.
-pub struct Sites {
-    roadside: Vec<Roadside>,
+pub struct Sites<'a> {
+    roadside: &'a [Roadside],
     walls: Vec<OnWall>,
 }
 
-impl Sites {
-    pub fn new(net: &RoadNetwork, index: &RoadIndex, built: &[Built]) -> Self {
-        let roadside = Self::beside_the_expressways(net, index, built);
-        let walls = Self::on_walls(net, index, built, &roadside);
+impl<'a> Sites<'a> {
+    pub fn new(net: &RoadNetwork, index: &RoadIndex, land: &'a Landscape) -> Self {
+        let roadside = &land.signs[..];
+        let walls = Self::on_walls(net, index, &land.built, roadside);
         Self { roadside, walls }
-    }
-
-    fn beside_the_expressways(net: &RoadNetwork, index: &RoadIndex, built: &[Built]) -> Vec<Roadside> {
-        let mut signs: Vec<Roadside> = Vec::new();
-        let ramps = places::Ramps::new(net);
-        for (id, lane) in net.lanes.iter().enumerate() {
-            let road = &net.roads[lane.road];
-            if lane.is_connector() || road.kind != RoadKind::Expressway || !lane.right_lane {
-                continue;
-            }
-            let mut s = 45.0;
-            while s < lane.path.length() - 30.0 {
-                let p = lane.path.pose_at(s);
-                let high = net.elevation(id, s).0;
-                s += 8.0;
-                let (post, middle) = (p.shifted(-POST), p.shifted(-EDGE - WIDTH / 2.0));
-                let apart =
-                    signs.iter().map(|other| &other.middle).all(|o| (o.x - middle.x).hypot(o.y - middle.y) > APART);
-                // From edge to edge. The traffic on streets below a viaduct fits under it.
-                let mut across = (0..=6).map(|k| p.shifted(-EDGE - WIDTH * f64::from(k) / 6.0));
-                let room = across.all(|q| {
-                    let over_a_road = if high > 4.0 {
-                        places::under_a_deck(net, &ramps, q.x, q.y) || places::at_interchange(net, q.x, q.y)
-                    } else {
-                        index.clearance(q.x, q.y) < 0.0
-                    };
-                    !over_a_road && free(built, q.x, q.y, 2.5)
-                });
-                if apart && room && index.clearance(post.x, post.y) > 0.8 {
-                    signs.push(Roadside { post, middle, bottom: high + BOTTOM });
-                }
-            }
-        }
-        signs
     }
 
     fn on_walls(net: &RoadNetwork, index: &RoadIndex, built: &[Built], roadside: &[Roadside]) -> Vec<OnWall> {
@@ -407,16 +319,6 @@ impl Sites {
         walls
     }
 
-    /// Whether a tree here would hide one of the signs from those who it's for.
-    pub fn hidden_by(&self, x: f64, y: f64) -> bool {
-        self.roadside.iter().any(|sign| {
-            let (fx, fy) = sign.middle.forward();
-            let (dx, dy) = (x - sign.middle.x, y - sign.middle.y);
-            let (before, aside) = (-(dx * fx + dy * fy), (dx * fy - dy * fx).abs());
-            (-4.0..45.0).contains(&before) && aside < WIDTH / 2.0 + 2.5
-        })
-    }
-
     pub fn spawn(
         &self,
         net: &RoadNetwork,
@@ -452,7 +354,7 @@ impl Sites {
                 lamps.cuboid(arm + normal * 1.2 + Vec3::Y * 0.16, Vec3::new(0.45, 0.03, 0.18), yaw);
             }
         };
-        for sign in &self.roadside {
+        for sign in self.roadside {
             let high = WIDTH as f32 * UNITS.1 / UNITS.0;
             let at = world(sign.middle.x, sign.middle.y, sign.bottom as f32 + high / 2.0);
             let (fx, fy) = sign.middle.forward();
@@ -472,7 +374,7 @@ impl Sites {
             light(at + normal * 0.3, normal, wall.width as f32);
             faces.push((at + normal * 0.33, normal, wall.width as f32));
         }
-        for sign in &self.roadside {
+        for sign in self.roadside {
             steel.prism(world(sign.post.x, sign.post.y, 0.0), 0.42, 0.36, sign.bottom as f32, 10);
             // A plinth, so that it doesn't just stick in the grass.
             steel.prism(world(sign.post.x, sign.post.y, 0.0), 0.9, 0.9, 0.35, 10);
@@ -560,16 +462,15 @@ mod tests {
             for number in 1..=6 {
                 let net = RoadNetwork::new(City::new(kind, number));
                 let index = RoadIndex::new(&net);
-                let (city, _) = fill_city(&net, &index);
-                let sites = Sites::new(&net, &index, &city.built);
+                let sites = Sites::new(&net, &index, net.land());
                 let what = format!("{kind:?} {number}: {} and {}", sites.roadside.len(), sites.walls.len());
                 assert!(sites.roadside.len() >= 3, "{what}");
                 if matches!(kind, CityType::Harbor | CityType::Crossing) {
                     assert!(sites.walls.len() >= 4, "{what}");
                 }
-                for sign in &sites.roadside {
+                for sign in sites.roadside {
                     assert!(index.clearance(sign.post.x, sign.post.y) > 0.0, "{what}: a post on a road");
-                    assert!(free(&city.built, sign.middle.x, sign.middle.y, 2.0), "{what}");
+                    assert!(crate::sim::land::free(&net.land().built, sign.middle.x, sign.middle.y, 2.0), "{what}");
                 }
             }
         }
