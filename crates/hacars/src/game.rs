@@ -508,6 +508,12 @@ const KEY_GRIP: f64 = 8.5;
 /// How fast the wheel goes back by itself at speed, when no key is held.
 const SELF_CENTRE_DEG: f64 = 400.0;
 
+/// Where a pedal at `at` is after `dt`, on its way to `to`. A foot lets go faster than it presses.
+fn press(at: f64, to: f64, dt: f64) -> f64 {
+    let rate = if to > at { PEDAL_RATE } else { PEDAL_RATE * 2.0 };
+    (at + (to - at).clamp(-rate * dt, rate * dt)).clamp(0.0, 1.0)
+}
+
 /// Where the steering wheel is after `dt` with the keys pressed to the left (1), to the right
 /// (-1) or not at all (0), at `v` m/s. A standing car's stays where it's left.
 fn turn_wheel(deg: f64, turn: f64, v: f64, dt: f64) -> f64 {
@@ -549,9 +555,12 @@ fn driver_keys(
     let seat = &mut *seat;
     let input = &mut seat.input;
 
-    let ramp = |v: &mut f64, on: bool| *v = (*v + if on { PEDAL_RATE } else { -PEDAL_RATE * 2.0 } * dt).clamp(0.0, 1.0);
-    ramp(&mut input.brake, held(KeyCode::ArrowDown) || seat.ui_brake);
-    ramp(&mut input.throttle, held(KeyCode::ArrowUp) || seat.ui_throttle);
+    // The brake stops short of locking the wheels, unless Shift stamps on it.
+    let stamp = held(KeyCode::ShiftLeft) || held(KeyCode::ShiftRight);
+    let firm = if stamp { 1.0 } else { latest.car.firmest_brake.unwrap_or(1.0) };
+    let braking = held(KeyCode::ArrowDown) || seat.ui_brake;
+    input.brake = press(input.brake, if braking { firm } else { 0.0 }, dt);
+    input.throttle = press(input.throttle, if held(KeyCode::ArrowUp) || seat.ui_throttle { 1.0 } else { 0.0 }, dt);
     let keep_lane = tapped(KeyCode::KeyK);
     let turn = f64::from(i8::from(held(KeyCode::ArrowLeft)) - i8::from(held(KeyCode::ArrowRight)));
     if turn != 0.0 {
@@ -732,6 +741,25 @@ pub fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_brake_key_stops_short_of_locking_unless_shift_stamps() {
+        let firm = vehicle_sim::dynamics::VehicleParams::default().firmest_brake();
+        let hold = |mut at: f64, to: f64, secs: f64| {
+            for _ in 0..(secs * 60.0) as usize {
+                at = press(at, to, 1.0 / 60.0);
+            }
+            at
+        };
+        // Down alone presses until just short of locking, and stays there.
+        let pressed = hold(0.0, firm, 2.0);
+        assert!((pressed - firm).abs() < 1e-9 && firm < 1.0, "{pressed}");
+        // With Shift, all the way. Letting go of Shift eases it back.
+        assert_eq!(hold(pressed, 1.0, 1.0), 1.0);
+        assert!((hold(1.0, firm, 1.0) - firm).abs() < 1e-9);
+        // It takes a moment to press, as a foot does.
+        assert!(hold(0.0, 1.0, 0.1) < 0.3);
+    }
 
     /// A game in the middle of a mission. (It has no slot, so nothing is saved.)
     fn playing(id: &str) -> Game {

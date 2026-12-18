@@ -658,6 +658,7 @@ hacars/
   - `NOTICE.md` has the `Required Notice:` line and says what isn't under PolyForm: the Pixabay music (only as part of the game), the generated song and pictures (only unchanged, with the game) and the CC0 sounds. It also tells whoever passes on a build to include `THIRD-PARTY.txt`. All libraries are permissive, or offer a permissive choice, so nothing conflicts.
   - Contributors agree once to `CLA.md`, which lets their work be licensed commercially too; `CONTRIBUTING.md` says how.
   - Every crate has `license = "PolyForm-Noncommercial-1.0.0"`. The Linux and Windows releases carry `LICENSE.md` and `NOTICE.md`, and the credits page names the licence.
+- **2026-12-17: braking without a skid.** Down used to push the pedal all the way, which locks the wheels of any car without ABS. It now stops just short of that: at `VehicleParams::firmest_brake`, 95% of what the tyres can take on the ground under the car (87% of the pedal on a road, 57% on grass). Shift+Down stamps on it, all the way; letting go of Shift eases it back. The world puts the limit into `CarSnapshot::firmest_brake`, because only it knows the ground (`net::VERSION` 14). The "Locked up" mission and its hint say to use Shift. On the bus the pedal reads what it is, so 87% rather than 100% with Down.
 
 ---
 

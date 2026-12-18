@@ -210,7 +210,7 @@ pub(super) fn mission_card(
                     }
                     Check::Drive(Feat::LockWheels { from_kph }) => {
                         ui.weak(format!(
-                            "You have the pedals (Down to brake). Done when the wheels lock at {from_kph:.0} km/h or more."
+                            "You have the pedals (Shift+Down to stamp on the brake). Done when the wheels lock at {from_kph:.0} km/h or more."
                         ));
                     }
                     Check::InstallUpdate => {

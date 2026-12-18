@@ -97,7 +97,10 @@ pub(super) fn driver_seat(
                 ui.horizontal(|ui| {
                     let brake = ui
                         .add(pedal("Brake (Down)").min_size(Vec2::new(70.0, 30.0)))
-                        .on_hover_text("Hold (or hold the Down arrow)");
+                        .on_hover_text(
+                            "Hold (or hold the Down arrow) to brake as hard as you can without locking the wheels. \
+                             Hold Shift as well to stamp on it.",
+                        );
                     seat.ui_brake = brake.is_pointer_button_down_on();
                     let throttle = ui
                         .add(pedal("Throttle (Up)").min_size(Vec2::new(70.0, 30.0)))

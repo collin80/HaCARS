@@ -168,7 +168,7 @@ The first byte is byte 0 and the order is big-endian, so the start bit is 0 × 8
             intro: [
                 (speaker: John, text: "The radar gun and the car agreed all of last lesson. Make them disagree. You don't need to send a thing: drive, and stand on the brake."),
             ],
-            briefing: "You're in the driver's seat of the Sparrow on Market Ave. Drive off, get up to speed, then press the brake all the way down and hold it.
+            briefing: "You're in the driver's seat of the Sparrow on Market Ave. Drive off, get up to speed, then stamp on the brake and hold it: Shift and Down together. Down alone brakes as hard as you can without locking the wheels, the way a careful driver does.
 
 Your speed signal from the last mission is saved in the Signals tab, with its live value. Watch it next to the radar gun while you stop, or plot the two together in the Plot tab. Pause (Space) whenever you want a closer look.",
             objectives: [
@@ -177,7 +177,7 @@ Your speed signal from the last mission is saved in the Signals tab, with its li
                     check: Drive(LockWheels(from_kph: 40.0)),
                     hints: [
                         "Select D, then hold Up until the radar gun says 50 or so.",
-                        "Then hold Down, and keep holding it. Easing on gently isn't enough: the pedal has to go all the way down.",
+                        "Then hold Shift and Down together, and keep holding them. Down alone stops just short of locking: the pedal has to go all the way down.",
                         "If the tyres don't screech, you were too slow or let go too soon. Drive off and try again.",
                     ],
                 ),

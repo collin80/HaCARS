@@ -240,6 +240,12 @@ impl Vehicle {
         self.params.ground = ground;
     }
 
+    /// How far its brake pedal goes, here, before the wheels lock: see
+    /// [`VehicleParams::firmest_brake`].
+    pub fn firmest_brake(&self) -> f64 {
+        self.params.firmest_brake()
+    }
+
     pub fn now(&self) -> SimTime {
         self.now
     }

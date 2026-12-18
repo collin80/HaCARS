@@ -104,6 +104,14 @@ impl Default for VehicleParams {
 }
 
 impl VehicleParams {
+    /// The firmest the brake pedal can be pressed (0 to 1) without locking the wheels on the
+    /// ground the car is on, with a little to spare. This is what a driver does who brakes as
+    /// hard as they can without skidding.
+    pub fn firmest_brake(&self) -> f64 {
+        let grip = self.peak_grip * self.mass_kg * G * self.ground.grip();
+        (FIRM_SHARE * grip / self.max_brake_force_n).min(1.0)
+    }
+
     /// Engine RPM when the wheels turn at `speed_mps` through `ratio`.
     pub fn engine_rpm_at(&self, speed_mps: f64, ratio: f64) -> f64 {
         let wheel_rpm = speed_mps.abs() / (2.0 * std::f64::consts::PI * self.wheel_radius_m) * 60.0;
@@ -114,6 +122,8 @@ impl VehicleParams {
 const G: f64 = 9.81;
 /// What holds a car in Park.
 const PARK_HOLD_N: f64 = 11_000.0;
+/// How close to locking the wheels [`VehicleParams::firmest_brake`] goes.
+const FIRM_SHARE: f64 = 0.95;
 /// Below this speed (m/s) wheels don't lock: the car stops.
 const ROLLING_MPS: f64 = 0.3;
 /// How often the ABS lets the brakes off and on again.
@@ -315,6 +325,28 @@ mod tests {
         // A gentle stop is what it was.
         let (gentle, locked, abs_worked) = stop_from_100(0.3, true);
         assert!(!locked && !abs_worked && gentle > 80.0, "{gentle}");
+    }
+
+    #[test]
+    fn the_firmest_brake_never_locks_and_stops_almost_as_soon_as_can_be() {
+        for ground in [Ground::Road, Ground::Grass, Ground::Field] {
+            let params = VehicleParams { ground, ..VehicleParams::default() };
+            let firm = params.firmest_brake();
+            assert!(firm > 0.5 && firm < 1.0, "{ground:?}: {firm}");
+            let mut s =
+                VehicleState { speed_mps: 20.0, wheel_mps: 20.0, gear: Gear::Drive(3), ..VehicleState::parked(0.0) };
+            let input = DriverInput { brake: firm, selector: GearSelector::Drive, ..Default::default() };
+            let (mut metres, mut t) = (0.0, 0.0);
+            while s.speed_mps > 0.0 && t < 30.0 {
+                metres += s.speed_mps * 0.001;
+                step(&mut s, &input, &params, 0.001);
+                assert!(!s.wheels_locked, "{ground:?} locks");
+                t += 0.001;
+            }
+            // Within a tenth of the shortest stop the tyres allow: v² / 2a.
+            let shortest = 20.0 * 20.0 / (2.0 * params.peak_grip * G * ground.grip());
+            assert!(metres < shortest * 1.1, "{ground:?}: {metres:.1} m, at best {shortest:.1}");
+        }
     }
 
     #[test]

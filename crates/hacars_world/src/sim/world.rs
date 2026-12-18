@@ -292,6 +292,9 @@ pub struct CarSnapshot {
     /// The car's true physical state (for the HUD and plot overlays).
     pub state: Option<VehicleState>,
     pub player_driving: bool,
+    /// How far the brake pedal can go, on the ground the car is on, before the wheels lock.
+    /// The brake key stops there unless Shift is held. `None` before there's a car.
+    pub firmest_brake: Option<f64>,
     /// Whether the player can see what the car's dashboard shows.
     pub dashboard: bool,
     /// Injection and rejection tallies, for the Transmit tool's feedback.
@@ -2072,6 +2075,7 @@ impl World {
             snap.alerts = full.vehicle.ids().map(|ids| ids.alerts().copied().collect());
             snap.bus_busy = full.vehicle.bus(bus).map_or(Duration::ZERO, |b| b.stats().busy);
             snap.player_driving = matches!(full.driver, Driver::Player(_));
+            snap.firmest_brake = Some(full.vehicle.firmest_brake());
             snap.stats = *full.vehicle.stats();
         }
         snap
