@@ -11,7 +11,9 @@ cargo run -p hacars                            # the game (-- --no-bridge to ski
 cargo run -p hacars_cli -- -f log -d 60        # headless: one car's traffic in candump format
 cargo run -p hacars_server                     # worlds for games on other computers (hacars --connect localhost)
 cargo run --release -p hacars_server -- --measure   # how many teams this computer can serve
+cargo run --release -p hacars_server -- --measure pi.local   # ...or that one, started with --measured
 scripts/install-server.sh pi@pi.local          # cross-build for a Pi and install it as a service
+scripts/install-server.sh --measure pi@pi.local   # measure the Pi from here, installing nothing
 
 cargo test --workspace
 cargo test -p hacars_world act4                # tests whose path contains "act4"

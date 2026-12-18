@@ -1,12 +1,16 @@
-//! How many teams this computer can serve: a server, and clients that keep it busy.
+//! How many teams a computer can serve: a server, and clients that keep it busy.
 //!
-//! The clients run on the same computer, over real connections. They take processor time
-//! too, so what's measured is on the careful side. The server's own share is counted
-//! apart, by the names of its threads.
+//! [`measure`] runs the clients on the same computer, over real connections. They take
+//! processor time too, so what's measured is on the careful side. The server's own share is
+//! counted apart, by the names of its threads.
+//!
+//! [`measure_remote`] runs them here and the server on another computer, as at an event: a
+//! Raspberry Pi, say, started with `hacars_server --measured`. Its [`Health`] comes from a port
+//! of its own ([`serve_health`]), next to the game's.
 
 use std::collections::BTreeMap;
-use std::io;
-use std::net::TcpListener;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -50,6 +54,169 @@ pub struct Measured {
     /// Processor cores kept busy by the worlds, and by talking with the clients. Only
     /// known on Linux.
     pub cores: Option<(f64, f64)>,
+    /// The server's processor at its hottest (°C), and its slowest clock (MHz): one that gets
+    /// too hot slows down. Only known on Linux, and not on every computer.
+    pub celsius: Option<f64>,
+    pub mhz: Option<f64>,
+    /// Whether a Raspberry Pi said that it was slowing down, to stay cool or because its power
+    /// was too low. Only a Pi says.
+    pub slowed: Option<bool>,
+}
+
+/// How the server's computer is doing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Health {
+    /// Seconds of processor time that the server's threads have had, by thread name.
+    /// Empty where that isn't known.
+    pub busy: BTreeMap<String, f64>,
+    /// The worlds that it runs.
+    pub worlds: usize,
+    pub cores: usize,
+    pub celsius: Option<f64>,
+    /// How fast its fastest core runs now (MHz).
+    pub mhz: Option<f64>,
+    /// A Raspberry Pi's firmware is slowing it down now: see [`slowed`].
+    pub slowed: Option<bool>,
+}
+
+impl Health {
+    /// This program's, on this computer.
+    pub fn here() -> Self {
+        let tasks = std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten();
+        let named = |t: &std::fs::DirEntry| std::fs::read_to_string(t.path().join("comm")).ok();
+        Self {
+            busy: busy().unwrap_or_default(),
+            worlds: tasks.filter(|t| named(t).is_some_and(|n| n.trim() == WORLD_THREAD)).count(),
+            cores: std::thread::available_parallelism().map_or(1, usize::from),
+            celsius: celsius(),
+            mhz: mhz(),
+            slowed: slowed(),
+        }
+    }
+
+    /// As it goes over the network: a line for each thing.
+    fn to_text(&self) -> String {
+        let mut text = format!("cores {}\nworlds {}\n", self.cores, self.worlds);
+        if let Some(c) = self.celsius {
+            text += &format!("celsius {c}\n");
+        }
+        if let Some(m) = self.mhz {
+            text += &format!("mhz {m}\n");
+        }
+        if let Some(s) = self.slowed {
+            text += &format!("slowed {s}\n");
+        }
+        for (name, seconds) in &self.busy {
+            // The time first: a name can have spaces in it.
+            text += &format!("busy {seconds} {name}\n");
+        }
+        text
+    }
+
+    fn from_text(text: &str) -> Option<Self> {
+        let mut health = Self::default();
+        for line in text.lines() {
+            let (what, rest) = line.split_once(' ')?;
+            match what {
+                "cores" => health.cores = rest.parse().ok()?,
+                "worlds" => health.worlds = rest.parse().ok()?,
+                "celsius" => health.celsius = Some(rest.parse().ok()?),
+                "mhz" => health.mhz = Some(rest.parse().ok()?),
+                "slowed" => health.slowed = Some(rest.parse().ok()?),
+                "busy" => {
+                    let (seconds, name) = rest.split_once(' ')?;
+                    health.busy.insert(name.into(), seconds.parse().ok()?);
+                }
+                _ => {} // from a newer server
+            }
+        }
+        (health.cores > 0).then_some(health)
+    }
+
+    /// Asks the server at `at` (its health port).
+    pub fn ask(at: SocketAddr) -> io::Result<Self> {
+        let stream = TcpStream::connect_timeout(&at, Duration::from_secs(5))?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut text = String::new();
+        stream.take(MAX_HEALTH).read_to_string(&mut text)?;
+        Self::from_text(&text).ok_or_else(|| io::Error::other(format!("{at} doesn't answer like a measured server")))
+    }
+}
+
+/// The threads that run worlds and that talk with clients, as `runner.rs` and `server.rs` name them.
+const WORLD_THREAD: &str = "hacars-sim";
+const CLIENT_THREAD: &str = "hacars-client";
+/// The most a health report may be (bytes).
+const MAX_HEALTH: u64 = 64 * 1024;
+/// How often the health of the server is looked at while it's measured.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// How long a server measured from elsewhere may take to end the last worlds.
+const EMPTY_WITHIN: Duration = Duration::from_secs(30);
+
+/// Answers everybody who connects to `listener` with this program's [`Health`], until the
+/// program ends. For `hacars_server --measured`.
+pub fn serve_health(listener: TcpListener) -> io::Result<()> {
+    std::thread::Builder::new().name("hacars-health".into()).spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.write_all(Health::here().to_text().as_bytes());
+        }
+    })?;
+    Ok(())
+}
+
+/// `pick` of the two, or whichever there is.
+fn either(a: Option<f64>, b: Option<f64>, pick: fn(f64, f64) -> f64) -> Option<f64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(pick(a, b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The processor's temperature (°C), from the first sensor that is the processor's.
+fn celsius() -> Option<f64> {
+    // A Pi's, Intel's, then anything else that says it's the processor's.
+    let zones: Vec<(String, std::path::PathBuf)> = std::fs::read_dir("/sys/class/thermal")
+        .ok()?
+        .flatten()
+        .filter(|z| z.file_name().to_string_lossy().starts_with("thermal_zone"))
+        .filter_map(|z| Some((std::fs::read_to_string(z.path().join("type")).ok()?.trim().to_lowercase(), z.path())))
+        .collect();
+    let rank = |kind: &str| match kind {
+        "cpu-thermal" | "cpu_thermal" => 0,
+        "x86_pkg_temp" => 1,
+        _ if kind.contains("cpu") || kind.contains("soc") => 2,
+        _ => 3,
+    };
+    let (kind, zone) = zones.iter().min_by_key(|(kind, _)| rank(kind))?;
+    if rank(kind) == 3 {
+        return None;
+    }
+    let milli: f64 = std::fs::read_to_string(zone.join("temp")).ok()?.trim().parse().ok()?;
+    Some(milli / 1000.0)
+}
+
+/// How fast the fastest processor core runs now (MHz). An idle one may run slower to save power,
+/// but a busy one runs as fast as it may.
+fn mhz() -> Option<f64> {
+    let cores = std::fs::read_dir("/sys/devices/system/cpu").ok()?.flatten();
+    let khz = cores.filter_map(|c| {
+        std::fs::read_to_string(c.path().join("cpufreq/scaling_cur_freq")).ok()?.trim().parse::<f64>().ok()
+    });
+    Some(khz.fold(None::<f64>, |most, k| Some(most.map_or(k, |m| m.max(k))))? / 1000.0)
+}
+
+/// Whether a Raspberry Pi's firmware slows it down now: what `vcgencmd get_throttled` says, bits
+/// 1 to 3 (power too low; clock held down; too hot). `None` on other computers.
+fn slowed() -> Option<bool> {
+    const NOW: u32 = 0b1110;
+    let places =
+        ["/sys/devices/platform/soc/soc:firmware/get_throttled", "/sys/devices/platform/soc:firmware/get_throttled"];
+    let text = places.iter().find_map(|p| std::fs::read_to_string(p).ok())?;
+    let text = text.trim();
+    let bits = u32::from_str_radix(text.trim_start_matches("0x"), 16).ok()?;
+    Some(bits & NOW != 0)
 }
 
 impl Measured {
@@ -84,15 +251,42 @@ struct Seen {
 pub fn measure(load: Load, duration: Duration) -> io::Result<Measured> {
     let config = Config { max_clients: load.teams * load.clients, max_teams: load.teams, ..Config::default() };
     let server = Server::start(TcpListener::bind("127.0.0.1:0")?, config)?;
+    drive(load, duration, server.addr(), &|| Ok(Health::here()))
+}
+
+/// Has the server at `server` serve `load` for a while, with the clients here. It has to be a
+/// `hacars_server --measured`, with its [`Health`] at `health`. The worlds of the last
+/// measurement have to end first.
+pub fn measure_remote(load: Load, duration: Duration, server: SocketAddr, health: SocketAddr) -> io::Result<Measured> {
+    let began = Instant::now();
+    while Health::ask(health)?.worlds > 0 {
+        if began.elapsed() > EMPTY_WITHIN {
+            return Err(io::Error::other("the server still runs worlds: is somebody playing on it?"));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    drive(load, duration, server, &|| Health::ask(health))
+}
+
+/// Serves `load` with clients of its own, from the server at `server`, and asks `look` how
+/// the server is doing.
+fn drive(
+    load: Load,
+    duration: Duration,
+    server: SocketAddr,
+    look: &dyn Fn() -> io::Result<Health>,
+) -> io::Result<Measured> {
     let stage = Stage::default();
     let mut before = None;
     let mut after = None;
+    let (mut hottest, mut slowest, mut slowed) = (None::<f64>, None::<f64>, None::<bool>);
+    let mut trouble = None;
     let mut took = Duration::ZERO;
     let seen = std::thread::scope(|s| {
         let clients = (0..load.teams).flat_map(|team| (0..load.clients).map(move |client| (team, client)));
         let threads = clients
             .map(|(team, client)| {
-                let (stage, address) = (&stage, server.addr().to_string());
+                let (stage, address) = (&stage, server.to_string());
                 std::thread::Builder::new()
                     .name("hacars-load".into())
                     .spawn_scoped(s, move || play(&address, team, client, load, stage))
@@ -108,10 +302,31 @@ pub fn measure(load: Load, duration: Duration) -> io::Result<Measured> {
             std::thread::sleep(SETTLE);
             stage.counting.store(true, Ordering::Relaxed);
             let began = Instant::now();
-            before = busy();
-            std::thread::sleep(duration);
-            after = busy();
-            took = began.elapsed();
+            let mut note = |health: io::Result<Health>| match health {
+                Ok(h) => {
+                    hottest = either(hottest, h.celsius, f64::max);
+                    slowest = either(slowest, h.mhz, f64::min);
+                    slowed = match (slowed, h.slowed) {
+                        (Some(a), Some(b)) => Some(a || b),
+                        (a, b) => a.or(b),
+                    };
+                    Some(h.busy)
+                }
+                Err(e) => {
+                    trouble = Some(e);
+                    None
+                }
+            };
+            before = note(look());
+            while before.is_some() && after.is_none() {
+                let left = duration.saturating_sub(began.elapsed());
+                std::thread::sleep(left.min(LOOK_EVERY));
+                let busy = note(look());
+                if busy.is_none() || left <= LOOK_EVERY {
+                    took = began.elapsed();
+                    after = Some(busy);
+                }
+            }
         }
         stage.over.store(true, Ordering::Relaxed);
         let join = |t: io::Result<std::thread::ScopedJoinHandle<'_, io::Result<Seen>>>| {
@@ -121,22 +336,28 @@ pub fn measure(load: Load, duration: Duration) -> io::Result<Measured> {
         threads.into_iter().map(join).collect::<Vec<_>>()
     });
     let seen = seen.into_iter().collect::<io::Result<Vec<Seen>>>()?;
-    if took.is_zero() {
-        return Err(io::Error::other("the teams didn't get going"));
+    if let Some(e) = trouble {
+        return Err(io::Error::other(format!("couldn't ask the server how it's doing: {e}")));
     }
+    let (Some(before), Some(Some(after))) = (before, after) else {
+        return Err(io::Error::other("the teams didn't get going"));
+    };
 
     let mut all = Measured {
         pace: f64::INFINITY,
         updates: f64::INFINITY,
         longest_wait: Duration::ZERO,
         bytes: 0.0,
-        cores: before.zip(after).map(|(before, after)| {
+        cores: (!before.is_empty()).then(|| {
             let cores = |thread: &str| {
                 let ran = |at: &BTreeMap<String, f64>| at.get(thread).copied().unwrap_or(0.0);
                 (ran(&after) - ran(&before)) / took.as_secs_f64()
             };
-            (cores("hacars-sim"), cores("hacars-client"))
+            (cores(WORLD_THREAD), cores(CLIENT_THREAD))
         }),
+        celsius: hottest,
+        mhz: slowest,
+        slowed,
     };
     for client in seen {
         // Somebody who got nothing at all was served as badly as can be.
@@ -253,6 +474,41 @@ mod tests {
         if cfg!(target_os = "linux") {
             let (worlds, talking) = m.cores.unwrap();
             assert!(worlds > 0.0 && talking > 0.0, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn health_goes_over_the_network() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        serve_health(listener).unwrap();
+        let mut here = Health::here();
+        here.busy.insert("a (b) c".into(), 1.5);
+        assert_eq!(Health::from_text(&here.to_text()), Some(here));
+        let asked = Health::ask(at).unwrap();
+        assert!(asked.cores > 0);
+        if cfg!(target_os = "linux") {
+            assert!(asked.busy.contains_key("hacars-health"), "{asked:?}");
+        }
+        assert_eq!(Health::from_text("nonsense"), None);
+    }
+
+    #[test]
+    fn a_load_is_served_from_another_computer() {
+        // Here that's the same one, but it's asked over the network all the same.
+        let config = Config { max_teams: 4, max_clients: 8, keep_team: Duration::ZERO, ..Config::default() };
+        let server = Server::start(TcpListener::bind("127.0.0.1:0").unwrap(), config).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let health = listener.local_addr().unwrap();
+        serve_health(listener).unwrap();
+        let load = Load { teams: 2, clients: 1, taps: 1, speed: 1.0 };
+        for _ in 0..2 {
+            // The second time, the first one's worlds have to end first.
+            let m = measure_remote(load, Duration::from_millis(1500), server.addr(), health).unwrap();
+            assert!(m.updates > 5.0 && m.bytes > 10_000.0, "{m:?}");
+            if cfg!(target_os = "linux") {
+                assert!(m.cores.unwrap().0 > 0.0, "{m:?}");
+            }
         }
     }
 
