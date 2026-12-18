@@ -199,7 +199,7 @@ hacars/
 | **M5** | Fleet & Gateway | Act 3 (gateway, ISO-TP/UDS, security access, IDS) + Act 4 fleet missions; procedural makes; story writing begins | Acts 0–4 playable as training missions |
 | **M6** | Modern Architecture | Act 5: CAN FD gameplay, E2E profiles, authenticated messages, deeper UDS; FD over the bridge | The professional-level content is playable |
 | **M7** | Story & Polish | Campaign story layered onto missions, audio, day/night, save/load, settings, DBC export | Ready to show other people |
-| **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14). *Linux packages built 2026-12-13* | Release builds on all three platforms |
+| **M8** | Cross-platform | Windows/macOS builds (no bridge; maybe other adapters later), packaging, with all assets in one pack file (§14). *Linux packages built 2026-12-13, Windows 2026-12-17, macOS 2026-12-18* | Release builds on all three platforms |
 | **M9** | Title screen | Title screen, several saves, credits, sandbox (§15.1). *Built 2026-12-12* | Everything in the game can be reached without command-line options or a restart |
 | **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Built; the campaign is still to be played on a Pi* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
 | **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Built 2026-12-15: challenges and points, events on the server, the leaderboard. A trial with people is still to come* | A room of people can compete for an afternoon with nobody looking after the server |
@@ -682,6 +682,12 @@ hacars/
     - *Compression*, measured 2026-12-17 (deflate, one stream per connection): about half the size, at the cost of processor time the Pi doesn't have. Only for a slow network, such as Wi-Fi at an event, and then as an option.
     - *Encrypting and sending* (21 to 40%) is mostly one system call per update, which stays.
     - *"slowed"* shows "?" on the Pi: its kernel has no `get_throttled` where `load.rs` looks. Temperature and clock tell the same for now.
+- **2026-12-18: a release for macOS.** `packaging/macos/build.sh` builds a disk image on a Mac with Apple Silicon: the game as an app, and the server and the CLI in a folder beside it. With that, M8 has packages for all three systems.
+  - `hacars.pak` is in the app's `Contents/Resources`, because only programs may be next to the program in a signed app. `pack.rs` looks there too.
+  - It needs macOS 14.2, because cpal links to `AudioHardwareDestroyProcessTap`. Of all the functions the programs import, it's the only one newer than macOS 11. Older versions weren't tried, nor 14.2 itself: it was tested on 27.2.
+  - The script refuses programs that need libraries a Mac doesn't come with.
+  - Signing with a Developer ID and notarizing are in the script (`HACARS_SIGN`, `HACARS_NOTARIZE`), but untried, since there's no certificate yet. Without them, macOS blocks the first start until the player allows it.
+  - Not done: Macs with Intel chips.
 
 ---
 
