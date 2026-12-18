@@ -67,7 +67,7 @@ try {
 $crlf = ($licences -join "`r`n") + "`r`n"
 [System.IO.File]::WriteAllText((Join-Path $dir 'THIRD-PARTY.txt'), $crlf, [System.Text.UTF8Encoding]::new($false))
 # Notepad understands either line ending, but older tools only Windows' own.
-foreach ($file in 'crates/hacars/assets/CREDITS.md', 'packaging/windows/README.txt') {
+foreach ($file in 'crates/hacars/assets/CREDITS.md', 'LICENSE.md', 'NOTICE.md', 'packaging/windows/README.txt') {
     $text = [System.IO.File]::ReadAllText((Join-Path $root $file)) -replace "`r?`n", "`r`n"
     [System.IO.File]::WriteAllText((Join-Path $dir (Split-Path $file -Leaf)), $text, [System.Text.UTF8Encoding]::new($false))
 }

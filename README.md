@@ -204,6 +204,12 @@ cargo clippy --workspace --all-targets
 cargo fmt --all
 ```
 
+## Licence
+
+HaCARs is free for non-commercial use (hobby projects, study, research, schools, universities and charities) under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). Commercial use needs a separate agreement with its author. [NOTICE.md](NOTICE.md) has the details: what the licence covers, the music and pictures that keep their own terms, and the libraries' licences that go along with every build.
+
+Contributions are welcome under the [Contributor License Agreement](CLA.md); see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Ground rules
 
 - All vehicle makes, IDs and algorithms are fictional.

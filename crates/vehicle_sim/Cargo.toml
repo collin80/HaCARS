@@ -3,6 +3,7 @@ name = "vehicle_sim"
 description = "Simulated vehicles and ECUs that talk over a simulated CAN bus"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]

@@ -6,6 +6,7 @@ members = ["crates/can_core", "crates/vehicle_sim", "crates/can_bridge", "crates
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [workspace.dependencies]
 can_core = { path = "crates/can_core" }

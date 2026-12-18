@@ -3,6 +3,7 @@ name = "hacars_world"
 description = "The world of HaCARs without its graphics: traffic, taps, missions and grading"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]

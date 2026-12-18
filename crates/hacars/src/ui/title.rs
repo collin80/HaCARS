@@ -496,6 +496,10 @@ fn credits(ui: &mut Ui, height: f32) {
     ScrollArea::vertical().max_height(height * 0.5).show(ui, |ui| {
         ui.label("HaCARs was made by Collin Kidder.");
         ui.label("All cars, makes, IDs and algorithms in it are made up.");
+        ui.label(
+            "It is free for non-commercial use under the PolyForm Noncommercial License 1.0.0. \
+             Commercial use needs an agreement with its author. LICENSE.md and NOTICE.md say more.",
+        );
         ui.add_space(8.0);
         ui.strong("Built with");
         ui.label("Rust, and these libraries, which in turn use many more. A release lists them all in THIRD-PARTY.txt:");
@@ -635,7 +639,8 @@ mod tests {
             let mut dependencies = false;
             for line in manifest.lines() {
                 if line.starts_with('[') {
-                    dependencies = line.contains("dependencies");
+                    // What only builds need (the icon in the .exe) isn't in the game.
+                    dependencies = line.contains("dependencies") && !line.contains("build-dependencies");
                 } else if dependencies && let Some((name, _)) = line.split_once([' ', '.', '=']) {
                     let ours = line.contains("workspace") || line.contains("path");
                     assert!(ours || LIBRARIES.iter().any(|l| l.0 == name), "{name} isn't in the credits");

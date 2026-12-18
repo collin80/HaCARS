@@ -3,6 +3,7 @@ name = "can_bridge"
 description = "Bridges simulated CAN buses to Linux SocketCAN interfaces (vcan), so real tools can join in"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]

@@ -3,6 +3,7 @@ name = "hacars"
 description = "HaCARs: an educational 3D game about reverse engineering automotive CAN bus traffic"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version = "1.97.1"
 default-run = "hacars"
 

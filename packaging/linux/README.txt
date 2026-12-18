@@ -19,3 +19,6 @@ Also here:
 
 Each of them explains itself with --help. CREDITS.md says where the music and the
 pictures come from, and THIRD-PARTY.txt has the licences of the libraries.
+
+HaCARs is free for non-commercial use under the PolyForm Noncommercial License 1.0.0
+(LICENSE.md). Commercial use needs an agreement with its author: NOTICE.md says more.

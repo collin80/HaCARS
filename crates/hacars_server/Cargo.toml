@@ -3,6 +3,7 @@ name = "hacars_server"
 description = "Runs the worlds of HaCARs for players on other computers"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 
 [dependencies]

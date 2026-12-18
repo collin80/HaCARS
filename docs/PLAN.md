@@ -654,6 +654,10 @@ hacars/
   - A release build of the game opens no console window. What it prints, `--help` included, is then lost: borrowing the console of the shell it was started from takes `unsafe`, which the workspace forbids.
   - The icon and the name in `hacars.exe` come from `build.rs`; `make-icon.ps1` makes `hacars.ico` out of the Linux icon.
   - Not done: signing, so SmartScreen warns about it, and an installer.
+- **2026-12-17: a licence.** HaCARs is free for non-commercial use under the PolyForm Noncommercial License 1.0.0 (`LICENSE.md`, the official text unchanged), and licensed to companies by separate agreement. It isn't "open source" in the OSI sense, which allows no limits on use; PolyForm was chosen over CC BY-NC because it's written for software, and because it names schools and other non-commercial organizations as allowed, which suits an educational game.
+  - `NOTICE.md` has the `Required Notice:` line and says what isn't under PolyForm: the Pixabay music (only as part of the game), the generated song and pictures (only unchanged, with the game) and the CC0 sounds. It also tells whoever passes on a build to include `THIRD-PARTY.txt`. All libraries are permissive, or offer a permissive choice, so nothing conflicts.
+  - Contributors agree once to `CLA.md`, which lets their work be licensed commercially too; `CONTRIBUTING.md` says how.
+  - Every crate has `license = "PolyForm-Noncommercial-1.0.0"`. The Linux and Windows releases carry `LICENSE.md` and `NOTICE.md`, and the credits page names the licence.
 
 ---
 
