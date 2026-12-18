@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use super::cars::Known;
 use super::check::check;
 use super::secure::{self, Keys, Receiver};
 use super::{
@@ -311,10 +312,11 @@ fn serve(mut stream: TcpStream, me: &Connection) -> io::Result<()> {
     let result = std::thread::scope(|s| {
         let (over, updates) = (&over, Arc::clone(&link));
         s.spawn(move || {
+            let mut known = Known::default();
             while !over.load(Ordering::Relaxed) && !shared.stop.load(Ordering::Relaxed) {
                 let began = Instant::now();
                 let Some(update) = updates.update_over(connection) else { break };
-                if write_message(&mut out, &ToClient::Update(Box::new(update))).is_err() {
+                if write_message(&mut out, &known.pack(update)).is_err() {
                     break;
                 }
                 std::thread::sleep(UPDATE_EVERY.saturating_sub(began.elapsed()));

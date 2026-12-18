@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::bridge::ClientBridges;
+use super::cars::Known;
 use super::secure::{self, Receiver as Incoming, Sender as Outgoing};
 use super::smooth::Smoother;
 use super::{
@@ -131,7 +132,8 @@ impl NetLink {
             Some(Pass { team, code }) => Login { team, code, ..login },
             None => login,
         };
-        let first = next_update(&mut incoming).map_err(|e| format!("{} hung up: {e}", login.server))?;
+        let mut known = Known::default();
+        let first = next_update(&mut incoming, &mut known).map_err(|e| format!("{} hung up: {e}", login.server))?;
         let now = Instant::now();
         let mut smoother = Smoother::new(now);
         smoother.take(&first, now);
@@ -146,7 +148,7 @@ impl NetLink {
             let (shared, bridges) = (Arc::clone(&shared), Arc::clone(&bridges));
             std::thread::Builder::new()
                 .name("hacars-net".into())
-                .spawn(move || stay(&shared, &bridges, ticket, (stream, incoming)))
+                .spawn(move || stay(&shared, &bridges, ticket, (stream, incoming, known)))
                 .map_err(|e| e.to_string())?
         };
         Ok(Self { shared, bridges, thread: Some(thread) })
@@ -267,19 +269,20 @@ pub(super) fn enter(login: &Login, ticket: Option<u64>, seen: u64) -> Result<Ent
     match read_message(&mut incoming, MAX_HELLO).map_err(network)? {
         ToClient::Welcome { ticket, pass } => Ok((ticket, pass, out, incoming)),
         ToClient::Refused(why) => Err(Failed::Refused(why)),
-        ToClient::Update(_) => Err(Failed::Refused("The server said something unexpected.".into())),
+        ToClient::Update(..) => Err(Failed::Refused("The server said something unexpected.".into())),
     }
 }
 
-fn next_update(stream: &mut Incoming) -> io::Result<Update> {
+/// The next update, with its cars made whole by what this connection `known`s.
+fn next_update(stream: &mut Incoming, known: &mut Known) -> io::Result<Update> {
     match read_message(stream, MAX_TO_CLIENT)? {
-        ToClient::Update(update) => Ok(*update),
+        ToClient::Update(update, cars) => known.unpack(update, cars),
         _ => Err(io::Error::other("it said something unexpected")),
     }
 }
 
 /// Keeps the connection, and makes it again when it's lost.
-fn stay(shared: &Shared, bridges: &ClientBridges, mut ticket: u64, mut streams: (Outgoing, Incoming)) {
+fn stay(shared: &Shared, bridges: &ClientBridges, mut ticket: u64, mut streams: (Outgoing, Incoming, Known)) {
     loop {
         talk(shared, bridges, streams);
         {
@@ -304,7 +307,8 @@ fn stay(shared: &Shared, bridges: &ClientBridges, mut ticket: u64, mut streams: 
             let why = match enter(&shared.login, Some(ticket), seen) {
                 Ok((new, _, out, incoming)) => {
                     ticket = new;
-                    break (out, incoming);
+                    // A new connection knows nothing yet.
+                    break (out, incoming, Known::default());
                 }
                 Err(Failed::Refused(why)) => why,
                 Err(Failed::Network(_)) if lost.elapsed() < GIVE_UP => continue,
@@ -317,14 +321,14 @@ fn stay(shared: &Shared, bridges: &ClientBridges, mut ticket: u64, mut streams: 
 }
 
 /// Sends and receives until the connection is gone.
-fn talk(shared: &Shared, bridges: &ClientBridges, (mut out, mut incoming): (Outgoing, Incoming)) {
+fn talk(shared: &Shared, bridges: &ClientBridges, (mut out, mut incoming, mut known): (Outgoing, Incoming, Known)) {
     let over = Mutex::new(false);
     std::thread::scope(|s| {
         s.spawn(|| {
             send_all(shared, &mut out, &over);
             out.shutdown(); // so that the reader ends too
         });
-        while let Ok(update) = next_update(&mut incoming) {
+        while let Ok(update) = next_update(&mut incoming, &mut known) {
             bridges.forward(&update);
             take(shared, update);
         }

@@ -664,6 +664,9 @@ hacars/
   - The table has three more columns for both kinds: the hottest °C, the slowest MHz and "slowed".
   - `scripts/install-server.sh --measure` now starts the Pi's side on port 7238, measures from here, and stops it.
   - First run on the Pi 4, the clients on another computer: 16 usual teams and 4 of the heaviest, as before. 59 °C at most and 1800 MHz under load, so it didn't slow down; its kernel has no `get_throttled`, so "slowed" says "?". Worlds at 16 usual teams: 2.00 cores, as with the clients on the Pi (1.98). The next step failed at about 13 MB/s in both tables, with waits of 140 ms even for one team, which looks like the network (Wi-Fi or 100 Mbit) rather than the Pi. To measure again over gigabit Ethernet.
+- **2026-12-17: leaner updates.** Every update has all the cars in the world, 30 times a second: 75% of what a usual team gets. A car took 132 bytes, 41 of them its look, plate and street, which hardly change, and 64 for eight `f64`s. Now `net/cars.rs` sends the cars of an update apart. Each side of a connection remembers what was said last about each car, so those three go only when they change, and both forget a car when it's gone (an id can be another car in the next game). The numbers go as `f32`, under a millimetre across the largest map. The game still gets whole `CarView`s. `net::VERSION` 15.
+  - A usual team now takes 0.24 MB/s instead of 0.40 (-40%), the heaviest 1.42 instead of 1.75 (-19%): theirs is mostly bus frames, at 21 bytes each already lean. It costs no processor time; there's less to encrypt.
+  - Compressing the connection was measured too (deflate, one stream per connection): about half the size, at 35 to 75 µs an update on a laptop, several times that on a Pi, whose processor was near its limit as well. Not done for now.
 
 ---
 

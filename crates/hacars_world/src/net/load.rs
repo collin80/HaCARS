@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use can_core::SimTime;
 
+use super::cars::Known;
 use super::client::{Login, enter};
 use super::server::{Config, Server};
 use super::{MAX_TO_CLIENT, PING_EVERY, ToClient, ToServer, UPDATE_EVERY, parse, read_bytes, write_message};
@@ -394,9 +395,13 @@ fn play(address: &str, team: usize, client: usize, load: Load, stage: &Stage) ->
     let mut ready = false;
     let mut pinged = Instant::now();
     let mut seen = Seen::default();
+    let mut known = Known::default();
     while !stage.over.load(Ordering::Relaxed) {
         let bytes = read_bytes(&mut incoming, MAX_TO_CLIENT)?;
-        let ToClient::Update(update) = parse(&bytes)? else { return Err(io::Error::other("that's not an update")) };
+        let ToClient::Update(update, cars) = parse(&bytes)? else {
+            return Err(io::Error::other("that's not an update"));
+        };
+        let update = known.unpack(update, cars)?;
         let now = Instant::now();
         if pinged.elapsed() >= PING_EVERY {
             pinged = now;
