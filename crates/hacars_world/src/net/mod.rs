@@ -29,12 +29,52 @@ use serde::{Deserialize, Serialize};
 
 use crate::link::{Command, Update};
 
+/// A quick hash (FxHash's), for the memories of a connection. Their keys are cars and streams
+/// of frames, which nobody outside can choose, so it needn't stand up to attacks as the
+/// standard one does: that one took much of the time spent on each update.
+#[derive(Clone, Copy, Default)]
+struct QuickHash(u64);
+
+impl QuickHash {
+    fn add(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl std::hash::Hasher for QuickHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.add(u64::from(*b));
+        }
+    }
+    fn write_u8(&mut self, n: u8) {
+        self.add(n.into());
+    }
+    fn write_u16(&mut self, n: u16) {
+        self.add(n.into());
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.add(n.into());
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.add(n as u64);
+    }
+}
+
+type QuickMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<QuickHash>>;
+
 /// Where a server listens unless it's told otherwise.
 pub const PORT: u16 = 7228;
 
 const MAGIC: [u8; 6] = *b"HaCARs";
 /// Goes up whenever a message changes, or anything a message is made of.
-pub const VERSION: u16 = 17;
+pub const VERSION: u16 = 18;
 
 /// The longest messages taken. The save and a replay go up, the traffic comes down.
 const MAX_TO_SERVER: u32 = 8 << 20;

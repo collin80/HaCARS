@@ -13,14 +13,13 @@
 //!   never adds up: the other side is never more than half a unit off.
 //! - Its lamps and other switches go as the bits of one byte.
 
-use std::collections::{HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
 use std::io;
 
 use serde::{Deserialize, Serialize};
 
-use super::ToClient;
 use super::frames::{SentFrames, Streams};
+use super::{QuickMap, ToClient};
 use crate::link::Update;
 use crate::sim::world::{CarId, CarLook, CarView, EngineView, HornView, KnockView, Lamps};
 
@@ -135,6 +134,8 @@ struct Remembered {
     plate: String,
     place: String,
     numbers: [i64; NUMBERS],
+    /// The last update it was in.
+    seen: u64,
 }
 
 /// What one side of a connection said or heard last about each car that's still there, and
@@ -142,8 +143,10 @@ struct Remembered {
 /// with an empty one.
 #[derive(Debug, Default)]
 pub(super) struct Known {
-    cars: HashMap<CarId, Remembered>,
+    cars: QuickMap<CarId, Remembered>,
     frames: Streams,
+    /// Counts the updates, so that the cars that weren't in the last are forgotten.
+    updates: u64,
 }
 
 impl Known {
@@ -163,6 +166,8 @@ impl Known {
 
     /// The cars to send, with only what the other side doesn't know already.
     fn send(&mut self, cars: &[CarView]) -> SentCars {
+        self.updates += 1;
+        let update = self.updates;
         let mut details = Vec::new();
         let sent = cars
             .iter()
@@ -185,7 +190,13 @@ impl Known {
                             plate: Some(plate.clone()),
                             place: Some(place.clone()),
                         });
-                        self.cars.entry(car.id).or_insert(Remembered { look, plate, place, numbers: [0; NUMBERS] })
+                        self.cars.entry(car.id).or_insert(Remembered {
+                            look,
+                            plate,
+                            place,
+                            numbers: [0; NUMBERS],
+                            seen: 0,
+                        })
                     }
                 };
                 let now = count(car);
@@ -194,34 +205,40 @@ impl Known {
                     // The short way round.
                     period => (now[i] - known.numbers[i] + period / 2).rem_euclid(period) - period / 2,
                 });
-                known.numbers = now;
+                (known.numbers, known.seen) = (now, update);
                 let flags = FLAGS.iter().enumerate().fold(0, |bits, (i, flag)| bits | u8::from(flag(car)) << i);
                 SentCar { id: car.id, flags, steps }
             })
             .collect();
-        let there: HashSet<CarId> = cars.iter().map(|c| c.id).collect();
-        self.cars.retain(|id, _| there.contains(id));
+        self.cars.retain(|_, known| known.seen == update);
         SentCars { details, cars: sent }
     }
 
     /// The cars that were sent, whole again.
     fn take(&mut self, sent: SentCars) -> io::Result<Vec<CarView>> {
+        self.updates += 1;
+        let update = self.updates;
         for Details { id, look, plate, place } in sent.details {
             match self.cars.get_mut(&id) {
                 Some(known) => {
-                    known.look = look.unwrap_or_else(|| known.look.clone());
-                    known.plate = plate.unwrap_or_else(|| known.plate.clone());
-                    known.place = place.unwrap_or_else(|| known.place.clone());
+                    if let Some(look) = look {
+                        known.look = look;
+                    }
+                    if let Some(plate) = plate {
+                        known.plate = plate;
+                    }
+                    if let Some(place) = place {
+                        known.place = place;
+                    }
                 }
                 None => {
                     let Some(((look, plate), place)) = look.zip(plate).zip(place) else {
                         return Err(io::Error::other(format!("car {id} came without its look, plate or place")));
                     };
-                    self.cars.insert(id, Remembered { look, plate, place, numbers: [0; NUMBERS] });
+                    self.cars.insert(id, Remembered { look, plate, place, numbers: [0; NUMBERS], seen: 0 });
                 }
             }
         }
-        let there: HashSet<CarId> = sent.cars.iter().map(|c| c.id).collect();
         let cars = sent
             .cars
             .into_iter()
@@ -232,10 +249,11 @@ impl Known {
                     let number = known.numbers[i].saturating_add(*step);
                     known.numbers[i] = if PERIODS[i] == 0 { number } else { number.rem_euclid(PERIODS[i]) };
                 }
+                known.seen = update;
                 Ok(whole(id, flags, known))
             })
             .collect::<io::Result<Vec<_>>>()?;
-        self.cars.retain(|id, _| there.contains(id));
+        self.cars.retain(|_, known| known.seen == update);
         Ok(cars)
     }
 }

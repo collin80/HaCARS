@@ -11,12 +11,12 @@
 //! - The time of the last frame. A frame's time is the step from there, which can go back,
 //!   as the frames of different cars are interleaved.
 
-use std::collections::HashMap;
 use std::io;
 
 use can_core::{BusEvent, BusId, CanFrame, CanId, FrameKind, NodeId, SimTime};
 use serde::{Deserialize, Serialize};
 
+use super::QuickMap;
 use crate::sim::world::CarId;
 
 /// The frames of an update, as they're sent.
@@ -27,6 +27,9 @@ pub(super) struct SentFrames {
     /// Streams that are new, numbered on from the last.
     streams: Vec<NewStream>,
     frames: Vec<SentFrame>,
+    /// For each frame in turn: a bit for each byte of its data, set where it's not what the
+    /// last frame of the stream had (one byte for every eight), then those bytes.
+    changes: Vec<u8>,
 }
 
 /// What all frames of a stream have in common.
@@ -45,9 +48,6 @@ struct SentFrame {
     stream: u32,
     /// Nanoseconds since the frame before.
     step: i64,
-    /// A bit for each byte of the data, set where it's not what the last frame of the stream
-    /// had (one byte for every eight), then those bytes.
-    changes: Vec<u8>,
 }
 
 /// How many streams there may be before both sides start afresh.
@@ -64,7 +64,7 @@ struct Stream {
 pub(super) struct Streams {
     streams: Vec<Stream>,
     /// The number of each stream, on the side that sends.
-    numbers: HashMap<NewStream, u32>,
+    numbers: QuickMap<NewStream, u32>,
     /// Of the last frame, in nanoseconds.
     time: u64,
 }
@@ -76,6 +76,7 @@ impl Streams {
             (self.streams, self.numbers) = Default::default();
         }
         let mut streams = Vec::new();
+        let mut changes = Vec::new();
         let frames = events
             .iter()
             .map(|(car, event)| {
@@ -95,10 +96,11 @@ impl Streams {
                 });
                 let stream = &mut self.streams[number as usize];
                 let data = frame.data();
-                let mut changes = vec![0; data.len().div_ceil(8)];
+                let bits = changes.len();
+                changes.resize(bits + data.len().div_ceil(8), 0);
                 for (i, (now, before)) in data.iter().zip(&stream.data).enumerate() {
                     if now != before {
-                        changes[i / 8] |= 1 << (i % 8);
+                        changes[bits + i / 8] |= 1 << (i % 8);
                         changes.push(*now);
                     }
                 }
@@ -106,10 +108,10 @@ impl Streams {
                 let time = timestamp.as_nanos();
                 let step = time.wrapping_sub(self.time) as i64;
                 self.time = time;
-                SentFrame { stream: number, step, changes }
+                SentFrame { stream: number, step }
             })
             .collect();
-        SentFrames { fresh, streams, frames }
+        SentFrames { fresh, streams, frames, changes }
     }
 
     pub(super) fn take(&mut self, sent: SentFrames) -> io::Result<Vec<(CarId, BusEvent)>> {
@@ -120,12 +122,15 @@ impl Streams {
         for what in sent.streams {
             self.streams.push(Stream { what, data: vec![0; usize::from(what.len)] });
         }
-        sent.frames
+        let mut bytes = &sent.changes[..];
+        let events = sent
+            .frames
             .into_iter()
-            .map(|SentFrame { stream, step, changes }| {
+            .map(|SentFrame { stream, step }| {
                 let stream = self.streams.get_mut(stream as usize).ok_or_else(|| bad("its stream is unknown"))?;
                 let len = stream.data.len();
-                let (bits, mut bytes) = changes.split_at_checked(len.div_ceil(8)).ok_or_else(|| bad("too short"))?;
+                let (bits, rest) = bytes.split_at_checked(len.div_ceil(8)).ok_or_else(|| bad("too short"))?;
+                bytes = rest;
                 for i in 0..len {
                     if bits[i / 8] & 1 << (i % 8) != 0 {
                         let (first, rest) = bytes.split_first().ok_or_else(|| bad("too short"))?;
@@ -133,16 +138,17 @@ impl Streams {
                         bytes = rest;
                     }
                 }
-                if !bytes.is_empty() {
-                    return Err(bad("too long"));
-                }
                 self.time = self.time.wrapping_add(step as u64);
                 let NewStream { car, bus, id, kind, origin, .. } = stream.what;
                 let mut frame = CanFrame::zeroed(id, kind, len).map_err(|e| bad(&e.to_string()))?;
                 frame.data_mut().copy_from_slice(&stream.data);
                 Ok((car, BusEvent { timestamp: SimTime::from_nanos(self.time), frame, origin, bus }))
             })
-            .collect()
+            .collect::<io::Result<Vec<_>>>()?;
+        if !bytes.is_empty() {
+            return Err(bad("too long"));
+        }
+        Ok(events)
     }
 }
 
@@ -198,8 +204,9 @@ mod tests {
     #[test]
     fn nonsense_is_refused() {
         let mut client = Streams::default();
-        let unknown = SentFrame { stream: 5, step: 1, changes: vec![0] };
-        assert!(client.take(SentFrames { fresh: false, streams: vec![], frames: vec![unknown] }).is_err());
+        let unknown = SentFrame { stream: 5, step: 1 };
+        let frames = SentFrames { fresh: false, streams: vec![], frames: vec![unknown], changes: vec![0] };
+        assert!(client.take(frames).is_err());
         let what = NewStream {
             car: 1,
             bus: BusId(0),
@@ -209,9 +216,11 @@ mod tests {
             len: 8,
         };
         for changes in [vec![], vec![0b11, 7], vec![0, 7]] {
-            let frame = SentFrame { stream: 0, step: 1, changes };
+            let frame = SentFrame { stream: 0, step: 1 };
             let mut client = Streams::default();
-            assert!(client.take(SentFrames { fresh: false, streams: vec![what], frames: vec![frame] }).is_err());
+            assert!(
+                client.take(SentFrames { fresh: false, streams: vec![what], frames: vec![frame], changes }).is_err()
+            );
         }
     }
 }
