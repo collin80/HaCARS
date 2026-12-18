@@ -578,6 +578,8 @@ fn bandwidth() {
     let Command::Start(begin) = start(Play::Sandbox(MissionCar::Merlin)) else { unreachable!() };
     session.handle(me, Command::Start(Start { traffic: 40, ..begin }));
     let mut out = Vec::new();
+    // As the server sends it, with the cars apart.
+    let mut known = super::cars::Known::default();
     for taps in 1..=6 {
         let ids: Vec<_> = session.world.cars().iter().filter(|c| !c.tapped()).map(|c| c.id).collect();
         if taps > 1 {
@@ -592,7 +594,7 @@ fn bandwidth() {
             out.clear();
             let update = session.update(me).unwrap();
             frames += update.events.len();
-            bytes += postcard::to_stdvec(&update).unwrap().len();
+            bytes += postcard::to_stdvec(&known.pack(update)).unwrap().len();
         }
         println!("{taps} taps: {} kB/s, {frames} frames/s, {:?} of work", bytes / 1000, began.elapsed());
     }
