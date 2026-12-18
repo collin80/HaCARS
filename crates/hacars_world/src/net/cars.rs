@@ -20,6 +20,7 @@ use std::io;
 use serde::{Deserialize, Serialize};
 
 use super::ToClient;
+use super::frames::{SentFrames, Streams};
 use crate::link::Update;
 use crate::sim::world::{CarId, CarLook, CarView, EngineView, HornView, KnockView, Lamps};
 
@@ -136,21 +137,27 @@ struct Remembered {
     numbers: [i64; NUMBERS],
 }
 
-/// What one side of a connection said or heard last about each car that's still there.
-/// Both sides change it in the same way, so a new connection starts with an empty one.
+/// What one side of a connection said or heard last about each car that's still there, and
+/// about the bus traffic. Both sides change it in the same way, so a new connection starts
+/// with an empty one.
 #[derive(Debug, Default)]
-pub(super) struct Known(HashMap<CarId, Remembered>);
+pub(super) struct Known {
+    cars: HashMap<CarId, Remembered>,
+    frames: Streams,
+}
 
 impl Known {
-    /// `update` as it's sent, with its cars apart.
+    /// `update` as it's sent, with its cars and its frames apart.
     pub(super) fn pack(&mut self, mut update: Update) -> ToClient {
         let cars = self.send(&std::mem::take(&mut update.cars));
-        ToClient::Update(Box::new(update), cars)
+        let frames = self.frames.send(&std::mem::take(&mut update.events));
+        ToClient::Update(Box::new(update), cars, frames)
     }
 
     /// The update that was sent, whole again.
-    pub(super) fn unpack(&mut self, mut update: Box<Update>, cars: SentCars) -> io::Result<Update> {
+    pub(super) fn unpack(&mut self, mut update: Box<Update>, cars: SentCars, frames: SentFrames) -> io::Result<Update> {
         update.cars = self.take(cars)?;
+        update.events = self.frames.take(frames)?;
         Ok(*update)
     }
 
@@ -160,7 +167,7 @@ impl Known {
         let sent = cars
             .iter()
             .map(|car| {
-                let known = match self.0.get_mut(&car.id) {
+                let known = match self.cars.get_mut(&car.id) {
                     Some(known) => {
                         let look = changed(&mut known.look, &car.look);
                         let plate = changed(&mut known.plate, &car.plate);
@@ -178,7 +185,7 @@ impl Known {
                             plate: Some(plate.clone()),
                             place: Some(place.clone()),
                         });
-                        self.0.entry(car.id).or_insert(Remembered { look, plate, place, numbers: [0; NUMBERS] })
+                        self.cars.entry(car.id).or_insert(Remembered { look, plate, place, numbers: [0; NUMBERS] })
                     }
                 };
                 let now = count(car);
@@ -193,14 +200,14 @@ impl Known {
             })
             .collect();
         let there: HashSet<CarId> = cars.iter().map(|c| c.id).collect();
-        self.0.retain(|id, _| there.contains(id));
+        self.cars.retain(|id, _| there.contains(id));
         SentCars { details, cars: sent }
     }
 
     /// The cars that were sent, whole again.
     fn take(&mut self, sent: SentCars) -> io::Result<Vec<CarView>> {
         for Details { id, look, plate, place } in sent.details {
-            match self.0.get_mut(&id) {
+            match self.cars.get_mut(&id) {
                 Some(known) => {
                     known.look = look.unwrap_or_else(|| known.look.clone());
                     known.plate = plate.unwrap_or_else(|| known.plate.clone());
@@ -210,7 +217,7 @@ impl Known {
                     let Some(((look, plate), place)) = look.zip(plate).zip(place) else {
                         return Err(io::Error::other(format!("car {id} came without its look, plate or place")));
                     };
-                    self.0.insert(id, Remembered { look, plate, place, numbers: [0; NUMBERS] });
+                    self.cars.insert(id, Remembered { look, plate, place, numbers: [0; NUMBERS] });
                 }
             }
         }
@@ -220,7 +227,7 @@ impl Known {
             .into_iter()
             .map(|SentCar { id, flags, steps }| {
                 let known =
-                    self.0.get_mut(&id).ok_or_else(|| io::Error::other(format!("car {id} came unannounced")))?;
+                    self.cars.get_mut(&id).ok_or_else(|| io::Error::other(format!("car {id} came unannounced")))?;
                 for (i, step) in steps.iter().enumerate() {
                     let number = known.numbers[i].saturating_add(*step);
                     known.numbers[i] = if PERIODS[i] == 0 { number } else { number.rem_euclid(PERIODS[i]) };
@@ -228,7 +235,7 @@ impl Known {
                 Ok(whole(id, flags, known))
             })
             .collect::<io::Result<Vec<_>>>()?;
-        self.0.retain(|id, _| there.contains(id));
+        self.cars.retain(|id, _| there.contains(id));
         Ok(cars)
     }
 }
@@ -367,7 +374,7 @@ mod tests {
         let (_, arrived) = through(&mut server, &mut client, &cars);
         assert_eq!((arrived[0].plate.as_str(), arrived[1].place.as_str()), ("NEW 1", "somewhere else"));
         assert!(same(&cars[2], &arrived[2]), "{:?}\n{:?}", cars[2], arrived[2]);
-        assert!(!server.0.contains_key(&gone.id) && !client.0.contains_key(&gone.id));
+        assert!(!server.cars.contains_key(&gone.id) && !client.cars.contains_key(&gone.id));
         // When it comes back, it comes whole: the same id can be another car in the next game.
         cars.push(CarView { plate: "OTHER".into(), ..gone });
         let (_, arrived) = through(&mut server, &mut client, &cars);

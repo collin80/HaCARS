@@ -276,7 +276,7 @@ pub(super) fn enter(login: &Login, ticket: Option<u64>, seen: u64) -> Result<Ent
 /// The next update, with its cars made whole by what this connection `known`s.
 fn next_update(stream: &mut Incoming, known: &mut Known) -> io::Result<Update> {
     match read_message(stream, MAX_TO_CLIENT)? {
-        ToClient::Update(update, cars) => known.unpack(update, cars),
+        ToClient::Update(update, cars, frames) => known.unpack(update, cars, frames),
         _ => Err(io::Error::other("it said something unexpected")),
     }
 }

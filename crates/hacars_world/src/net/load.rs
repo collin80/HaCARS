@@ -398,10 +398,10 @@ fn play(address: &str, team: usize, client: usize, load: Load, stage: &Stage) ->
     let mut known = Known::default();
     while !stage.over.load(Ordering::Relaxed) {
         let bytes = read_bytes(&mut incoming, MAX_TO_CLIENT)?;
-        let ToClient::Update(update, cars) = parse(&bytes)? else {
+        let ToClient::Update(update, cars, frames) = parse(&bytes)? else {
             return Err(io::Error::other("that's not an update"));
         };
-        let update = known.unpack(update, cars)?;
+        let update = known.unpack(update, cars, frames)?;
         let now = Instant::now();
         if pinged.elapsed() >= PING_EVERY {
             pinged = now;

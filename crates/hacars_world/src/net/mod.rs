@@ -14,6 +14,7 @@ pub mod bridge;
 mod cars;
 pub mod check;
 pub mod client;
+mod frames;
 pub mod load;
 pub mod secure;
 pub mod server;
@@ -33,7 +34,7 @@ pub const PORT: u16 = 7228;
 
 const MAGIC: [u8; 6] = *b"HaCARs";
 /// Goes up whenever a message changes, or anything a message is made of.
-pub const VERSION: u16 = 16;
+pub const VERSION: u16 = 17;
 
 /// The longest messages taken. The save and a replay go up, the traffic comes down.
 const MAX_TO_SERVER: u32 = 8 << 20;
@@ -91,8 +92,8 @@ enum ToClient {
         pass: Option<Pass>,
     },
     Refused(String),
-    /// An update without its cars, which come apart: see [`cars`].
-    Update(Box<Update>, cars::SentCars),
+    /// An update without its cars and frames, which come apart: see [`cars`] and [`frames`].
+    Update(Box<Update>, cars::SentCars, frames::SentFrames),
 }
 
 /// A name fit to be shown: one line, not too long. `None` if nothing is left of it.
