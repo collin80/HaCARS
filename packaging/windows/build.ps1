@@ -22,7 +22,7 @@ function Check([string]$what) {
 $python = $null
 foreach ($candidate in @('py', '-3'), @('python3'), @('python')) {
     $found = try { & $candidate[0] @($candidate | Select-Object -Skip 1) -c 'import sys; print(sys.executable)' 2>$null } catch { $null }
-    if ($LASTEXITCODE -eq 0 -and $found) { $python = "$found".Trim(); break }
+    if ($found -and $LASTEXITCODE -eq 0) { $python = "$found".Trim(); break }
 }
 if (-not $python) { throw 'Install Python 3 first (python.org, or winget install Python.Python.3)' }
 

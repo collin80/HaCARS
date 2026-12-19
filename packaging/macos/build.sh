@@ -94,7 +94,12 @@ codesign --verify --strict --deep "$app"
 
 mkdir -p dist
 dmg=$PWD/dist/$name.dmg
-hdiutil create -quiet -ov -volname "HaCARs $version" -srcfolder "$dir" -fs HFS+ -format UDZO "$dmg"
+# Now and then it fails with "Resource busy", mostly on GitHub's Macs, and works the next time.
+for try in 1 2 3 4 5; do
+    if hdiutil create -quiet -ov -volname "HaCARs $version" -srcfolder "$dir" -fs HFS+ -format UDZO "$dmg"; then break; fi
+    if [[ $try == 5 ]]; then exit 1; fi
+    sleep 10
+done
 if [[ $identity != - ]]; then codesign --sign "$identity" --timestamp "$dmg"; fi
 if [[ -n $notarize ]]; then
     xcrun notarytool submit "$dmg" --keychain-profile "$notarize" --wait

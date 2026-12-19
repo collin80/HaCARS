@@ -47,6 +47,8 @@ For smooth play, use a release build: `cargo run --release -p hacars`. On an M1 
 
 **A release for macOS** comes from `packaging/macos/build.sh`, run on a Mac with Apple Silicon, Rust and Xcode's command line tools. It puts `hacars-<version>-macos-arm64.dmg` in `dist/`: the game as an app to drag onto Applications, with the server and the CLI in a folder beside it, for macOS 14.2 and later. Without an Apple developer certificate, macOS blocks the first start until it's allowed in System Settings > Privacy & Security ("Open Anyway"). With one, `HACARS_SIGN` and `HACARS_NOTARIZE` sign the release and have Apple notarize it; the script says how.
 
+**All three at once** are built on GitHub by `.github/workflows/release.yml`. Pushing a tag that matches the version in `Cargo.toml` (`git tag v0.1.0 && git push origin v0.1.0`) puts them into a draft release, to look at and publish. Started by hand, under Actions > Release > Run workflow, it only builds, and the packages are attached to the run.
+
 On Linux, sound needs the ALSA development files to build: `libasound2-dev` on Debian and Ubuntu, `alsa-lib-devel` on Fedora, `alsa-lib` on Arch.
 
 | Key | Action |

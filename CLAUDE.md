@@ -39,6 +39,8 @@ HACARS_DATA_DIR=/tmp/hacars HACARS_MISSION=a4-getaway HACARS_SHOTS="10,chase,ids
 
 `packaging/linux/build.sh` builds the Linux archive and AppImage in a container (Ubuntu 22.04, because a program needs at least the C library it was built with) and puts them in `dist/`. A release has its assets in one file, `hacars.pak`, next to the program (in a macOS app in `Contents/Resources`); `pack.rs` reads it, and falls back to the loose files. **A new asset has to be listed in `packaging/assets.txt`** (a test checks it). `packaging/windows/build.ps1` builds the Windows ZIP on Windows, with the C runtime built in; `crates/hacars/build.rs` puts the icon into the `.exe`, and a release build of the game has no console window of its own. `packaging/macos/build.sh` builds the macOS disk image on a Mac with Apple Silicon, signed and notarized if it's given a certificate.
 
+`.github/workflows/release.yml` runs all three on GitHub: for a tag `v<version>` into a draft release, or by hand just to build. It takes the Rust version from `packaging/linux/Containerfile`, so change it only there.
+
 ## Architecture
 
 Dependencies go one way: `can_core` (frames, signals, buses, DBC, ISO-TP/UDS) → `vehicle_sim` (a car and its ECUs) → `hacars_world` (traffic, taps, missions, grading) → `hacars` (the game). `hacars_cli` needs only `vehicle_sim`, and `hacars_server` only `hacars_world`. `can_bridge` connects `can_core` buses to SocketCAN for both programs.

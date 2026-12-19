@@ -690,6 +690,10 @@ hacars/
   - The script refuses programs that need libraries a Mac doesn't come with.
   - Signing with a Developer ID and notarizing are in the script (`HACARS_SIGN`, `HACARS_NOTARIZE`), but untried, since there's no certificate yet. Without them, macOS blocks the first start until the player allows it.
   - Not done: Macs with Intel chips.
+- **2026-12-18: releases built on GitHub.** `.github/workflows/release.yml` runs the three packaging scripts on GitHub's computers, all with the Rust version that the Linux container pins.
+  - A tag `v<version>` puts the packages and one list of checksums into a draft release; a person publishes it. A tag that doesn't match `Cargo.toml` is refused before anything is built. Started by hand, it only builds.
+  - Nothing is kept between runs: releases are rare, and a build from nothing is the more honest one.
+  - Not done: signing for macOS there, which needs the certificate in the repository's secrets, and running the tests on GitHub.
 
 ---
 

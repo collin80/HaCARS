@@ -1,0 +1,111 @@
+# Builds the releases for Linux, Windows and macOS with the scripts in packaging/.
+#
+# A tag such as v0.1.0 builds all three and puts them into a draft release, which somebody
+# then looks at and publishes. Started by hand (Actions > Release > Run workflow), it only
+# builds: the packages are with the run, under "Artifacts".
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.versions.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+      # Before anything slow: the packages are named after the version in Cargo.toml.
+      - name: Compare the tag with the version
+        id: versions
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [[ $GITHUB_REF_TYPE == tag && $GITHUB_REF_NAME != "v$version" ]]; then
+              echo "::error::The tag is $GITHUB_REF_NAME, but the version in Cargo.toml is $version."
+              exit 1
+          fi
+          # All three are built with the Rust that the Linux container has.
+          rust=$(sed -n 's/.*--default-toolchain \([0-9.]*\).*/\1/p' packaging/linux/Containerfile)
+          [[ -n $rust ]] || { echo "::error::No Rust version in packaging/linux/Containerfile."; exit 1; }
+          echo "rust=$rust" >> "$GITHUB_OUTPUT"
+          echo "HaCARs $version, built with Rust $rust"
+
+  build:
+    needs: check
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: linux
+            runner: ubuntu-24.04   # the build itself runs in the container, on Ubuntu 22.04
+          - system: windows
+            runner: windows-2025
+          - system: macos
+            runner: macos-26       # Apple Silicon
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      RUSTUP_TOOLCHAIN: ${{ needs.check.outputs.rust }}
+    steps:
+      # Otherwise Windows gets other line endings, and other bytes in its programs and pack.
+      - name: Keep line endings as they are
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        if: matrix.system != 'linux'
+        run: rustup toolchain install ${{ needs.check.outputs.rust }} --profile minimal --no-self-update
+
+      - name: Build for Linux
+        if: matrix.system == 'linux'
+        run: packaging/linux/build.sh
+      - name: Build for Windows
+        if: matrix.system == 'windows'
+        shell: powershell   # Windows' own, as in the script's instructions
+        run: ./packaging/windows/build.ps1
+      - name: Build for macOS
+        if: matrix.system == 'macos'
+        run: packaging/macos/build.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hacars-${{ matrix.system }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0   # they're compressed already
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: hacars-*
+          merge-multiple: true
+      - name: Check the files and put their checksums into one list
+        working-directory: dist
+        run: |
+          cat SHA256SUMS SHA256SUMS-windows SHA256SUMS-macos > all
+          rm SHA256SUMS SHA256SUMS-windows SHA256SUMS-macos
+          mv all SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+          ls -lh
+      - name: Make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+              --title "HaCARs ${GITHUB_REF_NAME#v}" --generate-notes
