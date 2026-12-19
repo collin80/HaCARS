@@ -682,6 +682,8 @@ hacars/
     - *Compression*, measured 2026-12-17 (deflate, one stream per connection): about half the size, at the cost of processor time the Pi doesn't have. Only for a slow network, such as Wi-Fi at an event, and then as an option.
     - *Encrypting and sending* (21 to 40%) is mostly one system call per update, which stays.
     - *"slowed"* shows "?" on the Pi: its kernel has no `get_throttled` where `load.rs` looks. Temperature and clock tell the same for now.
+  - **The Pi 4 with this** (from another computer, 2026-12-17): 16 usual teams, and 32 only just not: 27.2 updates a second, where the test asks for 27.27, at full speed. 8 of the heaviest now with room to spare (29.5 updates a second, 27.8 before); 16 is too many. Network threads: 0.94 cores for 32 usual teams (1.24 before), 0.86 for 8 of the heaviest (1.37). The worlds are the limit now: 2.4 cores in both. At most 62 °C and 1800 MHz. The longest wait is still 145 to 250 ms even for one team, from the link between the two computers.
+  - **Where this was left (2026-12-17):** next could be a `--teams` option for `--measure`, to find the limit between 16 and 32 usual teams (it only doubles) and to measure teams of four that play as usual; then the list above, the worlds first, since they're what limits the Pi.
 
 ---
 
