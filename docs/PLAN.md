@@ -204,6 +204,7 @@ hacars/
 | **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Built; the campaign is still to be played on a Pi* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
 | **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Built 2026-12-15: challenges and points, events on the server, the leaderboard. A trial with people is still to come* | A room of people can compete for an afternoon with nobody looking after the server |
 | **M12** | Horn | Every car has a horn, switched by one bit on its bus (§16). *Built 2026-12-13* | A frame sent by the player honks a car, a van plays *La Cucaracha*, and the Act 2 mission *Honk* can be finished |
+| **M13** | Player vs player | Three modes to try out (§15.4): Lockdown, Marked and Van heist. *Lockdown built 2026-12-18, to be tried by people before the next* | Two teams can play each mode to its end |
 
 **M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
 
@@ -694,6 +695,13 @@ hacars/
   - A tag `v<version>` puts the packages and one list of checksums into a draft release; a person publishes it. A tag that doesn't match `Cargo.toml` is refused before anything is built. Started by hand, it only builds.
   - Nothing is kept between runs: releases are rare, and a build from nothing is the more honest one.
   - Not done: signing for macOS there, which needs the certificate in the repository's secrets, and running the tests on GitHub.
+- **2026-12-18: M13 started: Lockdown** (mode 1 of §15.4). Two teams protect a Lanner each, and then attack a copy of the other's.
+  - There's no shared world yet. Each team has its session, and the two share a `Duel` (`duel.rs`): the clock, the defences, the targets hit. Teams on a server meet in its `Lobby`; practice is against a car with defences chosen at random.
+  - The targets are a mission (`lockdown.ron`) that's only played in a duel, so hints, progress bars and goals are the usual ones. While defending, a team can try them on its own car.
+  - The other team's factory key is known from the start, or a new key would be worth nothing. New workshop codes bring the workshop's tester of Act 3, which gives the new rule away to whoever listens. A signed engine message is new (`hardened_lanner`).
+  - **Balance:** a new key and a patched cluster together can't be beaten, so they cost the whole budget and leave the revs and the door locks open (300 of 550 points). Everything else can be broken, only more slowly. `every_defence_holds_back_what_it_says` plays every set that a team can afford.
+  - Defences are bought, not done by hand over UDS, so nobody can break their own car with them. The check that a defended car still works, which the plan had, isn't needed.
+  - The cars come from seeds that stay on the server, and keys don't follow from what can be seen. `net::VERSION` is 19.
 
 ---
 
@@ -941,13 +949,22 @@ The wait matters: a bus has only a few dozen IDs, so without one, guessing beats
 
 **Steps:** points and limits on one's own computer *(done 2026-12-15)*, then events and players on the server *(done 2026-12-15)*, then the leaderboard *(done 2026-12-15)*, then a trial with a few people.
 
-### 15.4 Later still: a shared world
+### 15.4 M13: Player vs player (planned 2026-12-18)
 
-Players in one city, attacking each other's cars and defending their own. It's planned as a feature after M11, with a design of its own to come. What it adds to M10 and M11:
-- **A world with several sessions.** Each has its own taps, transmitters, driver's seat and car.
-- **No time controls.** One clock for everyone, in real time.
-- **Rules for fairness:** which cars may be attacked, what scores for attacker and defender, how a car recovers, and what stops someone from just flooding a bus for the whole event.
-- **Defences that players can set up,** building on Act 5 (authenticated messages, key changes, updates) and the Merlin's intrusion detection.
+Three modes, each playable by itself, rough at first. People try each one before the next is built, and what's fun decides what becomes of them.
+
+1. *(built)* **Lockdown.** Protect a car on a budget, then attack a copy of the other team's. No shared world. Lanners only at first; generated makes need defences of their own, and follow if it's fun.
+2. **Marked.** Both teams drive one car each in the same city, among traffic that looks alike. Whoever comes within 15 m for 3 s plants a tap (three for each team), which then works at any distance. Forging the enemy's hazards for 3 s scores. Crashes switch them on too, so those don't count, and marking a civilian costs a point.
+3. **Van heist.** Each team has a van at its base. Unlock the enemy's over its bus, take the seat and drive it home. The owners can still hack their own van to find it. A real crash mustn't unlock it, but a forged crash signal does.
+
+In Marked and Van heist an autopilot drives whenever nobody in the team has the wheel, so that one person or a small team can hack. Frames can't brake or steer a car for now.
+
+**What the shared world for 2 and 3 takes:**
+- One session holds the match, and every client belongs to a side. Each side has its own taps, transmitters, driver's seat, signals and score.
+- No time controls: one clock for everyone, in real time.
+- A limit on what each side can send, so that nobody wins by flooding a bus.
+- Updates are filtered by side, and a test searches them for the other side's secrets: which car is theirs, and where their taps are.
+- Times, distances and points in one file, as in Lockdown.
 
 So that it stays possible, M10 keeps three things apart: a **client** (one computer, with its view), a **session** (a player, with their score and taps) and a **world**. At first each session has a world to itself, with any number of clients.
 

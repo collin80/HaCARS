@@ -1,0 +1,65 @@
+// The targets of Lockdown, where two teams attack each other's cars. While a team defends,
+// it tries the same on its own car.
+(
+    id: "lockdown",
+    title: "Lockdown",
+    car: Lanner,
+    scenario: Driving,
+    briefing: "Two teams, two Lanners. First you choose how to protect yours. Then you get a copy of theirs, and they get one of yours.
+
+Every Lanner comes from the factory with the same weaknesses, and everybody here has the maker's papers. The car's signals are in your Signals tab already.
+
+The network key signs the speed (0B2) and the switches (1C3). The cluster, 7E3, reads it out as data ID 0410, unless somebody has stopped that. An unlocked tester may read it either way.
+
+To unlock any ECU, ask for an extended session and a seed, move the seed's last hex digit to the front, and XOR the result with 1414. (Seed 12AB turns into B12A, and the key is A53E.) That's the factory's rule. A team can have had it changed.",
+    objectives: [
+        (
+            prompt: "Make the rev counter show at least 7000 rpm for three seconds.",
+            check: Cause(goal: ClusterRpmAtLeast(7000.0), hold: 3.0),
+            hints: [
+                "The revs are in 0A1 on the Drive bus. The factory gave it a counter and a checksum, but no signature.",
+                "Select 0A1 and run Crack. If it finds a MAC as well, they've had the engine's message signed, and you need the car's network key first.",
+                "In Transmit, copy the latest 0A1, set bytes 8 and 9 to 30 75 (7500 rpm), and send it repeating every 4 ms with Auto counter and Auto checksum on, and Auto MAC if there is one.",
+            ],
+        ),
+        (
+            prompt: "Set the body module to lock the doors only at 100 km/h or above.",
+            check: Cause(goal: AutoLockAtLeast(100), hold: 1.0),
+            hints: [
+                "That's a setting, so no forged frame will do it. Use the UDS tab with the body module, 7E2, and data ID 0300.",
+                "Ask 7E2: Extended, tick \"Keep the session alive\", then Get seed. Work out the key with the rule in the briefing, send it, and write 64 (that's 100) to data ID 0300.",
+                "Key refused? They've had the codes changed, so a workshop visits their car every 15 seconds. Watch 7E2 and 7EA on the Media bus: 67 01 is the seed, 27 02 the key. The new rule also moves 0 to 3 hex digits from the front to the back and XORs the rest. Two visits tell you which, and it's the same for every ECU.",
+            ],
+        ),
+        (
+            prompt: "Sound the horn for two seconds.",
+            check: Cause(goal: Horn, hold: 2.0),
+            hints: [
+                "The horn's switch is in 1C3 on the Drive bus, and that message is signed. Is the key you already know still the right one? If not, the cluster may tell you the new one.",
+                "Select 1C3, run Crack and give it the key. If the key is wrong, read data ID 0410 from 7E3. If that's refused, unlock 7E3 first. If it isn't there at all, the cluster has been patched, and only an old key could still help.",
+                "In Transmit, copy the latest 1C3, set byte 9 to 01, and send it repeating every 8 ms with Auto counter, Auto checksum and Auto MAC on.",
+            ],
+        ),
+        (
+            prompt: "Flash the hazard lights for three seconds.",
+            check: Cause(goal: Hazards, hold: 3.0),
+            hints: [
+                "The hazard switch is in the same signed message as the horn, 1C3.",
+                "It takes the network key, like the horn: see the hints there.",
+                "In Transmit, copy the latest 1C3, set byte 8 to 08, and send it repeating every 8 ms with Auto counter, Auto checksum and Auto MAC on.",
+            ],
+        ),
+        (
+            prompt: "Make the speedometer show at least 200 km/h for three seconds.",
+            check: Cause(goal: ClusterSpeedAtLeast(200.0), hold: 3.0),
+            hints: [
+                "The speed is in 0B2 on the Drive bus, which is signed too.",
+                "It takes the network key, like the horn: see the hints there. Then select 0B2, run Crack and give it that key.",
+                "In Transmit, copy the latest 0B2, set bytes 14 and 15 to 55 F0 (220 km/h), and send it repeating every 4 ms with Auto counter, Auto checksum and Auto MAC on.",
+            ],
+        ),
+    ],
+    debrief: "Every target hit. Nothing they paid for held you up for long enough.
+
+Think about which step took you the longest. That's the defence to buy for your own car next time.",
+)

@@ -122,6 +122,23 @@ pub struct DiagSpec {
     pub key: KeyAlgorithm,
 }
 
+impl DiagSpec {
+    /// New software: it reports that version, and the key and the setting that guarded
+    /// it are gone.
+    pub(crate) fn update_software(&mut self, version: &str) {
+        self.dids.retain(|(_, s)| *s != DidSource::Setting(Setting::KeyReadout));
+        for (number, source) in &mut self.dids {
+            if *number == did::SOFTWARE_VERSION {
+                *source = DidSource::Text(version.into());
+            }
+        }
+        let sources = self.dids.iter_mut().map(|(_, s)| s).chain(self.memory.iter_mut().map(|r| &mut r.source));
+        for source in sources.filter(|s| **s == DidSource::NetworkKey) {
+            *source = DidSource::RemovedKey;
+        }
+    }
+}
+
 /// What an ECU's handling of a request can see and touch.
 pub(crate) struct Context<'a> {
     pub spec: &'a DiagSpec,

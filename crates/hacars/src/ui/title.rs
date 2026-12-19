@@ -3,9 +3,9 @@
 use bevy_egui::egui::{self, Align2, Button, ComboBox, DragValue, Grid, RichText, ScrollArea, Slider, TextEdit, Ui};
 
 use super::badge::{self, Badge};
-use super::event;
 use super::mission::{WELCOME, challenge_list, mission_list, missions_done};
 use super::palette::{DIM, NORMAL, bad};
+use super::{duel, event};
 use crate::game::{Game, Start};
 use crate::mission::data::TimeOfDay;
 use crate::mission::progress::Progress;
@@ -28,6 +28,8 @@ pub enum Page {
     Challenges,
     Load,
     Sandbox,
+    /// Attacking another team's car.
+    Lockdown,
     /// Joining a team on a server.
     Join,
     Credits,
@@ -145,6 +147,7 @@ pub(super) fn title_screen(
                     Page::Challenges => challenges(ui, screen.height(), game, latest, title),
                     Page::Load => load_game(ui, screen.height(), game, title),
                     Page::Sandbox => sandbox(ui, game, title, settings),
+                    Page::Lockdown => duel::page(ui, game),
                     Page::Join => join(ui, game, title, settings),
                     Page::Credits => credits(ui, screen.height()),
                 }
@@ -162,7 +165,7 @@ pub(super) fn title_screen(
 }
 
 /// One entry of a menu.
-fn entry(ui: &mut Ui, text: &str) -> egui::Response {
+pub(super) fn entry(ui: &mut Ui, text: &str) -> egui::Response {
     // The whole menu has to fit into a small window.
     let height = if ui.ctx().viewport_rect().height() < 560.0 { 28.0 } else { 34.0 };
     ui.add_sized([ui.available_width(), height], Button::new(RichText::new(text).size(17.0)))
@@ -181,6 +184,7 @@ fn main_page(ui: &mut Ui, game: &mut Game, in_event: bool, title: &mut TitleStat
         ("Load game", Page::Load),
         ("Challenges", Page::Challenges),
         ("Sandbox", Page::Sandbox),
+        ("Lockdown", Page::Lockdown),
         ("Join a server", Page::Join),
         ("Settings", Page::Main),
         ("Credits", Page::Credits),
@@ -188,7 +192,7 @@ fn main_page(ui: &mut Ui, game: &mut Game, in_event: bool, title: &mut TitleStat
         if page == Page::Load && title.list.is_empty() {
             continue;
         }
-        if in_event && matches!(page, Page::NewGame | Page::Load | Page::Sandbox) {
+        if in_event && matches!(page, Page::NewGame | Page::Load | Page::Sandbox | Page::Lockdown) {
             continue; // the server wouldn't play them
         }
         if page == Page::Join && game.online.on {
@@ -548,17 +552,22 @@ fn ago(seconds: u64) -> String {
 /// Back to the list that what's being played was chosen from.
 fn list_entry(ui: &mut Ui, game: &mut Game) {
     let page = game.list_page();
-    if entry(ui, if page == Page::Challenges { "Challenges" } else { "Missions" }).clicked() {
+    let text = match page {
+        Page::Challenges => "Challenges",
+        Page::Lockdown => "Lockdown",
+        _ => "Missions",
+    };
+    if entry(ui, text).clicked() {
         game.pending = Some(Start::Title(page));
     }
 }
 
 /// What the pause menu offers a team.
 fn team_entries(ui: &mut Ui, game: &mut Game, in_event: bool, ending: &mut bool) {
-    if !game.sandbox() {
+    if !game.sandbox() && !game.lockdown() {
         list_entry(ui, game);
     }
-    if game.slot.is_none() && !in_event && entry(ui, "Save it here too").clicked() {
+    if game.slot.is_none() && !in_event && !game.lockdown() && entry(ui, "Save it here too").clicked() {
         game.keep_copy();
     }
     let label = if *ending { "Really end it for everyone?" } else { "End it for everyone…" };
@@ -612,6 +621,8 @@ pub(super) fn pause_menu(
             DIM,
             if latest.event.is_some() {
                 "The server keeps your team's points."
+            } else if game.lockdown() {
+                "The other team doesn't wait, and nothing of this is saved."
             } else if game.online.on {
                 if game.slot.is_some() {
                     "The team's progress is saved on this computer."

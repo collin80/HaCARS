@@ -15,6 +15,7 @@ use super::{
     Hello, MAX_HELLO, MAX_TO_SERVER, Pass, SILENCE, ToClient, ToServer, UPDATE_EVERY, VERSION, clean_name, greet,
     greeted, read_message, write_message,
 };
+use crate::duel::{Lobby, Rules};
 use crate::event::{Admission, Event, random};
 use crate::link::Link;
 use crate::mission::data::Campaign;
@@ -38,6 +39,8 @@ pub struct Config {
     pub log: bool,
     /// The competition being held here. Without one, anybody can make a team and play anything.
     pub event: Option<Arc<Event>>,
+    /// The numbers for teams that play Lockdown.
+    pub lockdown: Rules,
 }
 
 impl Default for Config {
@@ -49,6 +52,7 @@ impl Default for Config {
             keep_team: Duration::from_secs(4 * 3600),
             log: false,
             event: None,
+            lockdown: Rules::default(),
         }
     }
 }
@@ -95,6 +99,7 @@ struct Shared {
     /// An event's, or new ones every time.
     keys: Keys,
     missions: u64,
+    lobby: Arc<Lobby>,
     stop: AtomicBool,
     state: Mutex<State>,
 }
@@ -126,6 +131,7 @@ impl Server {
         let addr = listener.local_addr()?;
         let keys = config.event.as_ref().map_or_else(Keys::generate, |e| e.keys());
         let shared = Arc::new(Shared {
+            lobby: Arc::new(Lobby::new(config.lockdown.clone())),
             config,
             keys,
             missions: Campaign::fingerprint(),
@@ -426,6 +432,7 @@ fn enter(hello: &Hello, stream: &TcpStream, me: &Connection) -> Result<Entered, 
         }
         let city = event.map_or(City::from(1), |e| e.plan().city);
         let mut session = Session::new(Arc::new(RoadNetwork::new(city)), city, 1, TRAFFIC);
+        session.enter_lobby(Arc::clone(&shared.lobby), &team_name);
         if let Some(event) = event {
             // Only now, or the name of somebody who didn't get in would be taken.
             if event.enroll(&team_name) {

@@ -87,6 +87,8 @@ In parked missions you're in the driver's seat. In the sandbox, **Take the wheel
 
 **Challenges** (title screen) are puzzles for points, in cars of makes you've never met: find a message, define a signal, sound the horn, fool the cluster, work out a workshop's secret. Every tool is there from the start. Hints cost points, and a wrong answer makes you wait before the next try, longer each time. A new round has new makes, so nothing from the last one helps.
 
+**Lockdown** (title screen) is for two teams, or for practising alone. Each gets a Kestrel Lanner and a budget to protect it: a new network key, new workshop codes, a signed engine message and so on, but not all of them. After at most 10 minutes each team gets a copy of the other's car, and has 15 to break into it. To play against somebody, join the same server under two team names (two games on one computer work too, with the server on `localhost`), and choose "Play against another team" in both. The times, prices and points are in `crates/hacars_world/missions/lockdown-rules.ron`; a server takes another such file with `--lockdown <file>`, and practice takes one from `HACARS_LOCKDOWN`. It's a first version, to find out what's fun.
+
 The **tap panel**'s tools unlock as you go:
 
 | Tool | Like | What it does |

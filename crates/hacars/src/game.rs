@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
+use hacars_world::duel::{LOCKDOWN, Opponent, Stage};
 use hacars_world::link::{self, Answer, Command, LinkStatus, News, Play};
 use hacars_world::net::client::Login;
 use hacars_world::session::MissionState;
@@ -50,6 +51,7 @@ impl Plugin for GamePlugin {
         let progress = progress.map(Progress::with_makes).unwrap_or_default();
         let start = match std::env::var("HACARS_MISSION") {
             _ if slot.is_none() => Start::Title(Page::Main),
+            Ok(id) if id == LOCKDOWN => Start::Lockdown(Opponent::Practice),
             Ok(id) if campaign.playable(&id).is_some() => Start::Mission(id),
             _ => Start::Sandbox,
         };
@@ -103,6 +105,7 @@ pub enum Start {
     Mission(String),
     /// Driving around with every tool, no objectives.
     Sandbox,
+    Lockdown(Opponent),
 }
 
 /// The player's side of the mission being played.
@@ -184,8 +187,21 @@ impl Game {
         self.mission().is_some_and(Mission::is_challenge)
     }
 
+    /// Whether two teams are attacking each other's cars.
+    pub fn lockdown(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.state.id == LOCKDOWN)
+    }
+
+    /// Whether what's being played belongs to the campaign.
+    pub fn in_campaign(&self) -> bool {
+        !(self.sandbox() || self.challenge() || self.lockdown())
+    }
+
     /// The page of the title screen where what's being played was chosen.
     pub fn list_page(&self) -> Page {
+        if self.lockdown() {
+            return Page::Lockdown;
+        }
         if self.challenge() { Page::Challenges } else { Page::Missions }
     }
 
@@ -195,7 +211,7 @@ impl Game {
     }
 
     pub fn tools(&self) -> BTreeSet<Tool> {
-        if self.sandbox() || self.challenge() {
+        if !self.in_campaign() {
             return Tool::ALL.into_iter().collect();
         }
         self.progress.tools(&self.campaign, self.active.as_ref().map(|a| a.state.id.as_str()))
@@ -223,11 +239,7 @@ impl Game {
             })
             .map(String::as_str)
             .collect();
-        self.campaign
-            .codex
-            .iter()
-            .filter(|e| self.sandbox() || self.challenge() || open.contains(e.id.as_str()))
-            .collect()
+        self.campaign.codex.iter().filter(|e| !self.in_campaign() || open.contains(e.id.as_str())).collect()
     }
 
     /// Whether something is about to be started.
@@ -381,6 +393,15 @@ impl Game {
                 self.asked = None; // it may have been that
             }
             News::Teammate(what) => self.team_news = Some((what, now + TEAM_NEWS_SECS)),
+            News::Duel(stage) => {
+                self.cues.push(if stage == Stage::Over { Cue::Finished } else { Cue::Solved });
+                self.notice = match stage {
+                    Stage::Waiting => None,
+                    Stage::Defend => Some("There's another team. Protect your car before the time is up.".into()),
+                    Stage::Attack => Some("Now attack: this is a copy of the other team's car.".into()),
+                    Stage::Over => Some("It's over. The mission card has the result.".into()),
+                };
+            }
             News::Finished => {
                 self.cues.push(Cue::Finished);
                 if let Some(active) = &mut self.active {
@@ -622,6 +643,9 @@ fn push_driver_input(sim: Res<Sim>, latest: Res<Latest>, mut seat: ResMut<Driver
 /// Asks the session for what's next. [`follow`] does the rest, once it's there.
 fn ask_to_start(mut game: ResMut<Game>, sim: Res<Sim>, latest: Res<Latest>, mut ui: ResMut<crate::ui::UiState>) {
     let Some(start) = game.pending.take() else { return };
+    if game.lockdown() {
+        game.notice = None; // it was about that
+    }
     if game.online.on {
         match &start {
             // The team's session goes on without us, or hasn't begun.
@@ -647,6 +671,10 @@ fn ask_to_start(mut game: ResMut<Game>, sim: Res<Sim>, latest: Res<Latest>, mut 
     let (play, traffic) = match &start {
         Start::Title(_) => (Play::Nothing, TRAFFIC),
         Start::Sandbox => (Play::Sandbox(game.car), game.free_traffic),
+        Start::Lockdown(against) => {
+            game.close(); // it has nothing to do with any save
+            (Play::Lockdown(*against), TRAFFIC)
+        }
         Start::Mission(id) => {
             if game.campaign.playable(id).is_none() {
                 return;
@@ -711,6 +739,7 @@ pub fn follow(
             game.car = *car;
             None
         }
+        Play::Lockdown(_) => game.campaign.playable(LOCKDOWN).map(ActiveMission::new),
         Play::Nothing => None,
     };
     if game.at_title {

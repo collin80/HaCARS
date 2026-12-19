@@ -411,6 +411,8 @@ pub struct Campaign {
     /// Missions for points. They aren't part of the story, and all of them are open. No
     /// answer is in their file: it comes from the car, which is another in every round.
     pub challenges: Vec<Mission>,
+    /// The targets two teams have in a [`duel`](crate::duel). It's never played by itself.
+    pub lockdown: Mission,
     pub codex: Vec<CodexEntry>,
 }
 
@@ -423,6 +425,7 @@ const ACT_FILES: [(&str, &str); 6] = [
     ("act5.ron", include_str!("../../missions/act5.ron")),
 ];
 const CHALLENGE_FILE: &str = include_str!("../../missions/challenges.ron");
+const LOCKDOWN_FILE: &str = include_str!("../../missions/lockdown.ron");
 const CODEX_FILE: &str = include_str!("../../missions/codex.ron");
 
 /// The hints of challenges, by ID and objective. They cost points, so no program has them:
@@ -456,7 +459,7 @@ impl Campaign {
     /// A number that's different when anything in the mission files is. Two games that
     /// play together need the same files.
     pub fn fingerprint() -> u64 {
-        let texts = ACT_FILES.iter().map(|(_, text)| *text).chain([CHALLENGE_FILE, CODEX_FILE]);
+        let texts = ACT_FILES.iter().map(|(_, text)| *text).chain([CHALLENGE_FILE, LOCKDOWN_FILE, CODEX_FILE]);
         // FNV-1a
         texts.flat_map(str::bytes).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
     }
@@ -469,7 +472,8 @@ impl Campaign {
             .collect::<Result<Vec<_>, _>>()?;
         let codex = ron::from_str(CODEX_FILE).map_err(|e| format!("codex.ron: {e}"))?;
         let challenges = ron::from_str(CHALLENGE_FILE).map_err(|e| format!("challenges.ron: {e}"))?;
-        let campaign = Self { acts, challenges, codex };
+        let lockdown = ron::from_str(LOCKDOWN_FILE).map_err(|e| format!("lockdown.ron: {e}"))?;
+        let campaign = Self { acts, challenges, lockdown, codex };
         campaign.validate()?;
         Ok(campaign)
     }
@@ -482,9 +486,9 @@ impl Campaign {
         self.missions().find(|(_, m)| m.id == id)
     }
 
-    /// A mission or a challenge.
+    /// A mission, a challenge or the one for duels.
     pub fn playable(&self, id: &str) -> Option<&Mission> {
-        self.mission(id).map(|(_, m)| m).or_else(|| self.challenges.iter().find(|m| m.id == id))
+        self.mission(id).map(|(_, m)| m).or_else(|| self.challenges.iter().chain([&self.lockdown]).find(|m| m.id == id))
     }
 
     pub fn codex_entry(&self, id: &str) -> Option<&CodexEntry> {
@@ -505,7 +509,7 @@ impl Campaign {
     /// Catches typos in mission files: unknown signals, Codex entries or choices, duplicates.
     fn validate(&self) -> Result<(), String> {
         let mut ids = std::collections::BTreeSet::new();
-        for m in self.missions().map(|(_, m)| m).chain(&self.challenges) {
+        for m in self.missions().map(|(_, m)| m).chain(&self.challenges).chain([&self.lockdown]) {
             if !ids.insert(&m.id) {
                 return Err(format!("duplicate mission id {}", m.id));
             }
@@ -588,7 +592,7 @@ mod tests {
         c.add_hints(&test_hints()).unwrap();
         assert!(c.acts.len() >= 2);
         assert!(c.missions().all(|(_, m)| !m.is_challenge()) && c.challenges.iter().all(Mission::is_challenge));
-        for m in c.missions().map(|(_, m)| m).chain(&c.challenges) {
+        for m in c.missions().map(|(_, m)| m).chain(&c.challenges).chain([&c.lockdown]) {
             assert!(m.objectives.iter().all(|o| !o.prompt.contains('→')) && !m.briefing.contains('→'), "{}", m.id);
             assert!(!m.objectives.is_empty(), "{} has no objectives", m.id);
             for o in &m.objectives {

@@ -17,6 +17,7 @@ use can_bridge::BridgeStats;
 use can_core::{BusEvent, BusId, CanFrame, SimTime};
 use vehicle_sim::DriverInput;
 
+use crate::duel::{DuelCommand, DuelInfo, Opponent, Stage};
 use crate::event::{EventInfo, Rank};
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::session::{Failure, MissionState, SimControl};
@@ -102,6 +103,7 @@ pub enum Command {
     },
     /// Rename a tap, or write something about it.
     NoteTap(CarId, TapNote),
+    Duel(DuelCommand),
 }
 
 /// What to play next, in which city.
@@ -124,6 +126,8 @@ pub enum Play {
     /// Every tool and any car, with no objectives.
     Sandbox(MissionCar),
     Mission(String),
+    /// Two teams protect a car each, and then attack the other's.
+    Lockdown(Opponent),
 }
 
 /// A change to the time controls.
@@ -194,6 +198,8 @@ pub enum News {
     Refused(String),
     /// What somebody else in the team did.
     Teammate(String),
+    /// A game of Lockdown has got this far.
+    Duel(Stage),
 }
 
 /// Somebody connected to the session.
@@ -279,6 +285,8 @@ pub struct Update {
     pub flees_at: Option<SimTime>,
     /// `None` in the sandbox.
     pub mission: Option<MissionState>,
+    /// How it stands between the two teams in a [`Play::Lockdown`].
+    pub duel: Option<DuelInfo>,
     /// The competition that this is part of.
     pub event: Option<EventInfo>,
     /// Its leaderboard, only when that has changed.

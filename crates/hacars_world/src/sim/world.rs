@@ -987,9 +987,22 @@ impl World {
     }
 
     fn vehicle_for(&self, car: &Car) -> Vehicle {
+        self.vehicle_with(car, car.look.layout(&self.makes[car.make]).clone())
+    }
+
+    /// Gives the viewed car another layout of its make. It's a new car then, so only
+    /// before the first step.
+    pub fn refit(&mut self, layout: VehicleLayout) {
+        let Some(i) = self.cars.iter().position(|c| Some(c.id) == self.active) else { return };
+        let vehicle = self.vehicle_with(&self.cars[i], layout);
+        if let Some(full) = self.cars[i].full.take() {
+            self.cars[i].full = Some(FullCar::new(vehicle, full.driver));
+        }
+    }
+
+    fn vehicle_with(&self, car: &Car, layout: VehicleLayout) -> Vehicle {
         let config =
             VehicleConfig { seed: car.seed, odometer_km: car.odometer_km, start: self.now, ..Default::default() };
-        let layout = car.look.layout(&self.makes[car.make]).clone();
         Vehicle::new(layout, config).expect("every make's layouts are valid")
     }
 

@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 use can_core::auth::complete_freshness;
-use can_core::uds::{FUNCTIONAL_ID, did};
+use can_core::uds::FUNCTIONAL_ID;
 use can_core::{Bus, BusEvent, BusId, CanFrame, CanId, MacKey, NodeId, RollingCounter, SimTime};
 
-use crate::diag::{Context, DiagServer, DidSource, KeyRefusals, Routine, Setting};
+use crate::diag::{Context, DiagServer, KeyRefusals, Routine, Setting};
 use crate::diag_router::DiagRouter;
 use crate::dynamics::{self, Ground, VehicleParams};
 use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
@@ -281,7 +281,12 @@ impl Vehicle {
     /// the real senders are, or after a forgery that ran ahead they'd go on
     /// refusing the real messages.
     fn rotate_network_key(&mut self) {
-        let key = std::mem::replace(&mut self.key, draw_key(&mut self.key_rng));
+        let key = draw_key(&mut self.key_rng);
+        self.change_network_key(key);
+    }
+
+    fn change_network_key(&mut self, key: MacKey) {
+        let key = std::mem::replace(&mut self.key, key);
         if self.retired_keys.len() == MAX_RETIRED_KEYS {
             self.retired_keys.remove(0);
         }
@@ -295,20 +300,22 @@ impl Vehicle {
         }
     }
 
-    /// Switches ECU `index` of `layout.diag` to new software: it reports the new
-    /// version, and the key and the setting that guarded it are gone.
+    /// What happened to it before the first step: it was given these network keys, one after
+    /// the other, and perhaps the way to read them was closed. `dice` decides the seeds its
+    /// ECUs will ask testers with.
+    pub fn service(&mut self, keys: &[[u8; 16]], close_readout: bool, dice: u64) {
+        for &key in keys {
+            self.change_network_key(MacKey::new(key));
+        }
+        if close_readout {
+            self.ecus[EcuKind::Cluster.index()].set_setting(Setting::KeyReadout, 0);
+        }
+        self.diag_rng = SimRng::new(dice);
+    }
+
+    /// Switches ECU `index` of `layout.diag` to new software.
     fn install_update(&mut self, index: usize, version: String) {
-        let spec = &mut self.layout.diag[index];
-        spec.dids.retain(|(_, s)| *s != DidSource::Setting(Setting::KeyReadout));
-        for (number, source) in &mut spec.dids {
-            if *number == did::SOFTWARE_VERSION {
-                *source = DidSource::Text(version.clone());
-            }
-        }
-        let sources = spec.dids.iter_mut().map(|(_, s)| s).chain(spec.memory.iter_mut().map(|r| &mut r.source));
-        for source in sources.filter(|s| **s == DidSource::NetworkKey) {
-            *source = DidSource::RemovedKey;
-        }
+        self.layout.diag[index].update_software(&version);
         self.stats.key_refusals = KeyRefusals::default();
         self.stats.updates_installed += 1;
     }

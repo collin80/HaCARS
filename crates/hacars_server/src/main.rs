@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hacars_world::duel::Rules;
 use hacars_world::event::{Event, Phase};
 use hacars_world::net::PORT;
 use hacars_world::net::load::{Health, Load, Measured, measure, measure_remote, serve_health};
@@ -31,6 +32,8 @@ OPTIONS:
                           file. The standings are kept next to it
         --web <PORT>      Show the event's leaderboard as a web page on this port, for a
                           projector or a phone
+        --lockdown <FILE> Other times, prices and points for teams that play Lockdown against
+                          each other (see crates/hacars_world/missions/lockdown-rules.ron)
         --measure         Don't serve anybody. Find out how many teams this computer can
                           take, with clients of its own. It takes a few minutes
         --measure <HOST>  The same for the server on another computer, which has to be
@@ -99,6 +102,9 @@ fn parse_args(it: impl Iterator<Item = String>) -> Result<Option<Args>, String> 
             "--clients" => args.config.max_clients = number("--clients", it.next())?,
             "--teams" => args.config.max_teams = number("--teams", it.next())?,
             "--event" => args.event = Some(it.next().ok_or("--event needs a file")?.into()),
+            "--lockdown" => {
+                args.config.lockdown = Rules::open(it.next().ok_or("--lockdown needs a file")?.as_ref())?;
+            }
             "--web" => args.web = Some(number("--web", it.next())?),
             "--measure" => args.mode = Mode::Measure(it.next_if(|a| !a.starts_with('-'))),
             "--measured" => args.mode = Mode::Measured,
@@ -252,6 +258,7 @@ fn be_measured(args: &Args) -> std::io::Result<()> {
         keep_team: Duration::ZERO,
         log: false,
         event: None,
+        ..Config::default()
     };
     let health = args.port.checked_add(1).ok_or_else(|| std::io::Error::other("--port has no port after it"))?;
     serve_health(listen(args, health)?)?;

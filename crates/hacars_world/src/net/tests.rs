@@ -641,3 +641,28 @@ fn client_vcan() {
     assert_eq!(injected, 1000);
     assert!(engine.len() > 380 && at(0.05) > 6.0 && at(0.95) < 14.0, "10 ms apart, as on the bus");
 }
+
+/// Two teams on one server find each other, protect their cars and change over.
+#[test]
+fn two_teams_play_lockdown() {
+    use crate::duel::{Defence, DuelCommand, Opponent, Stage};
+    let server = server(Config::default());
+    let (ann, ben) = (join(&server, "Ann", "Red"), join(&server, "Ben", "Blue"));
+    let at = |link: &NetLink, stage: Stage| {
+        wait(link, "the next stage", |u| u.duel.as_ref().is_some_and(|d| d.stage == stage) && u.active.is_some())
+    };
+    ann.send(start(Play::Lockdown(Opponent::Team)));
+    at(&ann, Stage::Waiting);
+    ben.send(start(Play::Lockdown(Opponent::Team)));
+    assert_eq!(at(&ann, Stage::Defend).duel.unwrap().opponent.as_deref(), Some("Blue"));
+    assert_eq!(at(&ben, Stage::Defend).duel.unwrap().opponent.as_deref(), Some("Red"));
+    ann.send(Command::Duel(DuelCommand::Protect(vec![Defence::NewKey])));
+    wait(&ann, "the new key", |u| u.duel.as_ref().is_some_and(|d| d.ours == [Defence::NewKey]));
+    for link in [&ann, &ben] {
+        link.send(Command::Duel(DuelCommand::Ready(true)));
+    }
+    assert!(at(&ben, Stage::Attack).duel.unwrap().known_key.is_some());
+    at(&ann, Stage::Attack);
+    let too_many = Command::Duel(DuelCommand::Protect(vec![Defence::NewKey; 1000]));
+    assert!(check(&mut too_many.clone()).is_err());
+}

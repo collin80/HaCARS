@@ -16,6 +16,7 @@
 
 mod badge;
 mod diag;
+mod duel;
 mod event;
 mod faces;
 pub mod fleet;
@@ -465,7 +466,7 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bo
         }
         let campaign = !game.sandbox();
         let list = if game.challenge() { "Challenges" } else { "Missions" };
-        if campaign && ui.button(list).clicked() {
+        if campaign && !game.lockdown() && ui.button(list).clicked() {
             game.show_missions = !game.show_missions;
         }
         if latest.event.is_some() && ui.button("Leaderboard").clicked() {
@@ -474,10 +475,7 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bo
         if ui.button("Codex").on_hover_text("Everything you've learned, with real-world commands").clicked() {
             game.show_codex = !game.show_codex;
         }
-        if campaign
-            && !game.challenge()
-            && ui.button("Story").on_hover_text("What people have told you so far").clicked()
-        {
+        if game.in_campaign() && ui.button("Story").on_hover_text("What people have told you so far").clicked() {
             game.show_story = !game.show_story;
         }
         if ui.button("Settings").clicked() {
@@ -487,6 +485,9 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bo
             Some(m) => ui.label(RichText::new(&m.title).strong()),
             None => ui.weak("Sandbox"),
         };
+        if let Some(duel) = &latest.duel {
+            ui.colored_label(warn(), duel::clock(duel));
+        }
         ui.separator();
         ui.monospace(format!("{:>8.2} s", latest.car.now.as_secs_f64())).on_hover_text("Simulation time");
         let label = if c.paused { "▶ Run" } else { "⏸ Pause" };

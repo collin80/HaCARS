@@ -8,7 +8,7 @@
 //! Each `;`-separated shot is `seconds,camera,tab,path`, where `camera` is
 //! chase, orbit or overview, and `tab` is ids, log, diff, bits, signals or
 //! plot, or `codex`, `settings`, `story`, `ending`, `act` (the end of the mission's act) or `menu` (opens that window) or `debrief` (completes the mission).
-//! `title`, `new`, `missions`, `load`, `sandbox`, `join` and `credits` go to the title screen and that page of it;
+//! `title`, `new`, `missions`, `load`, `sandbox`, `lockdown`, `join` and `credits` go to the title screen and that page of it;
 //! `continue` then goes on with the last save, and `elsewhere` starts the sandbox in the next city.
 //! `ranking` opens the leaderboard, if it's an event's.
 //! The game exits one second after the last shot.
@@ -19,7 +19,8 @@
 //! has another size: what a tiny picture still takes isn't the graphics chip's doing.
 //!
 //! Also handy for checks:
-//! - `HACARS_MISSION=a1-speed` starts that mission (see `game.rs`);
+//! - `HACARS_MISSION=a1-speed` starts that mission (see `game.rs`), `lockdown` a duel for
+//!   practice and with `--connect` `lockdown-team` one against the next team there;
 //! - `HACARS_DRAFT="1A4,7,16,be,u,0.01,0"` fills the signal editor with
 //!   `id,start,length,le|be,u|s,scale,offset`;
 //! - `HACARS_CODEX=isotp` selects that entry for `codex` shots;
@@ -495,6 +496,7 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "load" => View::Title(Page::Load),
                     "sandbox" => View::Title(Page::Sandbox),
                     "credits" => View::Title(Page::Credits),
+                    "lockdown" => View::Title(Page::Lockdown),
                     "join" => View::Title(Page::Join),
                     "continue" => View::Continue,
                     "elsewhere" => View::Elsewhere,

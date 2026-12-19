@@ -5,7 +5,8 @@ use hacars_world::event::{EventInfo, Phase};
 
 use super::fleet::{TapNotes, describe as describe_car};
 use super::story::{choice, story};
-use super::{DIM, Tab, UiState, bad, good, lessons, warn};
+use super::{DIM, Tab, UiState, bad, duel, good, lessons, warn};
+use hacars_world::duel::{LOCKDOWN, Stage};
 use hacars_world::link::Answer;
 use hacars_world::session::Failure;
 
@@ -56,10 +57,14 @@ pub(super) fn mission_card(
     // The objective to do next, and whether it's below what can be seen.
     let next = active.done.iter().position(|d| !d);
     let mut below = false;
+    let over = latest.duel.as_ref().is_some_and(|d| d.stage == Stage::Over);
     let scroll_to_task = std::mem::take(&mut state.show_task);
     // A scroll bar that's always there shows that there's more to read.
     ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
     let card = egui::ScrollArea::vertical().max_height(height - title - 8.0).auto_shrink(false).show(ui, |ui| {
+        if let Some(duel) = &latest.duel {
+            duel::panel(ui, duel, game);
+        }
         if !mission.intro.is_empty() {
             egui::CollapsingHeader::new("Story").id_salt(("story", &mission.id)).default_open(true).show(ui, |ui| {
                 story(ui, &game.progress, &mission.intro);
@@ -121,6 +126,9 @@ pub(super) fn mission_card(
                     ui.colored_label(warn(), RichText::new(format!("{}.", i + 1)).strong());
                 }
                 ui.label(RichText::new(&objective.prompt).strong());
+                if let Some(points) = latest.duel.as_ref().and_then(|d| d.points.get(i)) {
+                    ui.weak(format!("{points} points"));
+                }
             });
             if next == Some(i) {
                 // The answer goes on the line after it.
@@ -293,7 +301,7 @@ pub(super) fn mission_card(
             });
         }
     });
-    if let Some(i) = next.filter(|_| below && active.failed.is_none()) {
+    if let Some(i) = next.filter(|_| below && active.failed.is_none() && !over) {
         // Over the bottom of the briefing, so the layout stays the same when it goes.
         let mut strip = card.inner_rect;
         strip.set_top(strip.bottom() - 24.0);
@@ -329,6 +337,8 @@ pub(super) fn mission_card(
 fn finished_text(mission: &Mission, sheet: &Sheet) -> String {
     if mission.is_challenge() {
         format!("Challenge solved: {} points", sheet.worth(mission))
+    } else if mission.id == LOCKDOWN {
+        "Every target hit!".into()
     } else {
         "Mission complete!".into()
     }
@@ -565,7 +575,7 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
                     close = true;
                 }
                 let list = if mission.is_challenge() { "Challenges" } else { "Mission list" };
-                if ui.button(list).clicked() {
+                if mission.id != LOCKDOWN && ui.button(list).clicked() {
                     close = true;
                     game.show_missions = true;
                 }

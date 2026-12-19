@@ -16,6 +16,7 @@ use can_core::{BusEvent, BusId, CanFrame, CanId, NodeId, SimTime};
 use vehicle_sim::lanner::{CLUSTER_FIRMWARE, cluster_update};
 use vehicle_sim::{DriverInput, VehicleOutputs, VehicleState};
 
+use crate::duel::{self, DuelCommand, LOCKDOWN, Lobby, Opponent, Stage};
 use crate::event::{Event, Phase};
 use crate::link::{
     Answer, ClientId, ClientInfo, Command, DiagCommand, News, Notebook, Play, Seat, Start, TapInfo, TapNote,
@@ -23,7 +24,7 @@ use crate::link::{
 };
 use crate::mission::data::{Campaign, Check, Choice, Goal, Mission, semantic};
 use crate::mission::grade::{self, Verdict};
-use crate::mission::progress::PlayerSignal;
+use crate::mission::progress::{PlayerSignal, Progress};
 use crate::mission::score::Sheet;
 use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
@@ -230,6 +231,10 @@ pub struct Session {
     began: u64,
     /// The competition this is part of, and as which player.
     event: Option<(Arc<Event>, String)>,
+    /// Where the other teams on this server are, and what they know this one as.
+    lobby: Option<(Arc<Lobby>, String)>,
+    /// The place in a game of Lockdown, and the stage of it that's being played.
+    duel: Option<(duel::Seat, Stage)>,
 }
 
 impl Session {
@@ -260,7 +265,14 @@ impl Session {
             gone: 0,
             began: 0,
             event: None,
+            lobby: None,
+            duel: None,
         }
+    }
+
+    /// Lets this team, by its name, play against the others on its server.
+    pub fn enter_lobby(&mut self, lobby: Arc<Lobby>, team: &str) {
+        self.lobby = Some((lobby, team.into()));
     }
 
     /// Makes this the session of a player in a competition, and takes up what they have
@@ -289,7 +301,7 @@ impl Session {
                 Phase::Open(_) => {}
             }
         } else if start.play != Play::Nothing {
-            return Err("There's no sandbox in an event.".into());
+            return Err("An event has only challenges.".into());
         }
         let progress = self.notebook.progress.clone();
         // Another try has other traffic and other random numbers, so that nothing an ECU
@@ -304,6 +316,7 @@ impl Session {
     /// Whether answers, hints and goals count now. Outside of events they always do.
     fn is_open(&self) -> bool {
         self.event.as_ref().is_none_or(|(event, _)| event.is_open())
+            && self.duel.as_ref().is_none_or(|(_, stage)| *stage != Stage::Over)
     }
 
     /// Gives the event what has changed.
@@ -516,6 +529,7 @@ impl Session {
                     self.world.inject(car, bus, frame, NodeId::EXTERNAL);
                 }
             }
+            Command::Duel(command) => self.duel_command(from, command),
             Command::Answer { objective, answer } => self.answer(from, objective, answer),
             Command::Hint(objective) => self.hint(from, objective),
             Command::KeepSignal(_) if self.notebook.progress.signals.len() >= MAX_SIGNALS => {
@@ -659,6 +673,7 @@ impl Session {
             roster: world.roster().to_vec(),
             flees_at: self.flees_at,
             mission: self.mission.clone(),
+            duel: self.duel.as_ref().map(|(seat, _)| seat.info()),
             event: self.event.as_ref().map(|(event, player)| event.info(player)),
             ranking,
             control: self.control.clone(),
@@ -722,18 +737,32 @@ impl Session {
                 None,
             ),
             Play::Mission(id) => {
-                let Some(m) = self.campaign.playable(id) else { return };
+                let Some(m) = self.campaign.playable(id).filter(|m| m.id != LOCKDOWN) else { return };
                 let state = MissionState::new(m);
                 (Some(m.setup(start.traffic, makes_seed)), Some(state))
             }
+            Play::Lockdown(against) => return self.start_duel(from, *against, start.city),
         };
+        self.duel = None;
         let net =
             if start.city == self.city { Arc::clone(&self.world.net) } else { Arc::new(RoadNetwork::new(start.city)) };
-        self.city = start.city;
-        self.world = match setup {
+        let world = match setup {
             Some(setup) => setup.build(&net, start.seed),
             None => World::new(net, start.seed, start.traffic),
         };
+        self.enter_world(start, world, mission);
+        self.started_by = Some(from);
+        let what = match (&self.play, self.definition()) {
+            (Play::Mission(_), Some(m)) => format!("started \u{201c}{}\u{201d}", m.title),
+            (Play::Sandbox(_), _) => "opened the sandbox".into(),
+            _ => "ended the game".into(),
+        };
+        self.tell_others(from, &what);
+    }
+
+    /// Puts everybody into a fresh world.
+    fn enter_world(&mut self, start: Start, world: World, mission: Option<MissionState>) {
+        (self.city, self.world) = (start.city, world);
         if mission.is_none() {
             self.world.unlock_all(); // sandbox: the red hatchback is just a car
         }
@@ -771,13 +800,99 @@ impl Session {
         self.taps_named = 0;
         self.name_taps();
         self.run += 1;
-        let what = match (&start.play, self.definition()) {
-            (Play::Mission(_), Some(m)) => format!("started \u{201c}{}\u{201d}", m.title),
-            (Play::Sandbox(_), _) => "opened the sandbox".into(),
-            _ => "ended the game".into(),
+        self.play = start.play;
+    }
+
+    /// Sits down to a game of Lockdown.
+    fn start_duel(&mut self, from: ClientId, against: Opponent, city: City) {
+        let seat = match (against, &self.lobby) {
+            (Opponent::Team, None) => {
+                return self.refuse(from, "To play against another team, both have to join the same server.".into());
+            }
+            (Opponent::Team, Some((lobby, team))) => {
+                self.duel = None; // so that we don't meet ourselves
+                lobby.enter(team)
+            }
+            (Opponent::Practice, Some((lobby, team))) => lobby.practice(team),
+            (Opponent::Practice, None) => match duel::practice_rules() {
+                Ok(rules) => Lobby::new(rules).practice("You"),
+                Err(why) => return self.refuse(from, why),
+            },
         };
-        self.tell_others(from, &what);
-        (self.play, self.started_by) = (start.play, Some(from));
+        let stage = seat.stage();
+        self.duel = Some((seat, stage));
+        (self.mission, self.playing) = (None, false);
+        let progress = Progress { name: "Lockdown".into(), signals: duel::papers(), ..Default::default() }.with_makes();
+        (self.control.paused, self.control.speed) = (false, 1.0);
+        self.enter_duel(Start { city, seed: 0, traffic: TRAFFIC, progress, play: Play::Lockdown(against) });
+        self.started_by = Some(from);
+        self.tell_others(from, "started Lockdown");
+    }
+
+    /// Gets the car that the duel is about now, with the targets as they were.
+    fn enter_duel(&mut self, start: Start) {
+        let Some((seat, _)) = &self.duel else { return };
+        let net =
+            if start.city == self.city { Arc::clone(&self.world.net) } else { Arc::new(RoadNetwork::new(start.city)) };
+        let world = seat.world(&net, self.run);
+        let mut mission = MissionState::new(&self.campaign.lockdown);
+        if let Some(before) = self.mission.take() {
+            (mission.hints, mission.done) = (before.hints, before.done);
+            mission.finished = before.finished;
+        }
+        self.enter_world(start, world, Some(mission));
+    }
+
+    /// The same duel with another car, or the same one as it was.
+    fn change_car(&mut self) {
+        let (city, play, progress) = (self.city, self.play.clone(), self.notebook.progress.clone());
+        self.enter_duel(Start { city, seed: 0, traffic: TRAFFIC, progress, play });
+    }
+
+    /// Forgets which targets have been hit.
+    fn forget_hits(&mut self) {
+        if let Some(mission) = &mut self.mission {
+            mission.done.fill(false);
+            mission.finished = false;
+        }
+    }
+
+    fn duel_command(&mut self, from: ClientId, command: DuelCommand) {
+        self.follow_duel();
+        let Some((seat, _)) = &self.duel else { return };
+        match command {
+            DuelCommand::Protect(defences) => match seat.protect(defences) {
+                Ok(()) => {
+                    self.forget_hits();
+                    self.change_car();
+                    self.tell_others(from, "changed what protects your car");
+                }
+                Err(why) => self.refuse(from, why),
+            },
+            DuelCommand::Ready(ready) => {
+                seat.ready(ready);
+                self.tell_others(from, if ready { "said that you're ready" } else { "said that you aren't ready" });
+            }
+            DuelCommand::FreshCar => {
+                self.change_car();
+                self.tell_others(from, "started over with a fresh car");
+            }
+        }
+    }
+
+    /// Goes along when the duel has moved on, which the other team can bring about too.
+    fn follow_duel(&mut self) {
+        let Some((seat, known)) = &mut self.duel else { return };
+        let stage = seat.stage();
+        if stage == std::mem::replace(known, stage) {
+            return;
+        }
+        if stage == Stage::Attack {
+            self.forget_hits();
+            (self.control.paused, self.control.speed) = (false, 1.0);
+            self.change_car();
+        }
+        self.tell_all(News::Duel(stage));
     }
 
     /// Advances the world by `dt`, and appends the traffic of the tapped cars to `out`.
@@ -937,10 +1052,16 @@ impl Session {
                 Some(News::Wrong)
             }
         };
-        let finished = !active.finished && active.done.iter().all(|&d| d);
+        // A team that breaks into its own car has work to do, not a reason to celebrate.
+        let trying = self.duel.as_ref().is_some_and(|(_, stage)| *stage != Stage::Attack);
+        let finished = !active.finished && active.done.iter().all(|&d| d) && !trying;
+        let hit = active.done[i];
         let id = active.id.clone();
         if let Some(news) = news {
             self.tell_all(news);
+        }
+        if let Some((seat, _)) = self.duel.as_ref().filter(|_| hit) {
+            seat.hit(i);
         }
         if held_against {
             self.mark(|sheet| sheet.wrong = sheet.wrong.saturating_add(1));
@@ -1015,6 +1136,10 @@ impl Session {
             self.mark(|sheet| sheet.solved = Some(sheet.worth(&challenge) + first));
             return self.tell_all(News::Finished);
         }
+        if let Some((seat, _)) = &self.duel {
+            seat.ready(true);
+            return self.tell_all(News::Finished);
+        }
         // Whoever plays it again may decide again.
         let choice = self.definition().and_then(|m| m.choice.as_ref()).map(|c| c.id.clone());
         self.write(|n| {
@@ -1051,6 +1176,7 @@ impl Session {
     pub fn tick(&mut self, dt: Duration) {
         // Pausing the world doesn't pause this, nor makes speeding it up any shorter.
         self.tick_waits(dt);
+        self.follow_duel();
         if self.mission.is_none() || self.control.paused || !self.is_open() {
             return;
         }
@@ -1209,7 +1335,6 @@ mod tests {
     use super::*;
     use crate::event::{Plan, test_plan};
     use crate::mission::data::test_hints;
-    use crate::mission::progress::Progress;
     use crate::sim::scenario::MissionCar;
     use crate::sim::tester::Target;
 
