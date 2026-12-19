@@ -37,7 +37,7 @@ HACARS_DATA_DIR=/tmp/hacars HACARS_MISSION=a4-getaway HACARS_SHOTS="10,chase,ids
 
 ### Releases
 
-`packaging/linux/build.sh` builds the Linux archive and AppImage in a container (Ubuntu 22.04, because a program needs at least the C library it was built with) and puts them in `dist/`. A release has its assets in one file, `hacars.pak`, next to the program; `pack.rs` reads it, and falls back to the loose files. **A new asset has to be listed in `packaging/assets.txt`** (a test checks it). `packaging/windows/build.ps1` builds the Windows ZIP on Windows, with the C runtime built in; `crates/hacars/build.rs` puts the icon into the `.exe`, and a release build of the game has no console window of its own. A macOS package is still to do.
+`packaging/linux/build.sh` builds the Linux archive and AppImage in a container (Ubuntu 22.04, because a program needs at least the C library it was built with) and puts them in `dist/`. A release has its assets in one file, `hacars.pak`, next to the program (in a macOS app in `Contents/Resources`); `pack.rs` reads it, and falls back to the loose files. **A new asset has to be listed in `packaging/assets.txt`** (a test checks it). `packaging/windows/build.ps1` builds the Windows ZIP on Windows, with the C runtime built in; `crates/hacars/build.rs` puts the icon into the `.exe`, and a release build of the game has no console window of its own. `packaging/macos/build.sh` builds the macOS disk image on a Mac with Apple Silicon, signed and notarized if it's given a certificate.
 
 ## Architecture
 

@@ -1,7 +1,7 @@
-//! Where the sounds and pictures come from: in a release, one pack file next to the program.
-//! While developing, the loose files in the source tree.
+//! Where the sounds and pictures come from: in a release, one pack file next to the program
+//! (on macOS, in the app's `Resources`). While developing, the loose files in the source tree.
 //!
-//! The pack is a ZIP, made by `packaging/linux/build.sh` from the files in `packaging/assets.txt`.
+//! The pack is a ZIP, made by `packaging/pack.py` from the files in `packaging/assets.txt`.
 
 use std::fs::File;
 use std::io::Read;
@@ -16,7 +16,7 @@ const PACK: &str = "hacars.pak";
 /// Makes the pack the source of all assets, if there is one. It has to come before
 /// `DefaultPlugins`. A pack that can't be read is no reason not to play.
 pub fn open(app: &mut App) {
-    let Some(path) = beside_program(PACK).filter(|p| p.is_file()) else { return };
+    let Some(path) = pack_places().into_iter().flatten().find(|p| p.is_file()) else { return };
     match read(&path) {
         Ok(root) => {
             let source = AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: root.clone() }));
@@ -31,6 +31,12 @@ pub fn assets_dir() -> String {
     let dir = beside_program("assets").filter(|d| d.is_dir());
     let dir = dir.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"));
     dir.to_string_lossy().into_owned()
+}
+
+/// In a macOS app, only programs may be next to the program, or it can't be signed.
+fn pack_places() -> [Option<PathBuf>; 2] {
+    let resources = cfg!(target_os = "macos").then(|| beside_program("../Resources")).flatten();
+    [beside_program(PACK), resources.map(|r| r.join(PACK))]
 }
 
 fn beside_program(name: &str) -> Option<PathBuf> {

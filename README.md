@@ -45,6 +45,8 @@ For smooth play, use a release build: `cargo run --release -p hacars`. On an M1 
 
 **A release for Windows** comes from `packaging/windows/build.ps1`, run on Windows with Rust's MSVC toolchain and Python. It puts `hacars-<version>-windows-x86_64.zip` in `dist/`: the game, the server and the CLI, for 64-bit Windows 10 and 11, with nothing else to install. It isn't signed yet, so Windows warns before the first start ("More info", then "Run anyway").
 
+**A release for macOS** comes from `packaging/macos/build.sh`, run on a Mac with Apple Silicon, Rust and Xcode's command line tools. It puts `hacars-<version>-macos-arm64.dmg` in `dist/`: the game as an app to drag onto Applications, with the server and the CLI in a folder beside it, for macOS 14.2 and later. Without an Apple developer certificate, macOS blocks the first start until it's allowed in System Settings > Privacy & Security ("Open Anyway"). With one, `HACARS_SIGN` and `HACARS_NOTARIZE` sign the release and have Apple notarize it; the script says how.
+
 On Linux, sound needs the ALSA development files to build: `libasound2-dev` on Debian and Ubuntu, `alsa-lib-devel` on Fedora, `alsa-lib` on Arch.
 
 | Key | Action |
