@@ -204,7 +204,7 @@ hacars/
 | **M10** | Client and server | The simulation runs without the GUI, on the same computer or another (§15.2). *Built; the campaign is still to be played on a Pi* | The campaign can be finished on a laptop with the simulation on a Raspberry Pi |
 | **M11** | Capture the flag | Points, several players on one server, a leaderboard (§15.3). *Built 2026-12-15: challenges and points, events on the server, the leaderboard. A trial with people is still to come* | A room of people can compete for an afternoon with nobody looking after the server |
 | **M12** | Horn | Every car has a horn, switched by one bit on its bus (§16). *Built 2026-12-13* | A frame sent by the player honks a car, a van plays *La Cucaracha*, and the Act 2 mission *Honk* can be finished |
-| **M13** | Player vs player | Three modes to try out (§15.4): Lockdown, Marked and Van heist. *Lockdown built 2026-12-18, to be tried by people before the next* | Two teams can play each mode to its end |
+| **M13** | Player vs player | Two teams steal parked cars from under each other's noses (§15.4). *Heist built 2026-12-20, to be tried by people. It replaced Lockdown (2026-12-18)* | Two teams can play a match to its end |
 
 **M0 → M0.5 → M1 is the critical path**: get real CAN data flowing from a simulated car into both real Linux tools and a Bevy UI early, then build out the tools and missions around it.
 
@@ -709,7 +709,27 @@ hacars/
   - `vehicle_sim/src/lockout.rs`: five kinds of box, from a code of three digits to AES-CMAC with a key that answers anybody. Cars can now have their engine off, which only a lockout does. Everything else is as it was.
   - *Locked Out*, six missions between Acts 2 and 3, as an interlude, so that the numbers of the acts in texts and saves stay true. It comes that early so that Python is there for Acts 3 to 5. Two challenges for points: *Immobile* and *Keep talking*.
   - **Licence:** RustPython can't be built without `malachite`, which is LGPL 3.0 only. `NOTICE.md` and `THIRD-PARTY.txt` say what that means. **Open:** whether that's acceptable, above all for commercial agreements.
-  - **Open:** lockouts in Lockdown, as a defence. `send_periodic` in the `can` module. Building a release with it for Windows and macOS.
+  - **Open:** `send_periodic` in the `can` module. Building a release with it for Windows and macOS.
+- **2026-12-20: Heist instead of Lockdown.** Buying defences and then attacking a copy of a car wasn't fun, so Lockdown is gone, with its mission, its rules and the hardened Lanner. Now both teams are in one city and steal parked cars.
+  - The shared world of §15.4 exists: `heist.rs` has a `Match` with the world, and a `Seat` for each team's session. Taps, transmitters and score are each team's own, and each can send 500 frames a second per bus.
+  - Car parks (`sim/lots.rs`) are new, eight in a city, and only in cities made for a heist. The two that are furthest apart are the bases. Traffic flows as well with the parked cars as without.
+  - Each car's make, lockout and assistant come from a secret of the match, so nothing learnt from one car opens the next.
+  - Sabotage: eight bytes FF lock a lockout again, but not in the first 20 s after its release, so that the thief has a chance. The parking assistant takes orders for wheel, throttle and brake. The driver's brake beats its throttle, and standing still for 5 s to search the car throws the other team's tap out.
+  - A tap is exclusive until its team has driven the car. An empty car can be stolen from the thieves.
+  - A player can drive one car and listen to another. `net::VERSION` is 21.
+  - The ring around a selected car floats half a metre up, since pavements and ramps covered parts of it.
+  - **Open:** nobody has played it yet, so times and points are guesses. Teams of several people have one van between them.
+- **2026-12-20: Ultra graphics** (`shine.rs`). Physically based paint with a clear coat, glass, chrome and water, which reflect the real surroundings.
+  - A camera at the car on camera films one side of a cube in each picture (256 pixels wide), and Bevy filters it for rough surfaces. So reflections in moving cars are up to six pictures old, and those in other cars and in buildings are seen from this car's place.
+  - The car itself is hidden from that camera, or its paint tinted everything around it. Car bodies are shaded as if slightly domed, because a flat panel reflects a single spot.
+  - Screen-space reflections were the other way. They need deferred rendering without MSAA, and only show what's already in the picture.
+  - Release build, 1920x1080, chase camera, GeForce RTX 4070 Laptop: 101 fps by day and by night, against 176 and 178 on High. Not measured on integrated graphics.
+- **2026-12-20: weather, wet roads and bumps** (`weather.rs`). Clear (4 in 10), cloudy, rain (2 each), sun after rain and mist (1 each), chosen at every start, or fixed in the settings.
+  - It changes the sky, the sun, the fog and the ground, and nothing on any bus. Roads aren't slippery. In rain and mist, cars that aren't really simulated drive with their lights on.
+  - Wet ground is darker, with puddles that are drawn as a map of roughness, spread wider than the asphalt's texture so that nobody sees it repeat. On Ultra they mirror the surroundings, on the other levels they only shine where lights fall on them.
+  - A dark patch lies under each car on wet roads. The reflections are filmed without the car, so the road would mirror the sky there.
+  - Asphalt, paving, gravel and grass have normal maps on Ultra, worked out from their own textures.
+  - **Open:** the sound of rain, splashes, wipers. Cars aren't mirrored in puddles.
 
 ---
 
@@ -957,22 +977,13 @@ The wait matters: a bus has only a few dozen IDs, so without one, guessing beats
 
 **Steps:** points and limits on one's own computer *(done 2026-12-15)*, then events and players on the server *(done 2026-12-15)*, then the leaderboard *(done 2026-12-15)*, then a trial with a few people.
 
-### 15.4 M13: Player vs player (planned 2026-12-18)
+### 15.4 M13: Player vs player (planned 2026-12-18, changed 2026-12-20)
 
-Three modes, each playable by itself, rough at first. People try each one before the next is built, and what's fun decides what becomes of them.
+*(built)* **Heist.** Two teams, one city, twenty parked cars with ignition lockouts. Tap one from within 15 m, defeat its lockout, drive it to the base; harder lockouts are worth more. Cars on their way can be locked again or steered by the other team.
 
-1. *(built)* **Lockdown.** Protect a car on a budget, then attack a copy of the other team's. No shared world. Lanners only at first; generated makes need defences of their own, and follow if it's fun.
-2. **Marked.** Both teams drive one car each in the same city, among traffic that looks alike. Whoever comes within 15 m for 3 s plants a tap (three for each team), which then works at any distance. Forging the enemy's hazards for 3 s scores. Crashes switch them on too, so those don't count, and marking a civilian costs a point.
-3. **Van heist.** Each team has a van at its base. Unlock the enemy's over its bus, take the seat and drive it home. The owners can still hack their own van to find it. A real crash mustn't unlock it, but a forged crash signal does.
+*(dropped)* **Lockdown.** Protect a car on a budget, then attack a copy of the other team's.
 
-In Marked and Van heist an autopilot drives whenever nobody in the team has the wheel, so that one person or a small team can hack. Frames can't brake or steer a car for now.
-
-**What the shared world for 2 and 3 takes:**
-- One session holds the match, and every client belongs to a side. Each side has its own taps, transmitters, driver's seat, signals and score.
-- No time controls: one clock for everyone, in real time.
-- A limit on what each side can send, so that nobody wins by flooding a bus.
-- Updates are filtered by side, and a test searches them for the other side's secrets: which car is theirs, and where their taps are.
-- Times, distances and points in one file, as in Lockdown.
+Not built, and only worth it if people want another mode: **Marked.** Both teams drive one car each among traffic that looks alike. Whoever comes within 15 m for 3 s plants a tap. Forging the enemy's hazards for 3 s scores, and marking a civilian costs a point.
 
 So that it stays possible, M10 keeps three things apart: a **client** (one computer, with its view), a **session** (a player, with their score and taps) and a **world**. At first each session has a world to itself, with any number of clients.
 

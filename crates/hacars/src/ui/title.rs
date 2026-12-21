@@ -5,7 +5,7 @@ use bevy_egui::egui::{self, Align2, Button, ComboBox, DragValue, Grid, RichText,
 use super::badge::{self, Badge};
 use super::mission::{WELCOME, challenge_list, mission_list, missions_done};
 use super::palette::{DIM, NORMAL, bad};
-use super::{duel, event};
+use super::{event, heist};
 use crate::game::{Game, Start};
 use crate::mission::data::TimeOfDay;
 use crate::mission::progress::Progress;
@@ -29,7 +29,7 @@ pub enum Page {
     Load,
     Sandbox,
     /// Attacking another team's car.
-    Lockdown,
+    Heist,
     /// Joining a team on a server.
     Join,
     Credits,
@@ -147,7 +147,7 @@ pub(super) fn title_screen(
                     Page::Challenges => challenges(ui, screen.height(), game, latest, title),
                     Page::Load => load_game(ui, screen.height(), game, title),
                     Page::Sandbox => sandbox(ui, game, title, settings),
-                    Page::Lockdown => duel::page(ui, game),
+                    Page::Heist => heist::page(ui, game),
                     Page::Join => join(ui, game, title, settings),
                     Page::Credits => credits(ui, screen.height()),
                 }
@@ -184,7 +184,7 @@ fn main_page(ui: &mut Ui, game: &mut Game, in_event: bool, title: &mut TitleStat
         ("Load game", Page::Load),
         ("Challenges", Page::Challenges),
         ("Sandbox", Page::Sandbox),
-        ("Lockdown", Page::Lockdown),
+        ("Heist", Page::Heist),
         ("Join a server", Page::Join),
         ("Settings", Page::Main),
         ("Credits", Page::Credits),
@@ -192,7 +192,7 @@ fn main_page(ui: &mut Ui, game: &mut Game, in_event: bool, title: &mut TitleStat
         if page == Page::Load && title.list.is_empty() {
             continue;
         }
-        if in_event && matches!(page, Page::NewGame | Page::Load | Page::Sandbox | Page::Lockdown) {
+        if in_event && matches!(page, Page::NewGame | Page::Load | Page::Sandbox | Page::Heist) {
             continue; // the server wouldn't play them
         }
         if page == Page::Join && game.online.on {
@@ -555,7 +555,7 @@ fn list_entry(ui: &mut Ui, game: &mut Game) {
     let page = game.list_page();
     let text = match page {
         Page::Challenges => "Challenges",
-        Page::Lockdown => "Lockdown",
+        Page::Heist => "Heist",
         _ => "Missions",
     };
     if entry(ui, text).clicked() {
@@ -565,10 +565,10 @@ fn list_entry(ui: &mut Ui, game: &mut Game) {
 
 /// What the pause menu offers a team.
 fn team_entries(ui: &mut Ui, game: &mut Game, in_event: bool, ending: &mut bool) {
-    if !game.sandbox() && !game.lockdown() {
+    if !game.sandbox() && !game.heist {
         list_entry(ui, game);
     }
-    if game.slot.is_none() && !in_event && !game.lockdown() && entry(ui, "Save it here too").clicked() {
+    if game.slot.is_none() && !in_event && !game.heist && entry(ui, "Save it here too").clicked() {
         game.keep_copy();
     }
     let label = if *ending { "Really end it for everyone?" } else { "End it for everyone…" };
@@ -622,7 +622,7 @@ pub(super) fn pause_menu(
             DIM,
             if latest.event.is_some() {
                 "The server keeps your team's points."
-            } else if game.lockdown() {
+            } else if game.heist {
                 "The other team doesn't wait, and nothing of this is saved."
             } else if game.online.on {
                 if game.slot.is_some() {

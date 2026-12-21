@@ -40,6 +40,29 @@ while time.time() < end:
 # bus.send(can.Message(arbitration_id=0x123, data=[1, 2, 3], is_extended_id=False))
 "#;
 
+const HEIST: &str = "heist";
+/// The start of what's needed in a heist: it finds the lockout.
+const HEIST_STARTER: &str = r#"import can
+import time
+
+bus = can.Bus()   # the bus you're looking at
+
+# A lockout says 8 bytes: released (0 or 1), a count, and its question.
+# What else is on these IDs? Listen for two seconds.
+seen = {}
+end = time.time() + 2
+while time.time() < end:
+    message = bus.recv()
+    if 0x290 <= message.arbitration_id < 0x3A0:
+        seen.setdefault(message.arbitration_id, []).append(message.data.hex(" "))
+
+for number, says in sorted(seen.items()):
+    print(f"{number:03X}: {len(says)} times, the last was {says[-1]}")
+
+# Then answer on the next ID up:
+# bus.send(can.Message(arbitration_id=number + 1, data=[0x01, 0x23], is_extended_id=False))
+"#;
+
 pub struct ProgramsPlugin;
 
 impl Plugin for ProgramsPlugin {
@@ -198,8 +221,9 @@ impl Programs {
         self.save();
         self.abandon();
         self.clear();
-        self.name = game.active.as_ref().map_or(SANDBOX, |a| a.state.id.as_str()).to_owned();
-        self.starter = game.mission().and_then(|m| m.script.clone()).unwrap_or_else(|| STARTER.into());
+        let usual = if game.heist { (HEIST, HEIST_STARTER) } else { (SANDBOX, STARTER) };
+        self.name = game.active.as_ref().map_or(usual.0, |a| a.state.id.as_str()).to_owned();
+        self.starter = game.mission().and_then(|m| m.script.clone()).unwrap_or_else(|| usual.1.into());
         self.text = self.read(&self.name).unwrap_or_else(|| self.starter.clone());
         self.saved.clone_from(&self.text);
         (self.previous, self.changed_at) = (None, None);

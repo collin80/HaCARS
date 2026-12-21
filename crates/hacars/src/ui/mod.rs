@@ -16,10 +16,10 @@
 
 mod badge;
 mod diag;
-mod duel;
 mod event;
 mod faces;
 pub mod fleet;
+mod heist;
 mod lessons;
 mod minimap;
 mod mission;
@@ -70,7 +70,10 @@ impl Plugin for UiPlugin {
             .insert_resource(fleet::TapNotes::default())
             .add_systems(Startup, (spawn_ui_camera, badge::load, faces::load))
             .add_systems(Update, (badge::prepare, faces::prepare, minimap::toggle.in_set(FrameSet::Apply)))
-            .add_systems(EguiPrimaryContextPass, (draw_ui, (pins::draw, minimap::draw).chain().after(draw_ui)))
+            .add_systems(
+                EguiPrimaryContextPass,
+                (draw_ui, (pins::draw, heist::marks, minimap::draw).chain().after(draw_ui)),
+            )
             // bevy_egui leaves this order open. When egui's font texture grows or starts again,
             // the new one would reach the graphics chip a frame after it's first used, and for
             // that frame the whole interface is missing: a flash.
@@ -300,7 +303,10 @@ fn draw_ui(
             let card = (height * share).min(most).max(40.0);
             ui.allocate_ui(egui::Vec2::new(ui.available_width(), card), |ui| {
                 ui.set_height(card);
-                mission::mission_card(ui, card, game, state, &capture, &latest, &mut focus, &notes);
+                match &latest.heist {
+                    Some(heist) => heist::panel(ui, heist, &latest, game, &mut focus),
+                    None => mission::mission_card(ui, card, game, state, &capture, &latest, &mut focus, &notes),
+                }
             });
             let (handle, drag) =
                 ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 8.0), egui::Sense::drag());
@@ -360,8 +366,9 @@ fn draw_ui(
     }
 
     // The primer's lessons don't need the pedals.
-    if latest.car.player_driving && game.mission().is_none_or(|m| m.lesson.is_none()) {
-        let (sandbox, lockout) = (game.sandbox(), game.mission().is_some_and(|m| m.lockout.is_some()));
+    if latest.hands().is_some() && game.mission().is_none_or(|m| m.lesson.is_none()) {
+        let ours = latest.heist.as_ref().is_some_and(|h| latest.seat.as_ref().is_some_and(|s| s.car != h.us.van));
+        let (sandbox, lockout) = (game.sandbox(), ours || game.mission().is_some_and(|m| m.lockout.is_some()));
         seat::driver_seat(&ctx, view, &latest, &mut seat, sandbox, lockout, &mut game.requests);
     } else if game.sandbox() {
         seat::take_the_wheel(&ctx, view, &latest, &mut focus, &mut game.requests);
@@ -474,7 +481,7 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bo
         }
         let campaign = !game.sandbox();
         let list = if game.challenge() { "Challenges" } else { "Missions" };
-        if campaign && !game.lockdown() && ui.button(list).clicked() {
+        if campaign && !game.heist && ui.button(list).clicked() {
             game.show_missions = !game.show_missions;
         }
         if latest.event.is_some() && ui.button("Leaderboard").clicked() {
@@ -491,13 +498,16 @@ fn top_bar(ui: &mut Ui, latest: &Latest, game: &mut Game, settings_open: &mut bo
         }
         match game.mission() {
             Some(m) => ui.label(RichText::new(&m.title).strong()),
+            None if game.heist => ui.label(RichText::new("Heist").strong()),
             None => ui.weak("Sandbox"),
         };
-        if let Some(duel) = &latest.duel {
-            ui.colored_label(warn(), duel::clock(duel));
-        }
         ui.separator();
         ui.monospace(format!("{:>8.2} s", latest.car.now.as_secs_f64())).on_hover_text("Simulation time");
+        if let Some(heist) = &latest.heist {
+            // Nobody can stop that one.
+            ui.colored_label(warn(), heist::clock(heist));
+            return;
+        }
         let label = if c.paused { "▶ Run" } else { "⏸ Pause" };
         if ui.button(label).on_hover_text("Space").clicked() {
             commands.push(TimeCommand::TogglePause);
@@ -627,7 +637,9 @@ fn hud(ctx: &egui::Context, top: f32, latest: &Latest, rig: &CameraRig, game: &G
     let area = egui::Area::new("hud".into()).fixed_pos(egui::pos2(12.0, top + 10.0)).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             let tap = latest.active;
-            let Some(view) = latest.watched.and_then(|id| latest.view(id)) else {
+            // In a heist one listens to one car from another. This is about the first.
+            let shown = if latest.heist.is_some() { tap } else { latest.watched };
+            let Some(view) = shown.and_then(|id| latest.view(id)) else {
                 ui.label("No tap. Click a car, then \"Tap its bus\".");
                 ui.small(keys);
                 return;

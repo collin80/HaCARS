@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy_egui::input::EguiWantsInput;
-use hacars_world::duel::{LOCKDOWN, Opponent, Stage};
+use hacars_world::heist::{Opponent, Stage};
 use hacars_world::link::{self, Answer, Command, LinkStatus, News, Play};
 use hacars_world::net::client::Login;
 use hacars_world::session::MissionState;
@@ -51,7 +51,7 @@ impl Plugin for GamePlugin {
         let progress = progress.map(Progress::with_makes).unwrap_or_default();
         let start = match std::env::var("HACARS_MISSION") {
             _ if slot.is_none() => Start::Title(Page::Main),
-            Ok(id) if id == LOCKDOWN => Start::Lockdown(Opponent::Practice),
+            Ok(id) if id == "heist" => Start::Heist(Opponent::Practice),
             Ok(id) if campaign.playable(&id).is_some() => Start::Mission(id),
             _ => Start::Sandbox,
         };
@@ -64,6 +64,8 @@ impl Plugin for GamePlugin {
             at_title: matches!(start, Start::Title(_)),
             show_menu: false,
             active: None,
+            heist: false,
+            bulletins: Vec::new(),
             seed: self.seed,
             traffic: self.traffic,
             free_traffic: self.free_traffic,
@@ -105,7 +107,8 @@ pub enum Start {
     Mission(String),
     /// Driving around with every tool, no objectives.
     Sandbox,
-    Lockdown(Opponent),
+    /// Stealing parked cars, against another team or the clock.
+    Heist(Opponent),
 }
 
 /// The player's side of the mission being played.
@@ -140,8 +143,12 @@ pub struct Game {
     pub at_title: bool,
     /// The pause menu.
     pub show_menu: bool,
-    /// `None` in the sandbox.
+    /// `None` in the sandbox and in a heist.
     pub active: Option<ActiveMission>,
+    /// Whether it's a heist that's being played.
+    pub heist: bool,
+    /// The last things that happened in it, and when they're old news.
+    pub bulletins: Vec<(String, f32)>,
     pub seed: u64,
     /// Cars in missions besides the player's, and in the sandbox.
     pub traffic: usize,
@@ -187,27 +194,22 @@ impl Game {
         self.mission().is_some_and(Mission::is_challenge)
     }
 
-    /// Whether two teams are attacking each other's cars.
-    pub fn lockdown(&self) -> bool {
-        self.active.as_ref().is_some_and(|a| a.state.id == LOCKDOWN)
-    }
-
     /// Whether what's being played belongs to the campaign.
     pub fn in_campaign(&self) -> bool {
-        !(self.sandbox() || self.challenge() || self.lockdown())
+        !(self.sandbox() || self.challenge() || self.heist)
     }
 
     /// The page of the title screen where what's being played was chosen.
     pub fn list_page(&self) -> Page {
-        if self.lockdown() {
-            return Page::Lockdown;
+        if self.heist {
+            return Page::Heist;
         }
         if self.challenge() { Page::Challenges } else { Page::Missions }
     }
 
-    /// Whether no mission is being played: every tool, any car, no objectives.
+    /// Whether nothing in particular is being played: every tool, any car, no objectives.
     pub fn sandbox(&self) -> bool {
-        self.active.is_none()
+        self.active.is_none() && !self.heist
     }
 
     pub fn tools(&self) -> BTreeSet<Tool> {
@@ -392,14 +394,20 @@ impl Game {
                 self.notice = Some(why);
                 self.asked = None; // it may have been that
             }
-            News::Teammate(what) => self.team_news = Some((what, now + TEAM_NEWS_SECS)),
-            News::Duel(stage) => {
+            News::Teammate(what) => {
+                if self.heist {
+                    self.bulletins.push((what.clone(), now + BULLETIN_SECS));
+                    let old = self.bulletins.len().saturating_sub(MAX_BULLETINS);
+                    self.bulletins.drain(..old);
+                }
+                self.team_news = Some((what, now + TEAM_NEWS_SECS));
+            }
+            News::Heist(stage) => {
                 self.cues.push(if stage == Stage::Over { Cue::Finished } else { Cue::Solved });
                 self.notice = match stage {
                     Stage::Waiting => None,
-                    Stage::Defend => Some("There's another team. Protect your car before the time is up.".into()),
-                    Stage::Attack => Some("Now attack: this is a copy of the other team's car.".into()),
-                    Stage::Over => Some("It's over. The mission card has the result.".into()),
+                    Stage::Running => Some("There's another team. Get going!".into()),
+                    Stage::Over => Some("It's over. The panel on the right has the result.".into()),
                 };
             }
             News::Finished => {
@@ -450,6 +458,9 @@ impl Game {
 
 /// How long the status bar shows what a teammate did.
 const TEAM_NEWS_SECS: f32 = 6.0;
+/// What happens in a heist stays in its panel for longer.
+const BULLETIN_SECS: f32 = 40.0;
+const MAX_BULLETINS: usize = 4;
 
 /// Brings the player's side of the mission up to date with the session.
 fn hear_news(
@@ -475,6 +486,9 @@ fn hear_news(
         active.state.clone_from(state);
     }
     let now = time.elapsed_secs();
+    if game.bulletins.iter().any(|(_, until)| *until < now) {
+        game.bulletins.retain(|(_, until)| *until >= now);
+    }
     for news in std::mem::take(&mut latest.news) {
         let finished = news == News::Finished;
         game.hear(news, now);
@@ -559,6 +573,7 @@ fn driver_keys(
     latest: Res<Latest>,
     windows: Query<&Window>,
     mut seat: ResMut<DriverSeat>,
+    mut focus: ResMut<crate::camera::Focus>,
 ) {
     if seat.car != latest.seat.as_ref().map(|s| s.car) {
         *seat = DriverSeat::with(latest.seat.as_ref());
@@ -566,12 +581,12 @@ fn driver_keys(
     if latest.other_driver().is_some() {
         return;
     }
-    if !latest.car.player_driving {
+    let Some(hands) = latest.hands() else {
         // Looking at another car: no hands on this one, or it would keep its foot down.
         (seat.input.throttle, seat.input.brake) = (0.0, 0.0);
         (seat.input.horn, seat.input.start) = (false, false);
         return;
-    }
+    };
     let typing = egui.wants_keyboard_input();
     let held = |k: KeyCode| !typing && keys.pressed(k);
     let tapped = |k: KeyCode| !typing && keys.just_pressed(k);
@@ -581,26 +596,29 @@ fn driver_keys(
 
     // The brake stops short of locking the wheels, unless Shift stamps on it.
     let stamp = held(KeyCode::ShiftLeft) || held(KeyCode::ShiftRight);
-    let firm = if stamp { 1.0 } else { latest.car.firmest_brake.unwrap_or(1.0) };
+    let firm = if stamp { 1.0 } else { hands.firmest_brake };
     let braking = held(KeyCode::ArrowDown) || seat.ui_brake;
     input.brake = press(input.brake, if braking { firm } else { 0.0 }, dt);
     input.throttle = press(input.throttle, if held(KeyCode::ArrowUp) || seat.ui_throttle { 1.0 } else { 0.0 }, dt);
     let keep_lane = tapped(KeyCode::KeyK);
     let turn = f64::from(i8::from(held(KeyCode::ArrowLeft)) - i8::from(held(KeyCode::ArrowRight)));
+    if latest.heist.is_some() && focus.selected.is_some() && (input.throttle > 0.0 || turn != 0.0) {
+        focus.selected = None; // whoever drives has to see where to
+    }
     if turn != 0.0 {
         seat.by_keys = true;
     }
     if !input.steers && (turn != 0.0 || keep_lane) {
-        if latest.car.speed_kph > 0.5 {
+        if hands.speed_kph > 0.5 {
             // From where the car had the wheel.
-            input.steering_deg = latest.car.state.as_ref().map_or(0.0, |s| s.steering_deg);
+            input.steering_deg = hands.steering_deg;
         }
         (input.steers, seat.by_keys) = (true, true);
     } else if keep_lane {
         input.steers = false;
     }
     if input.steers && seat.by_keys {
-        input.steering_deg = turn_wheel(input.steering_deg, turn, latest.car.speed_kph / 3.6, dt);
+        input.steering_deg = turn_wheel(input.steering_deg, turn, hands.speed_kph / 3.6, dt);
     }
 
     // Whoever switches to another window mustn't leave it honking.
@@ -648,7 +666,7 @@ fn push_driver_input(sim: Res<Sim>, latest: Res<Latest>, mut seat: ResMut<Driver
 /// Asks the session for what's next. [`follow`] does the rest, once it's there.
 fn ask_to_start(mut game: ResMut<Game>, sim: Res<Sim>, latest: Res<Latest>, mut ui: ResMut<crate::ui::UiState>) {
     let Some(start) = game.pending.take() else { return };
-    if game.lockdown() {
+    if game.heist {
         game.notice = None; // it was about that
     }
     if game.online.on {
@@ -676,9 +694,9 @@ fn ask_to_start(mut game: ResMut<Game>, sim: Res<Sim>, latest: Res<Latest>, mut 
     let (play, traffic) = match &start {
         Start::Title(_) => (Play::Nothing, TRAFFIC),
         Start::Sandbox => (Play::Sandbox(game.car), game.free_traffic),
-        Start::Lockdown(against) => {
+        Start::Heist(against) => {
             game.close(); // it has nothing to do with any save
-            (Play::Lockdown(*against), TRAFFIC)
+            (Play::Heist(*against), TRAFFIC)
         }
         Start::Mission(id) => {
             if game.campaign.playable(id).is_none() {
@@ -723,7 +741,7 @@ pub fn follow(
     if latest.play == Play::Nothing && game.pending.is_some() {
         return; // we're on our way out of here
     }
-    game.city = latest.city;
+    game.city = latest.city.without_lots(); // those belong to a heist
     if game.built_city != latest.city {
         // `scene.rs` sees the change and builds the rest of the city.
         net.0 = Arc::new(RoadNetwork::new(latest.city));
@@ -739,14 +757,15 @@ pub fn follow(
     (game.show_menu, game.show_missions) = (false, false);
     game.show_act = None;
     game.at_title = latest.play == Play::Nothing;
+    game.heist = matches!(latest.play, Play::Heist(_));
+    game.bulletins.clear();
     game.active = match &latest.play {
         Play::Mission(id) => game.campaign.playable(id).map(ActiveMission::new),
         Play::Sandbox(car) => {
             game.car = *car;
             None
         }
-        Play::Lockdown(_) => game.campaign.playable(LOCKDOWN).map(ActiveMission::new),
-        Play::Nothing => None,
+        Play::Heist(_) | Play::Nothing => None,
     };
     if game.at_title {
         let page = match asked {
@@ -811,6 +830,8 @@ mod tests {
             at_title: false,
             show_menu: false,
             active: Some(active),
+            heist: false,
+            bulletins: Vec::new(),
             seed: 1,
             traffic: 0,
             free_traffic: 0,

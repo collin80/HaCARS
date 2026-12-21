@@ -27,6 +27,14 @@ impl NodeId {
     pub const ATTACKER: NodeId = NodeId(u16::MAX);
     /// Frames from outside the game, such as real tools over the SocketCAN bridge.
     pub const EXTERNAL: NodeId = NodeId(u16::MAX - 1);
+    /// The same two for the other team, where two of them share a world.
+    pub const RIVAL: NodeId = NodeId(u16::MAX - 2);
+    pub const RIVAL_EXTERNAL: NodeId = NodeId(u16::MAX - 3);
+
+    /// Whether a player sent it, of either team.
+    pub fn is_player(self) -> bool {
+        self >= Self::RIVAL_EXTERNAL
+    }
 }
 
 /// Which of a car's buses a frame was seen on, counted from 0. The same idea

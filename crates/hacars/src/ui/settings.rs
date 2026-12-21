@@ -7,6 +7,7 @@ use super::palette::{DIM, bad};
 use crate::game::Game;
 use crate::mission::data::TimeOfDay;
 use crate::settings::{Quality, Settings, TEXT_SCALES};
+use crate::weather::Weather;
 
 /// What the window remembers while it's open.
 #[derive(Default)]
@@ -50,7 +51,7 @@ pub(super) fn settings_window(
                         for quality in Quality::ALL {
                             ui.selectable_value(&mut s.quality, quality, quality.label());
                         }
-                        ui.weak("shadows and smooth edges");
+                        ui.weak("shadows and smooth edges; Ultra adds reflections");
                     });
                     ui.end_row();
 
@@ -77,6 +78,16 @@ pub(super) fn settings_window(
 
                     ui.label("Minimap");
                     ui.checkbox(&mut s.minimap, "Show it over the city (M)");
+                    ui.end_row();
+
+                    ui.label("Weather");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut s.weather, None, "Changing")
+                            .on_hover_text("Another one each time you start something. It's only for the eye.");
+                        for weather in Weather::ALL {
+                            ui.selectable_value(&mut s.weather, Some(weather), weather.label());
+                        }
+                    });
                     ui.end_row();
 
                     ui.label("Sandbox time");

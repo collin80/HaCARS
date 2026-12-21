@@ -6,6 +6,10 @@
 //! what it wants on one ID, and hears answers on the next one up. Whoever answers correctly is
 //! the key.
 //!
+//! Anybody may tell it to lock again, as an alarm would: with [`LOCK`] on the ID it hears answers
+//! on. The engine stops, and it takes the key to start it again. For [`UNMOVED`] after it was
+//! released it doesn't listen to that.
+//!
 //! What it says is 8 bytes: whether it's released, a count, and in most kinds a question.
 //! The kinds differ in what makes an answer right ([`LockoutKind`]). With some, a second box of
 //! the same batch, or only the key, lies on a bench and is wired to the same bus.
@@ -58,6 +62,10 @@ pub const KNOWN_RULE: (u16, u16) = (5, 4660);
 pub const QUESTION_EVERY: Duration = Duration::from_millis(500);
 /// A box that keeps asking cuts the engine when it has had no right answer for this long.
 pub const PATIENCE: Duration = Duration::from_secs(2);
+/// What makes any box lock again.
+pub const LOCK: [u8; 8] = [0xFF; 8];
+/// For how long after it was released it can't be told to.
+pub const UNMOVED: Duration = Duration::from_secs(20);
 /// How often a box says how things are when it has no question.
 const STATUS_EVERY: Duration = Duration::from_millis(100);
 /// On the bench it's quieter.
@@ -99,7 +107,7 @@ pub fn tangle(question: u16, serial: u16) -> u16 {
 }
 
 /// The IDs of a box: the one it speaks on. It listens on the next.
-fn listens(says: CanId) -> CanId {
+pub(crate) fn listens(says: CanId) -> CanId {
     match says {
         CanId::Standard(id) => CanId::Standard(id + 1),
         CanId::Extended(id) => CanId::Extended(id + 1),
@@ -131,6 +139,8 @@ pub struct Lockout {
     question: Option<u32>,
     last_code: Option<SimTime>,
     last_right: SimTime,
+    /// When it was last released.
+    released_at: SimTime,
     next: SimTime,
 }
 
@@ -150,7 +160,7 @@ impl Lockout {
                 Rule::Mac(Box::new(MacKey::new(key.to_be_bytes())))
             }
         };
-        let (says, bench) = free_ids(layout, &mut rng);
+        let (says, bench) = free_ids(layout, &mut rng, false);
         let bench = matches!(kind, LockoutKind::Batch | LockoutKind::Serial | LockoutKind::Relay).then(|| Bench {
             says: bench,
             next: now + BENCH_EVERY / 4,
@@ -169,6 +179,7 @@ impl Lockout {
             question: None,
             last_code: None,
             last_right: now,
+            released_at: now,
             next: now + STATUS_EVERY,
         }
     }
@@ -184,6 +195,18 @@ impl Lockout {
     /// The ID it speaks on.
     pub fn id(&self) -> CanId {
         self.says
+    }
+
+    /// Every ID that it and what's on the bench use.
+    pub fn ids(&self) -> Vec<CanId> {
+        let says = std::iter::once(self.says).chain(self.bench.as_ref().map(|b| b.says));
+        says.flat_map(|id| [id, listens(id)]).collect()
+    }
+
+    /// The right answer to what it's asking now.
+    pub fn answer(&self) -> Option<Vec<u8>> {
+        let question = if self.kind == LockoutKind::Code { 0 } else { self.question? };
+        Some(self.rule.answer(question))
     }
 
     fn says(&self, id: CanId, count: u8, question: u32) -> CanFrame {
@@ -248,6 +271,12 @@ impl Lockout {
     }
 
     fn hear(&mut self, data: &[u8], now: SimTime) {
+        if data == LOCK {
+            if self.released && now.saturating_duration_since(self.released_at) > UNMOVED {
+                (self.released, self.engine_on, self.question) = (false, false, None);
+            }
+            return;
+        }
         let question = if self.kind == LockoutKind::Code {
             if self.released || self.last_code.is_some_and(|last| now - last < CODE_GAP) {
                 return;
@@ -262,14 +291,17 @@ impl Lockout {
         // What follows it may only be filler.
         let right = self.rule.answer(question);
         if data.starts_with(&right) && data[right.len()..].iter().all(|&b| b == 0) {
+            if !self.released {
+                self.released_at = now;
+            }
             (self.released, self.last_right) = (true, now);
         }
     }
 }
 
 /// The IDs that the box and the one on the bench speak on. They and the next ones up are free
-/// in this car.
-fn free_ids(layout: &VehicleLayout, rng: &mut SimRng) -> (CanId, CanId) {
+/// in this car. `anywhere` is for a box that has no usual place.
+pub(crate) fn free_ids(layout: &VehicleLayout, rng: &mut SimRng, anywhere: bool) -> (CanId, CanId) {
     let pair = |id: u16| [CanId::Standard(id), CanId::Standard(id + 1)];
     let free = |id: u16| {
         let mut ours = pair(id).into_iter().chain(pair(id + 0x10));
@@ -277,7 +309,7 @@ fn free_ids(layout: &VehicleLayout, rng: &mut SimRng) -> (CanId, CanId) {
     };
     // Where the hand-made cars have room.
     let mut id = 0x2E0;
-    let known = [crate::reference::KESTREL, crate::lanner::KESTREL_NEXT].contains(&layout.make.as_str());
+    let known = !anywhere && [crate::reference::KESTREL, crate::lanner::KESTREL_NEXT].contains(&layout.make.as_str());
     while !free(id) || !known && id == 0x2E0 {
         id = 0x290 + 2 * rng.below(0x80) as u16;
     }

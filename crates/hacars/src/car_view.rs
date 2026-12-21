@@ -12,14 +12,17 @@
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI};
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 
 use crate::camera::{CameraMode, CameraRig, Focus, MainCamera};
 use crate::daylight::Daylight;
 use crate::scene::{FILM_Y, MeshParts, TYRE_Y, heading_rotation, light_film, world};
 use crate::settings::{Quality, Settings};
+use crate::shine::{Finish, Finishes, MARKERS, Panels};
 use crate::sim::world::{Body, CarId, CarLook, CarView};
 use crate::sync::{FrameSet, Latest};
+use crate::weather::Weather;
 
 /// How a car is turned: its heading, and nose up where the road climbs.
 fn attitude(car: &CarView) -> Quat {
@@ -30,9 +33,10 @@ pub struct CarViewPlugin;
 
 impl Plugin for CarViewPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(CarModels::default())
-            .add_systems(Startup, setup)
-            .add_systems(Update, (sync_cars, (place_markers, aim_headlights)).chain().in_set(FrameSet::Apply));
+        app.insert_resource(CarModels::default()).add_systems(Startup, setup).add_systems(
+            Update,
+            (sync_cars, (place_markers, aim_headlights, hide_from_mirror)).chain().in_set(FrameSet::Apply),
+        );
     }
 }
 
@@ -65,6 +69,7 @@ struct CarModel {
     beam: Entity,
     halo: Entity,
     road_glow: Entity,
+    shade: Entity,
     /// Its headlights are lighting the road.
     shining: bool,
     tap_pin: Entity,
@@ -109,6 +114,7 @@ struct CarAssets {
     red_dim: Handle<StandardMaterial>,
     red_halo: Handle<StandardMaterial>,
     red_road: Handle<StandardMaterial>,
+    shade: Handle<StandardMaterial>,
     beam: Handle<StandardMaterial>,
     paints: HashMap<[u32; 3], Handle<StandardMaterial>>,
 }
@@ -120,6 +126,8 @@ struct Shape {
     /// The glow round the brake lamps, and the red they throw on the road after dark.
     halo: Handle<Mesh>,
     road_glow: Handle<Mesh>,
+    /// What a car hides from a wet road, which would mirror the sky there.
+    shade: Handle<Mesh>,
     paint: Handle<Mesh>,
     glass: Handle<Mesh>,
     trim: Handle<Mesh>,
@@ -350,12 +358,21 @@ fn matte(materials: &mut Assets<StandardMaterial>, color: Color) -> Handle<Stand
     materials.add(StandardMaterial { base_color: color, perceptual_roughness: 0.6, ..default() })
 }
 
-fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut finishes: ResMut<Finishes>,
+    mut panels: ResMut<Panels>,
+) {
     let shapes = [Body::Hatchback, Body::Sedan, Body::Wagon, Body::Van]
         .into_iter()
         .map(|body| {
             let d = Design::of(body);
-            let [paint, glass, trim, plate] = d.parts().map(|p| meshes.add(p.build()));
+            let parts = d.parts().map(|p| p.build());
+            let [paint, glass, trim, plate] = parts.clone().map(|p| meshes.add(p));
+            panels.note(&paint, &parts[0]);
+            panels.note(&glass, &parts[1]);
             let mut beam = MeshParts::default();
             beam.headlight_beam(d.front_lamp.1, FILM_Y - TYRE_Y);
             let (ry, rz) = d.rear_lamp;
@@ -365,7 +382,11 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
             }
             let mut road_glow = MeshParts::default();
             road_glow.light_pool(Vec3::new(0.0, FILM_Y - TYRE_Y, rz + 0.8), 2.0);
+            let mut shade = MeshParts::default();
+            shade.light_pool(Vec3::new(0.0, FILM_Y - TYRE_Y, 0.0), 1.0);
+            let shade = shade.build().scaled_by(Vec3::new(d.half_width * 1.7, 1.0, d.rear_lamp.1 * 1.5));
             let shape = Shape {
+                shade: meshes.add(shade),
                 beam: meshes.add(beam.build()),
                 halo: meshes.add(halo.build()),
                 road_glow: meshes.add(road_glow.build()),
@@ -392,10 +413,15 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         }
         spokes.cuboid(Vec3::Y * (y - 0.005), Vec3::new(0.09, 0.025, 0.09), PI / 4.0);
     }
-    commands.insert_resource(CarAssets {
+    let assets = CarAssets {
         shapes,
         tyre: meshes.add(Cylinder::new(WHEEL_RADIUS, 0.24).mesh().resolution(14)),
-        rim: meshes.add(Cylinder::new(0.21, 0.27).mesh().resolution(10)),
+        rim: {
+            let rim = Cylinder::new(0.21, 0.27).mesh().resolution(10).build();
+            let handle = meshes.add(rim.clone());
+            panels.note(&handle, &rim);
+            handle
+        },
         spokes: meshes.add(spokes.build()),
         big_lamp: meshes.add(Cuboid::new(0.34, 0.13, 0.05)),
         small_lamp: meshes.add(Cuboid::new(0.12, 0.09, 0.05)),
@@ -424,11 +450,30 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         red_halo: light_film(&mut materials, Color::srgba(1.0, 0.08, 0.04, 0.85)),
         red_road: light_film(&mut materials, Color::srgba(1.0, 0.05, 0.03, 0.12)),
         beam: light_film(&mut materials, Color::srgba(1.0, 0.95, 0.80, 0.30)),
+        shade: materials.add(StandardMaterial {
+            base_color: Color::srgba(0.0, 0.0, 0.0, 0.85),
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        }),
         paints: HashMap::new(),
-    });
+    };
+    for (material, finish) in [
+        (&assets.glass, Finish::CarGlass),
+        (&assets.trim, Finish::Trim),
+        (&assets.rubber, Finish::Trim),
+        (&assets.hub, Finish::Chrome),
+        (&assets.head_off, Finish::Lens),
+        (&assets.amber_off, Finish::Lens),
+        (&assets.red_tail, Finish::Lens),
+    ] {
+        finishes.note(material, finish);
+    }
+    commands.insert_resource(assets);
     for _ in 0..Quality::High.headlights() {
         commands.spawn((
             Headlight,
+            crate::shine::everything(),
             SpotLight {
                 color: Color::srgb(1.0, 0.95, 0.82),
                 intensity: 1_600_000.0,
@@ -442,9 +487,10 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         ));
     }
 
-    // A ring on the road under the selected car.
+    // A ring around the selected car, a little above the ground.
     commands.spawn((
         SelectionRing,
+        RenderLayers::layer(MARKERS),
         Mesh3d(meshes.add(Annulus::new(3.0, 3.5).mesh().resolution(32))),
         MeshMaterial3d(glow(&mut materials, Color::srgb(1.0, 0.85, 0.1))),
         Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
@@ -454,6 +500,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     // Upside-down cone: a map pin over the selected car, in the overview.
     commands.spawn((
         SelectionBeacon,
+        RenderLayers::layer(MARKERS),
         Mesh3d(meshes.add(Cone::new(7.0, 22.0))),
         MeshMaterial3d(glow(&mut materials, Color::srgb(1.0, 0.85, 0.1))),
         Transform::from_rotation(Quat::from_rotation_x(PI)),
@@ -465,6 +512,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
 fn paint(
     assets: &mut CarAssets,
     materials: &mut Assets<StandardMaterial>,
+    finishes: &mut Finishes,
     color: [f32; 3],
 ) -> Handle<StandardMaterial> {
     let key = color.map(f32::to_bits);
@@ -472,12 +520,14 @@ fn paint(
         .paints
         .entry(key)
         .or_insert_with(|| {
-            materials.add(StandardMaterial {
+            let paint = materials.add(StandardMaterial {
                 base_color: Color::srgb(color[0], color[1], color[2]),
                 perceptual_roughness: 0.35,
                 metallic: 0.2,
                 ..default()
-            })
+            });
+            finishes.note(&paint, Finish::Paint);
+            paint
         })
         .clone()
 }
@@ -486,9 +536,10 @@ fn spawn_model(
     commands: &mut Commands,
     assets: &mut CarAssets,
     materials: &mut Assets<StandardMaterial>,
+    finishes: &mut Finishes,
     view: &CarView,
 ) -> CarModel {
-    let paint = paint(assets, materials, view.look.color);
+    let paint = paint(assets, materials, finishes, view.look.color);
     let a = &*assets;
     let shape = &a.shapes[&view.look.body];
     let root = commands.spawn((Transform::default(), Visibility::default())).id();
@@ -557,7 +608,8 @@ fn spawn_model(
             bevy::light::NotShadowCaster,
         ))
         .id();
-    let [halo, road_glow] = [(&shape.halo, &a.red_halo), (&shape.road_glow, &a.red_road)].map(|(mesh, material)| {
+    let films = [(&shape.halo, &a.red_halo), (&shape.road_glow, &a.red_road), (&shape.shade, &a.shade)];
+    let [halo, road_glow, shade] = films.map(|(mesh, material)| {
         commands
             .spawn((
                 Mesh3d(mesh.clone()),
@@ -571,6 +623,7 @@ fn spawn_model(
     });
     let tap_pin = commands
         .spawn((
+            RenderLayers::layer(MARKERS),
             Mesh3d(a.pin.clone()),
             MeshMaterial3d(a.tap_glow.clone()),
             TapPin { car: view.id, radius: PIN.0, height: PIN.1 },
@@ -582,6 +635,7 @@ fn spawn_model(
         .id();
     let beacon = commands
         .spawn((
+            RenderLayers::layer(MARKERS),
             Mesh3d(a.beacon.clone()),
             MeshMaterial3d(a.tap_glow.clone()),
             TapPin { car: view.id, radius: BEACON.0, height: BEACON.1 },
@@ -599,6 +653,7 @@ fn spawn_model(
         beam,
         halo,
         road_glow,
+        shade,
         shining: false,
         tap_pin,
         beacon,
@@ -623,10 +678,11 @@ fn sync_cars(
     mut commands: Commands,
     latest: Res<Latest>,
     rig: Res<CameraRig>,
-    daylight: Res<Daylight>,
+    (daylight, weather): (Res<Daylight>, Res<Weather>),
     mut models: ResMut<CarModels>,
     mut assets: ResMut<CarAssets>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut finishes: ResMut<Finishes>,
     mut transforms: Query<&mut Transform>,
     mut lamp_mats: Query<&mut MeshMaterial3d<StandardMaterial>>,
     mut visibility: Query<&mut Visibility>,
@@ -642,8 +698,10 @@ fn sync_cars(
     });
     let overview = rig.mode == CameraMode::Overview;
     for view in &latest.cars {
-        let model =
-            models.0.entry(view.id).or_insert_with(|| spawn_model(&mut commands, &mut assets, &mut materials, view));
+        let model = models
+            .0
+            .entry(view.id)
+            .or_insert_with(|| spawn_model(&mut commands, &mut assets, &mut materials, &mut finishes, view));
         if let Ok(mut t) = transforms.get_mut(model.root) {
             t.translation = world(view.x, view.y, view.z as f32 + TYRE_Y);
             t.rotation = attitude(view);
@@ -663,7 +721,7 @@ fn sync_cars(
         let l = view.lamps;
         // Nobody drives in the dark without lights. But a car that's really simulated
         // shows what it does, or the player couldn't see the switch work.
-        let head = l.head || daylight.dark() && !view.real_lamps;
+        let head = l.head || (daylight.dark() || weather.dim()) && !view.real_lamps;
         model.shining = head && daylight.dark();
         for (entity, kind, shown) in &mut model.lamps {
             let on = match kind {
@@ -694,6 +752,9 @@ fn sync_cars(
         if let Ok(mut vis) = visibility.get_mut(model.road_glow) {
             vis.set_if_neq(show(l.brake && daylight.dark()));
         }
+        if let Ok(mut vis) = visibility.get_mut(model.shade) {
+            vis.set_if_neq(show(weather.wet()));
+        }
         if let Ok(mut vis) = visibility.get_mut(model.tap_pin) {
             vis.set_if_neq(show(view.tapped));
         }
@@ -707,6 +768,40 @@ fn sync_cars(
             t.translation = world(view.x, view.y, 40.0);
         }
     }
+}
+
+/// Takes the car on camera out of its own reflections.
+#[allow(clippy::too_many_arguments)]
+fn hide_from_mirror(
+    mut commands: Commands,
+    latest: Res<Latest>,
+    focus: Res<Focus>,
+    settings: Res<Settings>,
+    models: Res<CarModels>,
+    children: Query<&Children>,
+    parts: Query<(), (With<Mesh3d>, Without<TapPin>)>,
+    mut hidden: Local<Option<Entity>>,
+) {
+    let target = focus.target(&latest).filter(|_| settings.quality == Quality::Ultra);
+    let root = target.and_then(|id| models.0.get(&id)).map(|m| m.root);
+    if *hidden == root {
+        return;
+    }
+    // A model that was just made has its parts from the next picture on.
+    if root.is_some_and(|r| !children.contains(r)) {
+        return;
+    }
+    for (car, hide) in [(hidden.take(), false), (root, true)] {
+        let Some(car) = car else { continue };
+        for part in children.iter_descendants(car).filter(|&e| parts.contains(e)) {
+            if hide {
+                commands.entity(part).insert(RenderLayers::layer(MARKERS));
+            } else {
+                commands.entity(part).remove::<RenderLayers>();
+            }
+        }
+    }
+    *hidden = root;
 }
 
 /// Gives the real lights to the shining cars nearest the camera.
@@ -744,6 +839,9 @@ type Marker<'a> = (&'a mut Transform, &'a mut Visibility);
 
 /// How much the selection ring grows and shrinks (a fraction of its size), and how often (Hz).
 const RING_PULSE: (f32, f32) = (0.08, 0.8);
+/// How high it floats, in metres: over pavements, kerbs and the slope of a ramp, which would
+/// cover parts of it.
+const RING_HEIGHT: f32 = 0.5;
 
 fn place_markers(
     time: Res<Time>,
@@ -757,7 +855,7 @@ fn place_markers(
     let (t, vis) = &mut *ring;
     match selected {
         Some(v) => {
-            t.translation = world(v.x, v.y, v.z as f32 + 0.09);
+            t.translation = world(v.x, v.y, v.z as f32 + RING_HEIGHT);
             let (size, hz) = RING_PULSE;
             t.scale = Vec3::splat(1.0 + size * (time.elapsed_secs() * hz * std::f32::consts::TAU).sin());
             vis.set_if_neq(Visibility::Visible);

@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use vehicle_sim::DriverInput;
 
-use crate::duel::{Defence, DuelCommand};
 use crate::link::{Answer, Command, DiagCommand, Start, TapNote, TimeCommand, TxCommand};
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::mission::score::Sheet;
@@ -50,7 +49,6 @@ pub fn check(command: &mut Command) -> Verdict {
         Command::NoteTap(_, TapNote { name, note }) => {
             need(name.len() <= MAX_NAME && note.len() <= MAX_TEXT, "note too long")
         }
-        Command::Duel(DuelCommand::Protect(d)) => need(d.len() <= Defence::ALL.len(), "no such defences"),
         Command::Time(_)
         | Command::LeaveSeat
         | Command::TakeWheel(_)
@@ -61,7 +59,7 @@ pub fn check(command: &mut Command) -> Verdict {
         | Command::Inject { .. }
         | Command::Answer { .. }
         | Command::Hint(_)
-        | Command::Duel(_)
+        | Command::Heist(_)
         | Command::ForgetSignal(_)
         | Command::Decide { .. } => Ok(()),
     }

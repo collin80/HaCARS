@@ -21,6 +21,7 @@ use vehicle_sim::rng::SimRng;
 use super::cities::{City, CityType, Deck, Lights, Plan, Rise, Zone, clover, exit};
 use super::geom::{Path, Pose2, heading_delta};
 use super::land::Landscape;
+use super::lots::{self, Lot};
 
 pub type LaneId = usize;
 pub type JunctionId = usize;
@@ -250,6 +251,8 @@ pub struct RoadNetwork {
     /// The edges between downtown, the suburbs and the country, if there are any: the boxes
     /// (min x, min y, max x, max y) that the first two are in.
     pub zones: Option<[(f64, f64, f64, f64); 2]>,
+    /// Car parks, in a city for a heist.
+    pub lots: Vec<Lot>,
     /// What stands beside the roads, once somebody has asked.
     land: OnceLock<Box<Landscape>>,
     /// The boxes that the lanes are in: min x, min y, max x, max y.
@@ -294,7 +297,11 @@ impl RoadNetwork {
         };
         let mut rng = SimRng::new(city.number ^ salt);
         let plan = Plan::new(city.kind, &mut rng);
-        Self::build(city.kind, &plan, &mut rng)
+        let mut net = Self::build(city.kind, &plan, &mut rng);
+        if city.lots {
+            net.lots = lots::choose(&net, city.number);
+        }
+        net
     }
 
     /// A harbor city.
@@ -897,6 +904,7 @@ impl RoadNetwork {
             roads,
             grid,
             expressway_y: ye,
+            lots: Vec::new(),
             parking,
             interchange,
             drive_start,

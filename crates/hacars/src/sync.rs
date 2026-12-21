@@ -10,21 +10,24 @@ use std::sync::Arc;
 use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::prelude::*;
 use can_core::{BusEvent, BusId, SimTime};
-use hacars_world::duel::DuelInfo;
 use hacars_world::event::{EventInfo, Rank};
+use hacars_world::heist::HeistInfo;
 use hacars_world::link::{
     BridgeStatus, ClientId, ClientInfo, Link, LinkStatus, News, Notebook, Play, Seat, TapInfo, Update as SimUpdate,
 };
 use hacars_world::session::{MissionState, SimControl};
 
+use vehicle_sim::dynamics::VehicleParams;
+
 use crate::camera::Focus;
 use crate::programs::Programs;
+use crate::sim::autopilot::STEERING_RATIO;
 use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
 use crate::sim::tester::{Exchange, Target};
 use crate::sim::traffic::{BusMeter, CanLog, Diff, HISTORY, IdTable};
 use crate::sim::transmit::TxJobView;
-use crate::sim::world::{CarId, CarSnapshot, CarView};
+use crate::sim::world::{CarId, CarSnapshot, CarView, EngineView};
 
 /// Frames kept in the raw log.
 pub const LOG_CAPACITY: usize = 50_000;
@@ -59,8 +62,8 @@ pub struct Latest {
     pub news: Vec<News>,
     /// The save and the tap notes, if they have changed. `game.rs` takes this too.
     pub notebook: Option<Box<Notebook>>,
-    /// How it stands in a game of Lockdown.
-    pub duel: Option<DuelInfo>,
+    /// How it stands in a heist.
+    pub heist: Option<HeistInfo>,
     /// The competition this is part of.
     pub event: Option<EventInfo>,
     pub ranking: Vec<Rank>,
@@ -105,6 +108,16 @@ pub struct TraceSample {
     pub steering_deg: f64,
     pub throttle_pct: f64,
     pub brake_pct: f64,
+}
+
+/// How the car is that the player has their hands on.
+#[derive(Clone, Copy, Debug)]
+pub struct Hands {
+    pub speed_kph: f64,
+    pub steering_deg: f64,
+    /// How far the brake pedal can go before the wheels lock.
+    pub firmest_brake: f64,
+    pub engine_on: bool,
 }
 
 /// What the player's tap has recorded on one bus.
@@ -154,6 +167,32 @@ impl Latest {
         self.seat.as_ref().is_some_and(|s| s.driver == Some(self.you))
     }
 
+    /// Which game this is, counted by the session.
+    pub fn run(&self) -> Option<u32> {
+        self.run.map(|(run, _)| run)
+    }
+
+    /// The car the player can drive now. That's the one in the console, except in a heist: there
+    /// one drives whatever one sits in, and listens to another car meanwhile.
+    pub fn hands(&self) -> Option<Hands> {
+        if self.car.player_driving {
+            return Some(Hands {
+                speed_kph: self.car.speed_kph,
+                steering_deg: self.car.state.as_ref().map_or(0.0, |s| s.steering_deg),
+                firmest_brake: self.car.firmest_brake.unwrap_or(1.0),
+                engine_on: self.car.outputs.engine_running,
+            });
+        }
+        let seat = self.seat.as_ref().filter(|_| self.heist.is_some() && self.driving())?;
+        let car = self.view(seat.car)?;
+        Some(Hands {
+            speed_kph: car.speed_kph,
+            steering_deg: car.road_wheel_angle.to_degrees() * STEERING_RATIO,
+            firmest_brake: VehicleParams::default().firmest_brake(),
+            engine_on: matches!(car.engine, EngineView::Real { rpm, .. } if rpm > 0.0),
+        })
+    }
+
     /// The teammate in the driver's seat, if there's one.
     pub fn other_driver(&self) -> Option<&ClientInfo> {
         let driver = self.seat.as_ref()?.driver?;
@@ -196,7 +235,7 @@ impl Plugin for SyncPlugin {
             mission: None,
             news: Vec::new(),
             notebook: None,
-            duel: None,
+            heist: None,
             event: None,
             ranking: Vec::new(),
             clients: Vec::new(),
@@ -324,7 +363,7 @@ pub fn pull(
     latest.roster = update.roster;
     latest.flees_at = update.flees_at;
     latest.mission = update.mission;
-    latest.duel = update.duel;
+    latest.heist = update.heist;
     latest.event = update.event;
     if let Some(ranking) = update.ranking {
         latest.ranking = ranking;

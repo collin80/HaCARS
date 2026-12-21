@@ -149,13 +149,19 @@ pub(super) fn draw(
             painter.add(shape.with_angle_and_anchor(*angle, Align2::CENTER_CENTER));
         }
     }
-    for tap in latest.cars.iter().filter(|c| c.tapped && c.id != car.id) {
+    for tap in latest.cars.iter().filter(|c| c.tapped && c.id != car.id && latest.heist.is_none()) {
         let (at, beyond) = at_the_edge(map, place(Vec2::new(tap.x as f32, tap.y as f32)));
         painter.circle(at, if beyond { 4.5 } else { 6.5 }, TAP, Stroke::new(1.0, Color32::BLACK));
         if !beyond {
             let name = notes.name(tap.id);
             let name: String = name.strip_prefix("Tap ").unwrap_or(&name).chars().take(2).collect();
             painter.text(at, Align2::CENTER_CENTER, name, FontId::proportional(9.0), Color32::BLACK);
+        }
+    }
+    for (at, color, always) in latest.heist.iter().flat_map(|h| super::heist::dots(h, &latest, &net)) {
+        let (at, beyond) = at_the_edge(map, place(at));
+        if always || !beyond {
+            painter.circle(at, if always { 5.5 } else { 4.0 }, color, Stroke::new(1.0, Color32::BLACK));
         }
     }
     // The car on camera: an arrow the way it's heading.

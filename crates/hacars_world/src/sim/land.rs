@@ -9,6 +9,7 @@ use vehicle_sim::rng::SimRng;
 
 use super::cities::{CityType, Deck, clover, exit};
 use super::geom::Pose2;
+use super::lots::{self, Lot};
 use super::roads::{
     JUNCTION_HALF, LANE_WIDTH, Lane, LaneKind, RoadKind, RoadNetwork, SIDEWALK_WIDTH, STREET_HALF_WIDTH,
 };
@@ -116,6 +117,7 @@ pub struct Landscape {
     pub pillars: Vec<Pillar>,
     pub beams: Vec<Beam>,
     pub signs: Vec<Roadside>,
+    pub lots: Vec<Lot>,
     /// The footprints of everything that has walls, for the billboards.
     pub built: Vec<Built>,
     /// What stops a car.
@@ -147,7 +149,10 @@ impl Landscape {
                 country(net, &index, &mut own, &mut land);
             }
         }
+        lots::clear(&net.lots, &mut land);
+        land.lots.clone_from(&net.lots);
         land.signs = beside_the_expressways(net, &index, &land.built);
+        land.signs.retain(|s| !net.lots.iter().any(|l| l.holds(s.post.x, s.post.y, 2.0)));
         let mut trees = std::mem::take(&mut land.trees);
         trees.retain(|tree| !land.hidden_by(f64::from(tree.at.0 as f32), f64::from(tree.at.1 as f32)));
         land.trees = trees;
@@ -183,6 +188,9 @@ impl Landscape {
 
     /// What a car drives on, where there's no road.
     pub fn ground(&self, x: f64, y: f64) -> Ground {
+        if let Some(paved) = lots::ground(&self.lots, x, y) {
+            return paved;
+        }
         let sown = |f: &Field| f.crop != GRASS && x > f.from.0 && x < f.to.0 && y > f.from.1 && y < f.to.1;
         if self.fields.iter().any(sown) { Ground::Field } else { Ground::Grass }
     }

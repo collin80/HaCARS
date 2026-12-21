@@ -23,6 +23,7 @@
 //! - [`lanner`]: the hand-made CAN FD car
 //! - [`procgen`]: every other make, generated from a seed
 
+pub mod assistant;
 pub mod diag;
 pub(crate) mod diag_router;
 pub mod driver;

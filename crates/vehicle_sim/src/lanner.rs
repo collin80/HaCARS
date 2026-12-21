@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use can_core::{AuthSpec, BusId, CanId, ChecksumAlgorithm, ChecksumSpec, SignalDef};
 
-use crate::diag::{DidSource, KeyAlgorithm, MemoryRegion, Routine, Setting};
+use crate::diag::{DidSource, MemoryRegion, Routine, Setting};
 use crate::firmware::{FirmwareRegion, IMAGE_LEN, signed_image};
 use crate::ids::IdsSpec;
 use crate::layout::{BusSpec, EcuKind, MessageSpec, Route, Semantic, SignalRole, VehicleLayout, open_to_diagnostics};
@@ -98,42 +98,6 @@ pub fn kestrel_lanner() -> VehicleLayout {
         abs: true,
     };
     open_to_diagnostics(&mut layout);
-    layout
-}
-
-/// What an owner can have done to a Lanner that changes its layout. (A new key and the
-/// key readout's setting don't: see [`Vehicle::service`](crate::Vehicle::service).)
-#[derive(Clone, Copy, Debug)]
-pub struct Hardening {
-    /// What unlocks every ECU.
-    pub service_code: KeyAlgorithm,
-    /// The cluster has its [update](cluster_update) already.
-    pub patched_cluster: bool,
-    /// The engine's message has a MAC too.
-    pub signed_engine: bool,
-}
-
-pub fn hardened_lanner(with: Hardening) -> VehicleLayout {
-    let mut layout = kestrel_lanner();
-    for spec in &mut layout.diag {
-        spec.key = with.service_code;
-        if with.patched_cluster && spec.ecu == EcuKind::Cluster {
-            spec.update_software(CLUSTER_UPDATE_VERSION);
-        }
-    }
-    let engine = layout.messages.iter_mut().find(|m| m.def.name == "PCM_State").filter(|_| with.signed_engine);
-    if let Some(engine) = engine {
-        // The MAC takes the end of what was reserved.
-        let kept = engine.def.signals.iter().zip(&engine.roles).filter(|(s, _)| s.name != "PCM_Reserved");
-        let (signals, roles) = kept.map(|(s, &r)| (s.clone(), r)).unzip();
-        (engine.def.signals, engine.roles) = (signals, roles);
-        let at = 60 * 8;
-        *engine = engine
-            .clone()
-            .signal(SignalDef::little_endian("PCM_Reserved", at - 32, 32), SignalRole::Constant(u32::MAX.into()))
-            .signal(SignalDef::little_endian("PCM_State_MAC", at, MAC_LEN as u8 * 8), SignalRole::Mac)
-            .auth(AuthSpec { first: 2, mac_len: MAC_LEN });
-    }
     layout
 }
 

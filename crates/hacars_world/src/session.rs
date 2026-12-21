@@ -16,8 +16,8 @@ use can_core::{BusEvent, BusId, CanFrame, CanId, NodeId, SimTime};
 use vehicle_sim::lanner::{CLUSTER_FIRMWARE, cluster_update};
 use vehicle_sim::{DriverInput, VehicleOutputs, VehicleState};
 
-use crate::duel::{self, DuelCommand, LOCKDOWN, Lobby, Opponent, Stage};
 use crate::event::{Event, Phase};
+use crate::heist::{self, Lobby, Opponent};
 use crate::link::{
     Answer, ClientId, ClientInfo, Command, DiagCommand, News, Notebook, Play, Seat, Start, TapInfo, TapNote,
     TimeCommand, TxCommand, Update,
@@ -29,7 +29,8 @@ use crate::mission::score::Sheet;
 use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
 use crate::sim::scenario::{Scenario, Setup, TRAFFIC};
-use crate::sim::transmit::Transmitter;
+use crate::sim::tester::{Exchange, Target};
+use crate::sim::transmit::{Transmitter, TxJobView};
 use crate::sim::world::{CarId, FullCar, World};
 
 /// Most frames kept for a client that doesn't take them. Past this, it loses the oldest.
@@ -168,6 +169,24 @@ struct Scene<'a> {
 /// How long a refused forgery counts as "now".
 const OUTDATED_FOR: Duration = Duration::from_millis(250);
 
+/// What a team is sending on one bus, as an update tells it.
+#[derive(Default)]
+struct Sending {
+    jobs: Vec<TxJobView>,
+    diag_log: Vec<Exchange>,
+    keeping_alive: Option<Target>,
+}
+
+impl Sending {
+    fn on(tx: &Transmitter) -> Self {
+        Self {
+            jobs: tx.views(),
+            diag_log: tx.tester.log().cloned().collect(),
+            keeping_alive: tx.tester.keeping_alive(),
+        }
+    }
+}
+
 /// One computer connected to the session.
 struct Client {
     id: ClientId,
@@ -235,8 +254,9 @@ pub struct Session {
     event: Option<(Arc<Event>, String)>,
     /// Where the other teams on this server are, and what they know this one as.
     lobby: Option<(Arc<Lobby>, String)>,
-    /// The place in a game of Lockdown, and the stage of it that's being played.
-    duel: Option<(duel::Seat, Stage)>,
+    /// The place in a heist. Its world is then the one that's played in, and `world` only
+    /// stands in the background.
+    heist: Option<heist::Seat>,
 }
 
 impl Session {
@@ -268,7 +288,7 @@ impl Session {
             began: 0,
             event: None,
             lobby: None,
-            duel: None,
+            heist: None,
         }
     }
 
@@ -318,7 +338,6 @@ impl Session {
     /// Whether answers, hints and goals count now. Outside of events they always do.
     fn is_open(&self) -> bool {
         self.event.as_ref().is_none_or(|(event, _)| event.is_open())
-            && self.duel.as_ref().is_none_or(|(_, stage)| *stage != Stage::Over)
     }
 
     /// Gives the event what has changed.
@@ -440,6 +459,9 @@ impl Session {
     }
 
     fn view_of(&self, client: &Client) -> Option<(CarId, BusId)> {
+        if let Some(heist) = &self.heist {
+            return heist.view_of(client.car, &client.buses);
+        }
         let tapped = |id: CarId| Some((id, self.world.car(id)?.full()?));
         let (car, full) = client.car.and_then(tapped).or_else(|| tapped(*self.world.taps().first()?))?;
         let bus = client.buses.get(&car).copied().filter(|&bus| full.reaches(bus));
@@ -451,6 +473,7 @@ impl Session {
         if self.client(from).is_none() {
             return;
         }
+        let Some(command) = self.handle_heist(from, command) else { return };
         match command {
             Command::Start(start) => self.start(from, start),
             Command::Time(time) => {
@@ -515,24 +538,12 @@ impl Session {
             Command::Transmit { car, bus, command } => {
                 let now = self.world.now();
                 let Some(tx) = self.world.transmitter(car, bus) else { return };
-                let full = match &command {
-                    TxCommand::Start(_) => tx.jobs.len() >= MAX_JOBS,
-                    TxCommand::SendOnce(_) => tx.once.len() >= MAX_ONCE,
-                    TxCommand::Script(frames) => tx.scripted.len() + frames.len() > MAX_SCRIPTED,
-                    _ => false,
-                };
-                if full {
-                    self.refuse(from, "Too much is being sent on this bus already.".into());
-                } else {
-                    transmit(tx, now, command);
+                if !transmit(tx, now, command) {
+                    self.refuse(from, TOO_MUCH.into());
                 }
             }
-            Command::Inject { car, bus, frames } => {
-                for frame in frames {
-                    self.world.inject(car, bus, frame, NodeId::EXTERNAL);
-                }
-            }
-            Command::Duel(command) => self.duel_command(from, command),
+            Command::Inject { car, bus, frames } => self.inject(car, bus, frames),
+            Command::Heist(_) => {}
             Command::Answer { objective, answer } => self.answer(from, objective, answer),
             Command::Hint(objective) => self.hint(from, objective),
             Command::KeepSignal(_) if self.notebook.progress.signals.len() >= MAX_SIGNALS => {
@@ -558,6 +569,59 @@ impl Session {
         }
     }
 
+    /// The same in a heist, where the world is another. Returns the commands that are nothing
+    /// special there.
+    fn handle_heist(&mut self, from: ClientId, command: Command) -> Option<Command> {
+        let Some(heist) = &self.heist else { return Some(command) };
+        let done = match command {
+            // It's the other team's time too.
+            Command::Time(_) => Err("A heist can't be stopped, nor sped up.".into()),
+            Command::Drive(input) => {
+                heist.drive(from, input);
+                Ok(())
+            }
+            Command::LeaveSeat => {
+                self.leave_seat(from);
+                Ok(())
+            }
+            Command::TakeWheel(car) => heist.get_in(from, car),
+            Command::Tap(car) => heist.tap(car).map(|()| {
+                self.name_taps();
+                self.look(from, car);
+            }),
+            Command::Untap(car) => heist.untap(car).map(|()| self.name_taps()),
+            Command::ViewBus(bus) => {
+                let car = self.viewed(from).map(|(car, _)| car).filter(|&car| heist.reaches(car, bus));
+                if let (Some(car), Some(client)) = (car, self.client_mut(from)) {
+                    client.buses.insert(car, bus);
+                }
+                Ok(())
+            }
+            Command::Transmit { car, bus, command } => {
+                match heist.transmit(car, bus, |tx, now| transmit(tx, now, command)) {
+                    Some(false) => Err(TOO_MUCH.into()),
+                    _ => Ok(()),
+                }
+            }
+            Command::Heist(command) => heist.command(from, command),
+            command => return Some(command),
+        };
+        if let Err(why) = done {
+            self.refuse(from, why);
+        }
+        None
+    }
+
+    /// Puts frames from real tools on a bus of a tapped car.
+    pub fn inject(&mut self, car: CarId, bus: BusId, frames: impl IntoIterator<Item = CanFrame>) {
+        if let Some(heist) = &self.heist {
+            return heist.inject(car, bus, frames);
+        }
+        for frame in frames {
+            self.world.inject(car, bus, frame, NodeId::EXTERNAL);
+        }
+    }
+
     /// Changes the notebook, and has everybody told.
     fn write(&mut self, change: impl FnOnce(&mut Notebook)) {
         change(&mut self.notebook);
@@ -567,7 +631,10 @@ impl Session {
 
     /// Turns a client to a tapped car.
     fn look(&mut self, who: ClientId, car: CarId) {
-        let tapped = self.world.car(car).is_some_and(|c| c.tapped());
+        let tapped = match &self.heist {
+            Some(heist) => heist.taps().iter().any(|t| t.id == car),
+            None => self.world.car(car).is_some_and(|c| c.tapped()),
+        };
         if let Some(client) = self.client_mut(who).filter(|_| tapped) {
             client.car = Some(car);
         }
@@ -575,12 +642,16 @@ impl Session {
 
     /// Names new taps "Tap 1", "Tap 2"…, and forgets removed ones.
     fn name_taps(&mut self) {
-        let taps = self.world.taps();
+        let taps: Vec<CarId> = self.taps().iter().map(|t| t.id).collect();
+        let van = self.heist.as_ref().map(heist::Seat::van);
         let mut count = self.taps_named;
         self.write(|n| {
             n.taps.retain(|id, _| taps.contains(id));
             for id in taps {
                 n.taps.entry(id).or_insert_with(|| {
+                    if Some(id) == van {
+                        return TapNote { name: "Van".into(), note: String::new() };
+                    }
                     count += 1;
                     TapNote { name: format!("Tap {count}"), note: String::new() }
                 });
@@ -616,6 +687,12 @@ impl Session {
     /// Frees the driver's seat if `who` sits in it. Nobody's foot is on a pedal then, and in
     /// the sandbox, where the car is out in the traffic, the autopilot takes over.
     fn leave_seat(&mut self, who: ClientId) {
+        if let Some(heist) = &self.heist {
+            if heist.get_out(who) {
+                self.tell_others(who, "got out");
+            }
+            return;
+        }
         if self.driver != Some(who) {
             return;
         }
@@ -661,7 +738,26 @@ impl Session {
 
         let world = &self.world;
         let active = view.map(|(car, _)| car);
-        let tx = view.and_then(|(car, bus)| world.car(car)?.full()?.tx.get(bus.index()));
+        let sending = match (&self.heist, view) {
+            (Some(heist), Some((car, bus))) => heist.transmit(car, bus, |tx, _| Sending::on(tx)),
+            (None, Some((car, bus))) => world.car(car).and_then(|c| c.full()?.tx.get(bus.index())).map(Sending::on),
+            (_, None) => None,
+        }
+        .unwrap_or_default();
+        let (heist, car, cars, seat, watched) = match &self.heist {
+            Some(heist) => {
+                let view = heist.view(id, view);
+                let seat = view.seat.map(|(car, input)| Seat { car, driver: Some(id), input });
+                // Whatever is in the console, the camera stays with whoever drives.
+                let watched = seat.as_ref().map(|s| s.car).or(active);
+                (Some(view.info), view.car, view.cars, seat, watched)
+            }
+            None => {
+                let input = world.player_car().zip(world.player_input());
+                let seat = input.map(|(car, input)| Seat { car, driver: self.driver, input: input.clone() });
+                (None, world.snapshot(view), world.views(), seat, world.watched_from(active))
+            }
+        };
         Some(Update {
             run: self.run,
             play: self.play.clone(),
@@ -669,28 +765,24 @@ impl Session {
             started_by: self.started_by,
             you: id,
             clients: self.clients.iter().map(|c| self.describe(c)).collect(),
-            seat: world.player_car().zip(world.player_input()).map(|(car, input)| Seat {
-                car,
-                driver: self.driver,
-                input: input.clone(),
-            }),
+            seat,
             notebook: changed.then(|| Box::new(self.notebook_for_clients())),
-            car: world.snapshot(view),
-            cars: world.views(),
+            car,
+            cars,
             taps: self.taps(),
             active,
-            watched: world.watched_from(active),
+            watched,
             roster: world.roster().to_vec(),
             flees_at: self.flees_at,
             mission: self.mission.clone(),
-            duel: self.duel.as_ref().map(|(seat, _)| seat.info()),
+            heist,
             event: self.event.as_ref().map(|(event, player)| event.info(player)),
             ranking,
             control: self.control.clone(),
             bridges: Vec::new(),
-            tx_jobs: tx.map(|tx| tx.views()).unwrap_or_default(),
-            diag_log: tx.map(|tx| tx.tester.log().cloned().collect()).unwrap_or_default(),
-            keeping_alive: tx.and_then(|tx| tx.tester.keeping_alive()),
+            tx_jobs: sending.jobs,
+            diag_log: sending.diag_log,
+            keeping_alive: sending.keeping_alive,
             events,
             seen: end,
             events_dropped,
@@ -747,13 +839,14 @@ impl Session {
                 None,
             ),
             Play::Mission(id) => {
-                let Some(m) = self.campaign.playable(id).filter(|m| m.id != LOCKDOWN) else { return };
+                let Some(m) = self.campaign.playable(id) else { return };
                 let state = MissionState::new(m);
                 (Some(m.setup(start.traffic, makes_seed)), Some(state))
             }
-            Play::Lockdown(against) => return self.start_duel(from, *against, start.city),
+            Play::Heist(against) => return self.start_heist(from, *against, start.city),
         };
-        self.duel = None;
+        self.heist = None;
+        start.city = start.city.without_lots();
         let net =
             if start.city == self.city { Arc::clone(&self.world.net) } else { Arc::new(RoadNetwork::new(start.city)) };
         let world = match setup {
@@ -813,102 +906,42 @@ impl Session {
         self.play = start.play;
     }
 
-    /// Sits down to a game of Lockdown.
-    fn start_duel(&mut self, from: ClientId, against: Opponent, city: City) {
+    /// Takes a place in a heist.
+    fn start_heist(&mut self, from: ClientId, against: Opponent, city: City) {
         let seat = match (against, &self.lobby) {
             (Opponent::Team, None) => {
                 return self.refuse(from, "To play against another team, both have to join the same server.".into());
             }
             (Opponent::Team, Some((lobby, team))) => {
-                self.duel = None; // so that we don't meet ourselves
-                lobby.enter(team)
+                self.heist = None; // so that we don't meet ourselves
+                lobby.enter(team, city)
             }
-            (Opponent::Practice, Some((lobby, team))) => lobby.practice(team),
-            (Opponent::Practice, None) => match duel::practice_rules() {
-                Ok(rules) => Lobby::new(rules).practice("You"),
+            (Opponent::Practice, Some((lobby, team))) => lobby.practice(team, city),
+            (Opponent::Practice, None) => match heist::practice_rules() {
+                Ok(rules) => Lobby::new(rules).practice("You", city),
                 Err(why) => return self.refuse(from, why),
             },
         };
-        let stage = seat.stage();
-        self.duel = Some((seat, stage));
-        (self.mission, self.playing) = (None, false);
-        let progress = Progress { name: "Lockdown".into(), signals: duel::papers(), ..Default::default() }.with_makes();
-        (self.control.paused, self.control.speed) = (false, 1.0);
-        self.enter_duel(Start { city, seed: 0, traffic: TRAFFIC, progress, play: Play::Lockdown(against) });
+        self.playing = false;
+        let progress = Progress { name: "Heist".into(), ..Default::default() }.with_makes();
+        self.control = SimControl::default();
+        // This one only has to be there.
+        let world = World::new(seat.net(), 0, 0);
+        let city = seat.city();
+        seat.board(from);
+        self.heist = Some(seat);
+        self.enter_world(Start { city, seed: 0, traffic: 0, progress, play: Play::Heist(against) }, world, None);
         self.started_by = Some(from);
-        self.tell_others(from, "started Lockdown");
-    }
-
-    /// Gets the car that the duel is about now, with the targets as they were.
-    fn enter_duel(&mut self, start: Start) {
-        let Some((seat, _)) = &self.duel else { return };
-        let net =
-            if start.city == self.city { Arc::clone(&self.world.net) } else { Arc::new(RoadNetwork::new(start.city)) };
-        let world = seat.world(&net, self.run);
-        let mut mission = MissionState::new(&self.campaign.lockdown);
-        if let Some(before) = self.mission.take() {
-            (mission.hints, mission.done) = (before.hints, before.done);
-            mission.finished = before.finished;
-        }
-        self.enter_world(start, world, Some(mission));
-    }
-
-    /// The same duel with another car, or the same one as it was.
-    fn change_car(&mut self) {
-        let (city, play, progress) = (self.city, self.play.clone(), self.notebook.progress.clone());
-        self.enter_duel(Start { city, seed: 0, traffic: TRAFFIC, progress, play });
-    }
-
-    /// Forgets which targets have been hit.
-    fn forget_hits(&mut self) {
-        if let Some(mission) = &mut self.mission {
-            mission.done.fill(false);
-            mission.finished = false;
-        }
-    }
-
-    fn duel_command(&mut self, from: ClientId, command: DuelCommand) {
-        self.follow_duel();
-        let Some((seat, _)) = &self.duel else { return };
-        match command {
-            DuelCommand::Protect(defences) => match seat.protect(defences) {
-                Ok(()) => {
-                    self.forget_hits();
-                    self.change_car();
-                    self.tell_others(from, "changed what protects your car");
-                }
-                Err(why) => self.refuse(from, why),
-            },
-            DuelCommand::Ready(ready) => {
-                seat.ready(ready);
-                self.tell_others(from, if ready { "said that you're ready" } else { "said that you aren't ready" });
-            }
-            DuelCommand::FreshCar => {
-                self.change_car();
-                self.tell_others(from, "started over with a fresh car");
-            }
-        }
-    }
-
-    /// Goes along when the duel has moved on, which the other team can bring about too.
-    fn follow_duel(&mut self) {
-        let Some((seat, known)) = &mut self.duel else { return };
-        let stage = seat.stage();
-        if stage == std::mem::replace(known, stage) {
-            return;
-        }
-        if stage == Stage::Attack {
-            self.forget_hits();
-            (self.control.paused, self.control.speed) = (false, 1.0);
-            self.change_car();
-        }
-        self.tell_all(News::Duel(stage));
+        self.tell_others(from, "started a heist");
     }
 
     /// Advances the world by `dt`, and appends the traffic of the tapped cars to `out`.
     pub fn step(&mut self, dt: Duration, out: &mut Vec<(CarId, BusEvent)>) {
         let before = out.len();
-        self.world.step(dt, out);
+        match &self.heist {
+            Some(heist) => heist.step(dt, out),
+            None => self.world.step(dt, out),
+        }
         if self.mission.is_some() {
             self.frames.extend(out[before..].iter().map(|(id, e)| ((*id, e.bus, e.frame.id()), e.frame)));
         }
@@ -921,6 +954,9 @@ impl Session {
     }
 
     pub fn taps(&self) -> Vec<TapInfo> {
+        if let Some(heist) = &self.heist {
+            return heist.taps();
+        }
         let anonymous = self.world.anonymous_taps();
         let tapped = self.world.cars().iter().filter(|c| c.tapped());
         tapped.map(|c| TapInfo { id: c.id, locked: c.locked, anonymous }).collect()
@@ -1062,16 +1098,10 @@ impl Session {
                 Some(News::Wrong)
             }
         };
-        // A team that breaks into its own car has work to do, not a reason to celebrate.
-        let trying = self.duel.as_ref().is_some_and(|(_, stage)| *stage != Stage::Attack);
-        let finished = !active.finished && active.done.iter().all(|&d| d) && !trying;
-        let hit = active.done[i];
+        let finished = !active.finished && active.done.iter().all(|&d| d);
         let id = active.id.clone();
         if let Some(news) = news {
             self.tell_all(news);
-        }
-        if let Some((seat, _)) = self.duel.as_ref().filter(|_| hit) {
-            seat.hit(i);
         }
         if held_against {
             self.mark(|sheet| sheet.wrong = sheet.wrong.saturating_add(1));
@@ -1146,10 +1176,6 @@ impl Session {
             self.mark(|sheet| sheet.solved = Some(sheet.worth(&challenge) + first));
             return self.tell_all(News::Finished);
         }
-        if let Some((seat, _)) = &self.duel {
-            seat.ready(true);
-            return self.tell_all(News::Finished);
-        }
         // Whoever plays it again may decide again.
         let choice = self.definition().and_then(|m| m.choice.as_ref()).map(|c| c.id.clone());
         self.write(|n| {
@@ -1182,11 +1208,24 @@ impl Session {
         }
     }
 
+    /// Passes on what has happened in the heist, which the other team can bring about too.
+    fn follow_heist(&mut self) {
+        let news = self.heist.as_ref().map(heist::Seat::take_news).unwrap_or_default();
+        if news.is_empty() {
+            return;
+        }
+        // A tap may be gone.
+        self.name_taps();
+        for news in news {
+            self.tell_all(news);
+        }
+    }
+
     /// Advances live "make the car do X" objectives by `dt` of the player's time.
     pub fn tick(&mut self, dt: Duration) {
         // Pausing the world doesn't pause this, nor makes speeding it up any shorter.
         self.tick_waits(dt);
-        self.follow_duel();
+        self.follow_heist();
         if self.mission.is_none() || self.control.paused || !self.is_open() {
             return;
         }
@@ -1318,8 +1357,19 @@ fn describe_time(before: &SimControl, after: &SimControl) -> String {
     }
 }
 
-/// Applies a command to the player's transmitter on one bus.
-fn transmit(tx: &mut Transmitter, now: SimTime, command: TxCommand) {
+const TOO_MUCH: &str = "Too much is being sent on this bus already.";
+
+/// Applies a command to the player's transmitter on one bus, unless it's too busy.
+fn transmit(tx: &mut Transmitter, now: SimTime, command: TxCommand) -> bool {
+    let full = match &command {
+        TxCommand::Start(_) => tx.jobs.len() >= MAX_JOBS,
+        TxCommand::SendOnce(_) => tx.once.len() >= MAX_ONCE,
+        TxCommand::Script(frames) => tx.scripted.len() + frames.len() > MAX_SCRIPTED,
+        _ => false,
+    };
+    if full {
+        return false;
+    }
     match command {
         TxCommand::SendOnce(job) => tx.send_once(*job),
         TxCommand::Start(job) => tx.start(*job, now),
@@ -1340,6 +1390,7 @@ fn transmit(tx: &mut Transmitter, now: SimTime, command: TxCommand) {
         TxCommand::Diag(DiagCommand::KeepAlive(target)) => tx.tester.set_keepalive(target, now),
         TxCommand::Diag(DiagCommand::ClearLog) => tx.tester.clear_log(),
     }
+    true
 }
 
 #[cfg(test)]

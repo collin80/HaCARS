@@ -86,11 +86,23 @@ impl CityType {
 pub struct City {
     pub kind: CityType,
     pub number: u64,
+    /// It has car parks, for a heist.
+    #[serde(default)]
+    pub lots: bool,
 }
 
 impl City {
     pub fn new(kind: CityType, number: u64) -> Self {
-        Self { kind, number }
+        Self { kind, number, lots: false }
+    }
+
+    /// The same city with car parks, which take the place of some buildings.
+    pub fn with_lots(self) -> Self {
+        Self { lots: true, ..self }
+    }
+
+    pub fn without_lots(self) -> Self {
+        Self { lots: false, ..self }
     }
 }
 

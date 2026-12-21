@@ -6,6 +6,7 @@ pub mod bump;
 pub mod cities;
 pub mod geom;
 pub mod land;
+pub mod lots;
 pub mod roads;
 pub mod scenario;
 pub mod solids;

@@ -20,6 +20,7 @@ use bevy::render::render_resource::PrimitiveTopology;
 use vehicle_sim::rng::SimRng;
 
 use crate::daylight::{AfterDark, Sun};
+use crate::shine::{Finish, Finishes};
 #[cfg(test)]
 use crate::sim::cities::CityType;
 use crate::sim::geom::{Path, Pose2};
@@ -403,7 +404,44 @@ impl MeshParts {
         self.alphas.push(alpha);
     }
 
+    /// Which way a texture's first coordinate goes at each corner, and in the last number on
+    /// which side the second one is. `None` if there's no texture on it.
+    fn tangents(&self) -> Option<Vec<[f32; 4]>> {
+        let mut along = vec![(Vec3::ZERO, Vec3::ZERO); self.positions.len()];
+        let mut textured = false;
+        for tri in self.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| tri[k] as usize);
+            let at = |i: usize| (Vec3::from(self.positions[i]), Vec2::from(self.uvs[i]));
+            let ((pa, ta), (pb, tb), (pc, tc)) = (at(a), at(b), at(c));
+            let ((e, f), (s, t)) = ((pb - pa, pc - pa), (tb - ta, tc - ta));
+            let area = s.perp_dot(t);
+            if area.abs() < 1e-9 {
+                continue;
+            }
+            textured = true;
+            let (u, v) = ((e * t.y - f * s.y) / area, (f * s.x - e * t.x) / area);
+            for i in [a, b, c] {
+                along[i].0 += u;
+                along[i].1 += v;
+            }
+        }
+        textured.then(|| {
+            let tangent = |(&(u, v), n): (&(Vec3, Vec3), &[f32; 3])| {
+                let n = Vec3::from(*n);
+                let t = (u - n * n.dot(u)).normalize_or(Vec3::X);
+                let side = if n.cross(t).dot(v) < 0.0 { -1.0 } else { 1.0 };
+                [t.x, t.y, t.z, side]
+            };
+            along.iter().zip(&self.normals).map(tangent).collect()
+        })
+    }
+
     pub fn build(self) -> Mesh {
+        let ground = self.tangents().map(|tangents| {
+            // For what's larger than a texture: puddles.
+            let wide = |p: &[f32; 3]| [p[0] / surfaces::WIDER, p[2] / surfaces::WIDER];
+            (tangents, self.positions.iter().map(wide).collect::<Vec<_>>())
+        });
         let colors: Vec<[f32; 4]> = self.alphas.iter().map(|&a| [1.0, 1.0, 1.0, a]).collect();
         let mesh =
             Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD)
@@ -411,6 +449,12 @@ impl MeshParts {
                 .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs)
                 .with_inserted_indices(Indices::U32(self.indices));
+        let mesh = match ground {
+            Some((tangents, wide)) => mesh
+                .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, tangents)
+                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, wide),
+            None => mesh,
+        };
         if colors.is_empty() { mesh } else { mesh.with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors) }
     }
 
@@ -523,6 +567,7 @@ fn spawn_sun(mut commands: Commands) {
     // `daylight.rs` sets the sky, the sun and the ambient light.
     commands.spawn((
         Sun,
+        crate::shine::everything(),
         DirectionalLight { shadow_maps_enabled: true, ..default() },
         Transform::default(),
         shadow_cascades(220.0), // until the settings are applied
@@ -535,6 +580,7 @@ fn spawn_environment(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     surfaces: Res<Surfaces>,
+    mut finishes: ResMut<Finishes>,
 ) {
     let (cx, cy) = ((net.0.grid.0 + net.0.grid.2) / 2.0, (net.0.grid.1 + net.0.grid.3) / 2.0);
     let size = land_size(&net.0);
@@ -552,14 +598,16 @@ fn spawn_environment(
     concrete.rect((cx - size / 2.0, quay - 6.0), (cx + size / 2.0, quay), 0.04);
     spawn_parts(&mut commands, &mut meshes, flat(&mut materials, Color::srgb(0.58, 0.57, 0.54)), concrete, false);
     let water_depth = 1400.0;
+    let water = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.16, 0.34, 0.50),
+        perceptual_roughness: 0.25,
+        ..default()
+    });
+    finishes.note(&water, Finish::Water);
     commands.spawn((
         Scenery,
         Mesh3d(meshes.add(Plane3d::default().mesh().size(size as f32, water_depth))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.16, 0.34, 0.50),
-            perceptual_roughness: 0.25,
-            ..default()
-        })),
+        MeshMaterial3d(water),
         Transform::from_translation(world(cx, quay - 6.0 - water_depth as f64 / 2.0, 0.03)),
     ));
 }
@@ -617,6 +665,7 @@ fn spawn_roads(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     surfaces: Res<Surfaces>,
+    mut finishes: ResMut<Finishes>,
 ) {
     let net = &net.0;
     let mut asphalt = MeshParts::default();
@@ -675,6 +724,11 @@ fn spawn_roads(
         }
     }
 
+    let mut paint = [MeshParts::default(), MeshParts::default()];
+    for (i, lot) in net.lots.iter().enumerate() {
+        places::car_park(lot, [&mut asphalt, &mut white], paint.get_mut(i));
+    }
+
     // Junction boxes: asphalt, raised corners, stop lines and crossings.
     let h = JUNCTION_HALF;
     let r = STREET_HALF_WIDTH;
@@ -727,11 +781,18 @@ fn spawn_roads(
 
     let paint_white = flat(&mut materials, Color::srgb(0.92, 0.92, 0.88));
     let paint_yellow = flat(&mut materials, Color::srgb(0.90, 0.72, 0.18));
+    finishes.note(&paint_white, Finish::RoadPaint);
+    finishes.note(&paint_yellow, Finish::RoadPaint);
     spawn_parts(&mut commands, &mut meshes, surfaces.asphalt.clone(), asphalt.laid_from_above(), false);
     spawn_parts(&mut commands, &mut meshes, surfaces.paving.clone(), walk, false);
     spawn_parts(&mut commands, &mut meshes, paint_white, white, false);
     spawn_parts(&mut commands, &mut meshes, paint_yellow, yellow, false);
     spawn_parts(&mut commands, &mut meshes, surfaces.gravel.clone(), gravel.laid_from_above(), false);
+    for (parts, (r, g, b)) in paint.into_iter().zip([(0.90, 0.42, 0.10), (0.16, 0.30, 0.68)]) {
+        let colour = flat(&mut materials, Color::srgb(r, g, b));
+        finishes.note(&colour, Finish::RoadPaint);
+        spawn_parts(&mut commands, &mut meshes, colour, parts, false);
+    }
     let (mut concrete, mut surface) = (MeshParts::default(), MeshParts::default());
     places::viaducts(net, &mut concrete, &mut surface);
     let grey = flat(&mut materials, Color::srgb(0.60, 0.60, 0.58));
@@ -1055,13 +1116,14 @@ fn spawn_city(
     mut materials: ResMut<Assets<StandardMaterial>>,
     surfaces: Res<Surfaces>,
     billboards: Res<Billboards>,
+    mut finishes: ResMut<Finishes>,
 ) {
     let net = &net.0;
     let index = RoadIndex::new(net);
     let (city, parts) = draw_land(net.land());
     let sites = Sites::new(net, &index, net.land());
     sites.spawn(net, &mut commands, &mut meshes, &mut materials, &billboards);
-    parts.spawn(&mut commands, &mut meshes, &mut materials, &surfaces);
+    parts.spawn(&mut commands, &mut meshes, &mut materials, &mut finishes, &surfaces);
 
     // Street lights along the right-hand pavement, and along the expressway.
     let ramps = Ramps::new(net);
@@ -1151,8 +1213,10 @@ fn spawn_city(
         })
     };
     let m = glass(&mut materials, (0.14, 0.19, 0.25));
+    finishes.note(&m, Finish::Window);
     spawn_parts(&mut commands, &mut meshes, m, city.windows, false);
     let m = glass(&mut materials, (0.25, 0.36, 0.44));
+    finishes.note(&m, Finish::Window);
     spawn_parts(&mut commands, &mut meshes, m, city.curtain, true);
     for (parts, (r, g, b)) in [
         (city.frame, (0.32, 0.33, 0.35)),
@@ -1277,6 +1341,7 @@ mod tests {
         use std::sync::Arc;
         let mut app = App::new();
         app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Finishes>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Image>>();
         app.add_systems(Startup, (surfaces::draw_surfaces, billboards::paint_billboards));

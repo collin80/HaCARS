@@ -23,9 +23,11 @@ mod programs;
 mod saves;
 mod scene;
 mod settings;
+mod shine;
 mod store;
 mod sync;
 mod ui;
+mod weather;
 
 use std::sync::Arc;
 
@@ -232,7 +234,7 @@ fn main() -> AppExit {
         .add_plugins((
             (sync::SyncPlugin, online::OnlinePlugin, programs::ProgramsPlugin),
             scene::ScenePlugin,
-            daylight::DaylightPlugin,
+            (daylight::DaylightPlugin, weather::WeatherPlugin, shine::ShinePlugin),
             car_view::CarViewPlugin,
             camera::CameraPlugin,
             audio::AudioPlugin,

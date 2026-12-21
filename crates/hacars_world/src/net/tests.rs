@@ -647,27 +647,41 @@ fn client_vcan() {
     assert!(engine.len() > 380 && at(0.05) > 6.0 && at(0.95) < 14.0, "10 ms apart, as on the bus");
 }
 
-/// Two teams on one server find each other, protect their cars and change over.
+/// Two teams on one server find each other, and are in the same city.
 #[test]
-fn two_teams_play_lockdown() {
-    use crate::duel::{Defence, DuelCommand, Opponent, Stage};
+fn two_teams_play_a_heist() {
+    use crate::heist::{Opponent, Stage, Status};
     let server = server(Config::default());
     let (ann, ben) = (join(&server, "Ann", "Red"), join(&server, "Ben", "Blue"));
     let at = |link: &NetLink, stage: Stage| {
-        wait(link, "the next stage", |u| u.duel.as_ref().is_some_and(|d| d.stage == stage) && u.active.is_some())
+        wait(link, "the next stage", |u| u.heist.as_ref().is_some_and(|h| h.stage == stage) && u.active.is_some())
     };
-    ann.send(start(Play::Lockdown(Opponent::Team)));
-    at(&ann, Stage::Waiting);
-    ben.send(start(Play::Lockdown(Opponent::Team)));
-    assert_eq!(at(&ann, Stage::Defend).duel.unwrap().opponent.as_deref(), Some("Blue"));
-    assert_eq!(at(&ben, Stage::Defend).duel.unwrap().opponent.as_deref(), Some("Red"));
-    ann.send(Command::Duel(DuelCommand::Protect(vec![Defence::NewKey])));
-    wait(&ann, "the new key", |u| u.duel.as_ref().is_some_and(|d| d.ours == [Defence::NewKey]));
-    for link in [&ann, &ben] {
-        link.send(Command::Duel(DuelCommand::Ready(true)));
-    }
-    assert!(at(&ben, Stage::Attack).duel.unwrap().known_key.is_some());
-    at(&ann, Stage::Attack);
-    let too_many = Command::Duel(DuelCommand::Protect(vec![Defence::NewKey; 1000]));
-    assert!(check(&mut too_many.clone()).is_err());
+    ann.send(start(Play::Heist(Opponent::Team)));
+    let waiting = at(&ann, Stage::Waiting);
+    let van = waiting.heist.unwrap().us.van;
+    assert!(waiting.seat.is_some_and(|s| s.car == van) && waiting.city.lots);
+    ben.send(start(Play::Heist(Opponent::Team)));
+    let (a, b) = (at(&ann, Stage::Running), at(&ben, Stage::Running));
+    let (h, g) = (a.heist.unwrap(), b.heist.clone().unwrap());
+    assert_eq!((h.them.unwrap().name.as_str(), g.them.unwrap().name.as_str()), ("Blue", "Red"));
+    assert_eq!((a.city, h.targets.len()), (b.city, g.targets.len()));
+    assert!(h.us.van != g.us.van && g.targets.iter().all(|t| t.status == Status::Parked));
+    // One drives, and the other sees it.
+    let place = |u: &Update| u.cars.iter().find(|c| c.id == van).map(|c| (c.x, c.y)).unwrap();
+    let from = place(&b);
+    let go =
+        DriverInput { throttle: 0.5, selector: vehicle_sim::GearSelector::Drive, steers: true, ..Default::default() };
+    ann.send(Command::Drive(go));
+    wait(&ben, "their van to move", |u| {
+        let at = place(u);
+        (at.0 - from.0).hypot(at.1 - from.1) > 3.0
+    });
+    // Nobody stops the clock.
+    ann.send(Command::Time(TimeCommand::Pause(true)));
+    let refused = wait(&ann, "a refusal", |u| u.news.iter().any(|n| matches!(n, News::Refused(_))));
+    assert!(!refused.control.paused);
+    // Whoever leaves gives up.
+    ann.send(start(Play::Nothing));
+    wait(&ben, "them to go", |u| u.heist.as_ref().is_some_and(|h| h.them.as_ref().is_some_and(|t| t.gone)));
+    assert!(!wait(&ann, "the title", |u| u.play == Play::Nothing).city.lots);
 }

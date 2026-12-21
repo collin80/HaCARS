@@ -17,8 +17,8 @@ use can_bridge::BridgeStats;
 use can_core::{BusEvent, BusId, CanFrame, SimTime};
 use vehicle_sim::DriverInput;
 
-use crate::duel::{DuelCommand, DuelInfo, Opponent, Stage};
 use crate::event::{EventInfo, Rank};
+use crate::heist::{HeistCommand, HeistInfo, Opponent, Stage};
 use crate::mission::progress::{PlayerSignal, Progress};
 use crate::session::{Failure, MissionState, SimControl};
 use crate::sim::cities::City;
@@ -64,9 +64,10 @@ pub enum Command {
     Time(TimeCommand),
     /// The controls of the car the player sits in. Whoever comes first gets the seat.
     Drive(DriverInput),
-    /// Let somebody else drive. In the sandbox that's the autopilot.
+    /// Let somebody else drive. In the sandbox that's the autopilot. In a heist the car stays
+    /// where it is.
     LeaveSeat,
-    /// Drive a tapped car in place of the autopilot. Only in the sandbox.
+    /// Drive a tapped car in place of the autopilot, in the sandbox, or get into one in a heist.
     TakeWheel(CarId),
     /// Tap a car, and show its bus.
     Tap(CarId),
@@ -103,7 +104,7 @@ pub enum Command {
     },
     /// Rename a tap, or write something about it.
     NoteTap(CarId, TapNote),
-    Duel(DuelCommand),
+    Heist(HeistCommand),
 }
 
 /// What to play next, in which city.
@@ -126,8 +127,8 @@ pub enum Play {
     /// Every tool and any car, with no objectives.
     Sandbox(MissionCar),
     Mission(String),
-    /// Two teams protect a car each, and then attack the other's.
-    Lockdown(Opponent),
+    /// Two teams steal as many parked cars as they can: see [`heist`](crate::heist).
+    Heist(Opponent),
 }
 
 /// A change to the time controls.
@@ -201,8 +202,8 @@ pub enum News {
     Refused(String),
     /// What somebody else in the team did.
     Teammate(String),
-    /// A game of Lockdown has got this far.
-    Duel(Stage),
+    /// A heist has got this far.
+    Heist(Stage),
 }
 
 /// Somebody connected to the session.
@@ -288,8 +289,8 @@ pub struct Update {
     pub flees_at: Option<SimTime>,
     /// `None` in the sandbox.
     pub mission: Option<MissionState>,
-    /// How it stands between the two teams in a [`Play::Lockdown`].
-    pub duel: Option<DuelInfo>,
+    /// How it stands between the two teams in a [`Play::Heist`].
+    pub heist: Option<HeistInfo>,
     /// The competition that this is part of.
     pub event: Option<EventInfo>,
     /// Its leaderboard, only when that has changed.

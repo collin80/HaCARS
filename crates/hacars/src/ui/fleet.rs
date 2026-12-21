@@ -106,6 +106,10 @@ pub fn selection_card(
                 }
             });
             ui.label(format!("{} · {:.0} km/h", car.place, car.speed_kph));
+            let target = latest.heist.as_ref().and_then(|h| h.targets.iter().find(|t| t.car == car.id));
+            if let Some(t) = target {
+                ui.label(format!("{} lockout, {} points", super::heist::lock_name(t.kind), t.points));
+            }
             let tapped = latest.taps.iter().find(|t| t.id == car.id && !t.anonymous);
             match tapped {
                 Some(tap) => {
@@ -170,7 +174,7 @@ pub fn tap_switcher(
                 .selectable_label(active, text)
                 .on_hover_text(format!("{whose}\nClick to show this bus in the tools and select the car"));
             if r.clicked() {
-                show(tap, active, focus, commands);
+                show(tap, active, latest.heist.is_some(), focus, commands);
             }
         }
         if ui.small_button("Manage…").on_hover_text("Rename, annotate and remove taps").clicked() {
@@ -209,12 +213,12 @@ pub fn tap_switcher(
 }
 
 /// Shows a tap's bus in the tools and selects its car, unless the player isn't to know
-/// which car it's on.
-fn show(tap: &TapInfo, active: bool, focus: &mut Focus, commands: &mut Vec<Command>) {
+/// which car it's on, or `drives_on` in another one and has to see the road.
+fn show(tap: &TapInfo, active: bool, drives_on: bool, focus: &mut Focus, commands: &mut Vec<Command>) {
     if !active {
         commands.push(Command::View(tap.id));
     }
-    if !tap.anonymous {
+    if !tap.anonymous && !drives_on {
         focus.selected = Some(tap.id);
     }
 }
@@ -279,7 +283,7 @@ pub fn tap_manager(
                         "Show this bus in the tools and point the camera at its car"
                     });
                     if view.clicked() {
-                        show(tap, active, focus, commands);
+                        show(tap, active, latest.heist.is_some(), focus, commands);
                     }
                     commands.extend(notes.remove_button(ui, latest, tap.id, tap.locked));
                 });

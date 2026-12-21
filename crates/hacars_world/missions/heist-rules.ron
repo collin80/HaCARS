@@ -1,0 +1,20 @@
+// The numbers of a heist, to tune between games: copy this file, change it, and start the
+// server with --heist <file> (or the game with HACARS_HEIST=<file>, to practise).
+(
+    // How long it takes, in seconds. It's over sooner when every car has been brought home.
+    secs: 1500,
+    // How near one of a team's vehicles has to be, in metres, to tap a car or to get into it.
+    reach: 15.0,
+    // How many taps a team has. One comes back when its car is home, or when it's removed.
+    taps: 3,
+    // How long a car has to stand still to be searched for the other team's tap, in seconds.
+    sweep_secs: 5,
+    // The parked cars: how many have each lockout, and what one of them brings.
+    locks: [
+        (kind: Code, cars: 5, points: 100),
+        (kind: Question, cars: 5, points: 200),
+        (kind: Batch, cars: 4, points: 500),
+        (kind: Serial, cars: 4, points: 1000),
+        (kind: Relay, cars: 2, points: 1500),
+    ],
+)

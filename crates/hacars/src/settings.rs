@@ -13,6 +13,7 @@ use crate::sim::cities::CityType;
 pub use crate::sim::scenario::MAX_TRAFFIC;
 use crate::sim::scenario::{MissionCar, TRAFFIC};
 use crate::store::{self, Loaded};
+use crate::weather::Weather;
 
 const FILE: &str = "settings";
 
@@ -27,16 +28,19 @@ pub enum Quality {
     Normal,
     /// Sharper shadows that reach further.
     High,
+    /// And materials that reflect what's around them (`shine.rs`).
+    Ultra,
 }
 
 impl Quality {
-    pub const ALL: [Self; 3] = [Self::Low, Self::Normal, Self::High];
+    pub const ALL: [Self; 4] = [Self::Low, Self::Normal, Self::High, Self::Ultra];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Low => "Low",
             Self::Normal => "Normal",
             Self::High => "High",
+            Self::Ultra => "Ultra",
         }
     }
 
@@ -46,7 +50,7 @@ impl Quality {
         match self {
             Self::Low => 2,
             Self::Normal => 6,
-            Self::High => 12,
+            Self::High | Self::Ultra => 12,
         }
     }
 
@@ -55,7 +59,7 @@ impl Quality {
         match self {
             Self::Low => None,
             Self::Normal => Some((220.0, 2048)),
-            Self::High => Some((350.0, 4096)),
+            Self::High | Self::Ultra => Some((350.0, 4096)),
         }
     }
 }
@@ -79,6 +83,8 @@ pub struct Settings {
     pub car: MissionCar,
     /// The time of day in the sandbox.
     pub time: TimeOfDay,
+    /// The weather everywhere, or a different one each time.
+    pub weather: Option<Weather>,
     /// The sandbox's city. Each save has its own.
     pub city: u64,
     pub city_type: CityType,
@@ -117,6 +123,7 @@ impl Default for Settings {
             minimap: true,
             car: MissionCar::default(),
             time: TimeOfDay::default(),
+            weather: None,
             city: 1,
             city_type: CityType::default(),
             traffic: TRAFFIC,
@@ -173,7 +180,7 @@ fn apply_quality(
     mut map: ResMut<DirectionalLightShadowMap>,
     mut sun: Query<(&mut DirectionalLight, &mut CascadeShadowConfig)>,
     // Cameras that draw to the same window have to agree on this.
-    mut cameras: Query<&mut Msaa>,
+    mut cameras: Query<&mut Msaa, Without<crate::shine::MirrorCamera>>,
 ) {
     let shadows = settings.quality.shadows();
     for (mut light, mut cascades) in &mut sun {

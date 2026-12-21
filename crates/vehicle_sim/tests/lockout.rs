@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use can_core::{BusEvent, BusId, CanFrame, CanId, SimTime};
-use vehicle_sim::lockout::{CODE_GAP, CODES, KNOWN_RULE, tangle};
+use vehicle_sim::assistant::Order;
+use vehicle_sim::lockout::{CODE_GAP, CODES, KNOWN_RULE, LOCK, tangle};
 use vehicle_sim::reference::kestrel_sparrow;
 use vehicle_sim::{DriverInput, GearSelector, LockoutKind, Make, Vehicle, VehicleConfig, VehicleLayout};
 
@@ -176,5 +177,63 @@ fn it_fits_any_make() {
         for ours in [id, id + 1, id + 0x10, id + 0x11] {
             assert!(layout.message_index(CanId::Standard(ours)).is_none() && ours < 0x400, "seed {seed}: {ours:X}");
         }
+    }
+}
+
+/// Opens it with the right answers, as its key would.
+fn unlock(car: &mut Vehicle, input: &DriverInput) {
+    for _ in 0..1500 {
+        let id = car.lockout().unwrap().ids()[1];
+        if let Some(answer) = car.lockout().unwrap().answer() {
+            car.inject(BusId(0), CanFrame::classic(id, &answer).unwrap());
+        }
+        run(car, 4, input, |_| None);
+        if car.state().engine_on {
+            return;
+        }
+    }
+    panic!("the right answer has to start it");
+}
+
+#[test]
+fn anybody_can_lock_it_again_but_not_at_once() {
+    for kind in [LockoutKind::Code, LockoutKind::Question, LockoutKind::Batch] {
+        let mut car = car(kind, Make::generate(5).small, 3);
+        unlock(&mut car, &go());
+        let id = car.lockout().unwrap().ids()[1];
+        let lock = CanFrame::classic(id, &LOCK).unwrap();
+        car.inject(BusId(0), lock);
+        run(&mut car, 100, &go(), |_| None);
+        assert!(car.state().engine_on, "{kind:?}: too soon");
+        run(&mut car, 21_000, &go(), |_| None);
+        car.inject(BusId(0), lock);
+        run(&mut car, 100, &go(), |_| None);
+        assert!(!car.state().engine_on && !car.lockout().unwrap().released(), "{kind:?}");
+        // The key still works, and on the move too.
+        assert!(car.state().speed_mps > 5.0);
+        unlock(&mut car, &go());
+    }
+}
+
+#[test]
+fn the_assistant_obeys_anybody_for_a_moment() {
+    for seed in 0..20 {
+        let make = Make::generate(seed);
+        let layout = if seed % 2 == 0 { make.small } else { make.large };
+        let mut car = car(LockoutKind::Relay, layout, seed);
+        car.fit_assistant(seed);
+        let ids = car.lockout().unwrap().ids();
+        let assistant = car.assistant().unwrap().clone();
+        assert!(!ids.contains(&assistant.id()));
+        let order = Order { steering_deg: 30.0, throttle: 0.5, brake: 0.0 };
+        let bus = car.lockout_bus();
+        run(&mut car, 60, &DriverInput::default(), |_| None);
+        assert_eq!(car.ordered(0.0), None);
+        car.inject(bus, assistant.order(&order));
+        run(&mut car, 10, &DriverInput::default(), |_| None);
+        assert_eq!(car.ordered(0.0), Some(order));
+        assert_eq!(car.ordered(0.5).unwrap().throttle, 0.0, "the driver's brake is stronger");
+        run(&mut car, 250, &DriverInput::default(), |_| None);
+        assert_eq!(car.ordered(0.0), None);
     }
 }

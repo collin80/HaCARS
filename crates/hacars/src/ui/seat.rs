@@ -83,6 +83,8 @@ pub(super) fn driver_seat(
                             seat.leave();
                             commands.push(Command::LeaveSeat);
                         }
+                    } else if latest.heist.is_some() {
+                        ui.weak("(the car you sit in)");
                     } else if latest.driving()
                         && latest.teammates().next().is_some()
                         && ui.small_button("Leave it").on_hover_text("Let a teammate drive").clicked()
@@ -100,7 +102,7 @@ pub(super) fn driver_seat(
                             .add(pedal("Start (T)").min_size(Vec2::new(70.0, 30.0)))
                             .on_hover_text("Press (or press T) to start the engine, if the lockout lets you");
                         seat.ui_start = start.is_pointer_button_down_on();
-                        if latest.car.outputs.engine_running {
+                        if latest.hands().is_some_and(|h| h.engine_on) {
                             ui.colored_label(good(), "The engine is running");
                         } else {
                             ui.colored_label(warn(), "The engine is off");
@@ -125,7 +127,7 @@ pub(super) fn driver_seat(
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Steering");
                     // While the car steers, the slider shows what it does.
-                    let shown = latest.car.state.as_ref().filter(|_| !input.steers).map(|s| s.steering_deg);
+                    let shown = latest.hands().filter(|_| !input.steers).map(|h| h.steering_deg);
                     let mut deg = shown.unwrap_or(input.steering_deg).round();
                     let slider = egui::Slider::new(&mut deg, 540.0..=-540.0).suffix("°").text("(Left/Right)");
                     if ui.add(slider).changed() {
@@ -162,6 +164,7 @@ pub(super) fn driver_seat(
                     ui.toggle_value(&mut input.hazard_switch, "Hazards (Z)");
                 });
                 // (Always there in the sandbox, so that the buttons stay under the mouse.)
+                let sandbox = sandbox || latest.heist.is_some();
                 if sandbox || latest.car.speed_kph > 0.5 {
                     ui.small(if sandbox && input.steers {
                         "You steer, on the road or off it. K has the car find its lane again, or puts it back on the road."

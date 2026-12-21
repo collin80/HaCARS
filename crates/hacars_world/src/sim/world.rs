@@ -43,6 +43,8 @@ use super::solids::STEP;
 use super::transmit::Transmitter;
 use super::workshop::Workshop;
 
+pub mod crew;
+
 pub type CarId = u32;
 
 /// Bumper to bumper.
@@ -109,6 +111,18 @@ impl<'de> Deserialize<'de> for CarLook {
 }
 
 impl CarLook {
+    /// One in a colour from the list, by its name.
+    pub fn new(body: Body, color_name: &str) -> Self {
+        let (color_name, color) = PAINTS.into_iter().find(|(name, _)| *name == color_name).unwrap_or(PAINTS[0]);
+        Self { body, color, color_name }
+    }
+
+    /// One in any colour.
+    pub fn any(body: Body, dice: u64) -> Self {
+        let (color_name, color) = PAINTS[(dice % PAINTS.len() as u64) as usize];
+        Self { body, color, color_name }
+    }
+
     /// "blue sedan".
     pub fn describe(&self) -> String {
         format!("{} {}", self.color_name, self.body.label())
@@ -344,6 +358,8 @@ pub struct FullCar {
     pub vehicle: Vehicle,
     /// What the player is transmitting, per bus.
     pub tx: Vec<Transmitter>,
+    /// The same for the other team, where there are two. Empty elsewhere.
+    pub rival_tx: Vec<Transmitter>,
     /// The bus that whoever looks at this car sees first.
     pub bus: BusId,
     /// A mission's tap may reach only this one.
@@ -355,7 +371,15 @@ pub struct FullCar {
 impl FullCar {
     fn new(vehicle: Vehicle, driver: Driver) -> Box<Self> {
         let tx = vehicle.layout().buses.iter().map(|b| Transmitter::new(b.fd)).collect();
-        Box::new(Self { vehicle, tx, bus: BusId::default(), only_bus: None, workshop: None, driver })
+        Box::new(Self {
+            vehicle,
+            tx,
+            rival_tx: Vec::new(),
+            bus: BusId::default(),
+            only_bus: None,
+            workshop: None,
+            driver,
+        })
     }
 
     /// Whether the tap reaches this bus.
@@ -414,6 +438,8 @@ pub struct Car {
     nudged: bool,
     /// The lane it was on before this one.
     behind: Option<LaneId>,
+    /// A car of a heist, and whether somebody sits in it: see [`crew`].
+    crew: Option<bool>,
 }
 
 /// Where a car's driver is going.
@@ -485,6 +511,13 @@ impl Car {
             Some(_) if self.off_road() => format!("the ground beside {}", net.describe(self.lane)),
             _ => net.describe(self.lane),
         }
+    }
+
+    /// It was left somewhere and doesn't move, so there's nothing to work out.
+    fn rests(&self) -> bool {
+        self.crew == Some(false)
+            && self.v == 0.0
+            && self.loose.is_none_or(|l| l.slip.abs() < 1e-3 && l.spin.abs() < 1e-3 && l.drop == 0.0)
     }
 
     /// The car as a solid body.
@@ -968,6 +1001,7 @@ impl World {
             nudge_until: 0.0,
             nudged: false,
             behind: None,
+            crew: None,
         };
         if let Some(driver) = new.tapped {
             let vehicle = self.vehicle_for(&car);
@@ -988,16 +1022,6 @@ impl World {
 
     fn vehicle_for(&self, car: &Car) -> Vehicle {
         self.vehicle_with(car, car.look.layout(&self.makes[car.make]).clone())
-    }
-
-    /// Gives the viewed car another layout of its make. It's a new car then, so only
-    /// before the first step.
-    pub fn refit(&mut self, layout: VehicleLayout) {
-        let Some(i) = self.cars.iter().position(|c| Some(c.id) == self.active) else { return };
-        let vehicle = self.vehicle_with(&self.cars[i], layout);
-        if let Some(full) = self.cars[i].full.take() {
-            self.cars[i].full = Some(FullCar::new(vehicle, full.driver));
-        }
     }
 
     fn vehicle_with(&self, car: &Car, layout: VehicleLayout) -> Vehicle {
@@ -1347,6 +1371,9 @@ impl World {
         if replan {
             let net = Arc::clone(&self.net);
             for car in self.cars.iter_mut().filter(|c| c.loose.is_some_and(|l| l.free.is_some())) {
+                if car.rests() {
+                    continue;
+                }
                 car.find_lane(&net, 2.0);
             }
             self.fetch_the_stranded();
@@ -1412,7 +1439,7 @@ impl World {
             self.cars[i].bumped(net, &a, move_a, t);
             self.cars[j].bumped(net, &b, move_b, t);
         }
-        for car in self.cars.iter_mut().filter(|c| c.loose.is_some()) {
+        for car in self.cars.iter_mut().filter(|c| c.loose.is_some() && !c.rests()) {
             let body = car.solid(net);
             if car.loose.is_some_and(|l| l.free.is_some()) && !car.raised(net) {
                 // Whoever steers may go anywhere, but for what's solid.
@@ -1473,7 +1500,7 @@ impl World {
             let Some(at) = car.loose.filter(|l| l.stranded && l.slip.abs() < 0.05).and_then(|l| l.free) else {
                 continue;
             };
-            if car.v.abs() > 0.05 {
+            if car.v.abs() > 0.05 || car.crew == Some(false) {
                 continue;
             }
             // Not into a junction, nor onto an expressway.
@@ -1992,6 +2019,7 @@ impl World {
                         };
                         (lamps, st.steering_deg.to_radians() / STEERING_RATIO)
                     }
+                    None if car.crew.is_some() => (Lamps::default(), 0.0),
                     None => {
                         let flash = (t * 1.5).fract() < 0.5;
                         let lamps = Lamps {
@@ -2015,12 +2043,14 @@ impl World {
                     road_wheel_angle: wheel,
                     wheel_spin: car.wheel_spin,
                     lamps,
-                    real_lamps: car.full.is_some() || (car.curb > 0.0 && car.v == 0.0),
+                    real_lamps: car.full.is_some() || car.crew.is_some() || (car.curb > 0.0 && car.v == 0.0),
                     engine: match &car.full {
                         Some(full) => {
                             let s = full.vehicle.state();
                             EngineView::Real { rpm: s.engine_rpm, throttle: s.throttle }
                         }
+                        // Whether it's tapped isn't for everybody to know.
+                        None if car.crew.is_some() => EngineView::Real { rpm: 0.0, throttle: 0.0 },
                         None => EngineView::Pulling(car.accel),
                     },
                     // Nobody in the traffic honks, so there's nothing to guess for the others.
@@ -2108,6 +2138,9 @@ impl World {
 
 /// Moves one car on by `dt`.
 fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, events: &mut Vec<BusEvent>) {
+    if car.full.is_none() && car.rests() {
+        return;
+    }
     let dts = dt.as_secs_f64();
     car.decision = plan.decision;
     car.stalk = plan.stalk;
@@ -2139,8 +2172,16 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
         Some(FullCar { driver: Driver::Player(input), .. }) if input.steers => Some(input.steering_deg),
         _ => None,
     };
+    // A parking assistant can do so too, on top of whoever drives.
+    let ordered = match car.full.as_deref() {
+        Some(FullCar { driver: Driver::Player(input), vehicle, .. }) if car.crew == Some(true) => {
+            vehicle.ordered(input.brake)
+        }
+        _ => None,
+    };
+    let pushed = ordered.map_or(0.0, |o| o.steering_deg);
     let free = car.loose.is_some_and(|l| l.free.is_some());
-    match steers {
+    match steers.or((pushed != 0.0).then_some(pushed)) {
         Some(_) if !free && car.v.abs() > 0.05 => car.cut_loose(net),
         None if free && !car.loose.is_some_and(|l| l.stranded) => {
             // The car takes over: to the lane that leads its way.
@@ -2173,6 +2214,11 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
     // What the front wheels are turned for.
     let assisted = car.loose.as_ref().map_or(k, |l| l.steering(if backing { car.v.min(-0.01) } else { car.v }, k));
     let wheel = steers.map_or(assisted, |deg| (deg / STEERING_RATIO).to_radians().tan() / WHEELBASE_M);
+    let wheel = if pushed == 0.0 {
+        wheel
+    } else {
+        ((steering_wheel_deg(wheel) + pushed) / STEERING_RATIO).to_radians().tan() / WHEELBASE_M
+    };
     let wheel = if stranded { 0.0 } else { wheel };
     match car.full.as_deref_mut() {
         None if stranded => {
@@ -2195,8 +2241,10 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
             car.foot.update(t, car.v, plan.accel);
         }
         Some(full) => {
-            for (i, tx) in full.tx.iter_mut().enumerate() {
-                tx.pump(&mut full.vehicle, BusId(i as u8));
+            for tx in [&mut full.tx, &mut full.rival_tx] {
+                for (i, tx) in tx.iter_mut().enumerate() {
+                    tx.pump(&mut full.vehicle, BusId(i as u8));
+                }
             }
             if let Some(workshop) = &mut full.workshop {
                 let now = full.vehicle.now();
@@ -2213,16 +2261,27 @@ fn advance(car: &mut Car, net: &RoadNetwork, plan: Plan, t: f64, dt: Duration, e
                     }
                 }
                 // The wheel turns when the car steers itself, unless it stands.
-                Driver::Player(input) if !input.steers && car.v.abs() > 0.1 => {
+                Driver::Player(input) if (!input.steers && car.v.abs() > 0.1) || pushed != 0.0 => {
                     DriverInput { steering_deg: steering_wheel_deg(wheel), ..input.clone() }
                 }
                 Driver::Player(input) => input.clone(),
             };
-            let input = if stranded { DriverInput { throttle: 0.0, brake: 0.5, horn: false, ..input } } else { input };
+            let input = match ordered {
+                Some(o) => {
+                    DriverInput { throttle: input.throttle.max(o.throttle), brake: input.brake.max(o.brake), ..input }
+                }
+                // A car that was left standing is in Park.
+                None if car.crew == Some(false) && car.v == 0.0 => input,
+                None if stranded => DriverInput { throttle: 0.0, brake: 0.5, horn: false, ..input },
+                None => input,
+            };
             let first = events.len();
             full.vehicle.advance(dt, &input, events);
             for e in &events[first..] {
                 full.tx[e.bus.index()].tester.listen(&e.frame, e.timestamp);
+                if let Some(tx) = full.rival_tx.get_mut(e.bus.index()) {
+                    tx.tester.listen(&e.frame, e.timestamp);
+                }
                 if let Some(workshop) = &mut full.workshop {
                     workshop.listen(e);
                 }

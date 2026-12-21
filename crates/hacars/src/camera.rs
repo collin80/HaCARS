@@ -27,6 +27,7 @@ use crate::scene::{heading_rotation, world};
 use crate::sim::world::CarId;
 use crate::sync::{FrameSet, Latest, NetRes};
 use crate::ui::UiState;
+use crate::weather::Weather;
 
 pub struct CameraPlugin;
 
@@ -122,6 +123,7 @@ pub struct MainCamera;
 fn spawn_camera(mut commands: Commands) {
     commands.spawn((
         MainCamera,
+        crate::shine::everything(),
         Camera3d::default(),
         Transform::from_xyz(0.0, 6.0, 30.0).looking_at(Vec3::ZERO, Vec3::Y),
         DistanceFog { falloff: FogFalloff::Linear { start: 250.0, end: 900.0 }, ..default() },
@@ -204,6 +206,7 @@ fn update_camera(
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     egui: Res<EguiWantsInput>,
+    weather: Res<Weather>,
     mut camera: Single<(&mut Transform, &mut DistanceFog, &Camera), With<MainCamera>>,
 ) {
     if game.at_title {
@@ -242,7 +245,7 @@ fn update_camera(
     };
     let dt = time.delta_secs();
     // The overview sets its own, further down.
-    fog.falloff = FogFalloff::Linear { start: 270.0, end: 900.0 };
+    fog.falloff = weather.fog(270.0, 900.0);
 
     match rig.mode {
         CameraMode::Chase => {

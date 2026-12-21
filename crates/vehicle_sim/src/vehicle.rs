@@ -13,7 +13,8 @@ use can_core::auth::complete_freshness;
 use can_core::uds::FUNCTIONAL_ID;
 use can_core::{Bus, BusEvent, BusId, CanFrame, CanId, MacKey, NodeId, RollingCounter, SimTime};
 
-use crate::diag::{Context, DiagServer, KeyRefusals, Routine, Setting};
+use crate::assistant::{Assistant, Order};
+use crate::diag::{Context, DiagServer, KeyRefusals, Routine};
 use crate::diag_router::DiagRouter;
 use crate::dynamics::{self, Ground, VehicleParams};
 use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
@@ -140,6 +141,7 @@ pub struct Vehicle {
     ids: Option<Ids>,
     /// Where somebody has fitted one.
     lockout: Option<Lockout>,
+    assistant: Option<Assistant>,
     vin: String,
     /// Every ECU that sends or checks authenticated messages has this one key.
     key: MacKey,
@@ -197,6 +199,7 @@ impl Vehicle {
             router: DiagRouter::new(&layout),
             ids: layout.ids.map(Ids::new),
             lockout: None,
+            assistant: None,
             vin: make_vin(&layout.make, &layout.model, config.seed),
             key,
             retired_keys: Vec::new(),
@@ -286,10 +289,6 @@ impl Vehicle {
     /// refusing the real messages.
     fn rotate_network_key(&mut self) {
         let key = draw_key(&mut self.key_rng);
-        self.change_network_key(key);
-    }
-
-    fn change_network_key(&mut self, key: MacKey) {
         let key = std::mem::replace(&mut self.key, key);
         if self.retired_keys.len() == MAX_RETIRED_KEYS {
             self.retired_keys.remove(0);
@@ -302,19 +301,6 @@ impl Vehicle {
                 }
             }
         }
-    }
-
-    /// What happened to it before the first step: it was given these network keys, one after
-    /// the other, and perhaps the way to read them was closed. `dice` decides the seeds its
-    /// ECUs will ask testers with.
-    pub fn service(&mut self, keys: &[[u8; 16]], close_readout: bool, dice: u64) {
-        for &key in keys {
-            self.change_network_key(MacKey::new(key));
-        }
-        if close_readout {
-            self.ecus[EcuKind::Cluster.index()].set_setting(Setting::KeyReadout, 0);
-        }
-        self.diag_rng = SimRng::new(dice);
     }
 
     /// How many frames are waiting for their turn on a bus.
@@ -333,8 +319,25 @@ impl Vehicle {
         self.lockout.as_ref()
     }
 
-    /// The box is wired to the engine's bus.
-    fn lockout_bus(&self) -> BusId {
+    /// Fits a parking assistant, after the lockout if there's one. Everything else in the car
+    /// stays as it was.
+    pub fn fit_assistant(&mut self, seed: u64) {
+        let taken = self.lockout.as_ref().map(Lockout::ids).unwrap_or_default();
+        self.assistant = Some(Assistant::new(&self.layout, &taken, seed, self.now));
+    }
+
+    pub fn assistant(&self) -> Option<&Assistant> {
+        self.assistant.as_ref()
+    }
+
+    /// What its parking assistant does just now, against a driver who brakes this much. Whoever
+    /// drives the car has to add it to the controls.
+    pub fn ordered(&self, brake: f64) -> Option<Order> {
+        self.assistant.as_ref()?.doing(self.now, brake)
+    }
+
+    /// Such boxes are wired to the engine's bus.
+    pub fn lockout_bus(&self) -> BusId {
         self.layout.bus_of(EcuKind::Engine).unwrap_or_default()
     }
 
@@ -374,7 +377,7 @@ impl Vehicle {
             self.stats.frames_refused += 1;
             return;
         }
-        let player = matches!(origin, NodeId::ATTACKER | NodeId::EXTERNAL);
+        let player = origin.is_player();
         if let Some(bus) = self.buses.get_mut(bus.index()) {
             // Like a real controller's queue, it's full at some point.
             if player && bus.pending_len() >= MAX_QUEUED {
@@ -403,6 +406,10 @@ impl Vehicle {
         if self.lockout.is_some() {
             self.run_lockout(input.start);
         }
+        if let Some((frame, origin)) = self.assistant.as_mut().and_then(|a| a.update(self.now, &self.state)) {
+            let bus = self.lockout_bus();
+            self.buses[bus.index()].submit(frame, self.now, origin);
+        }
         dynamics::step(&mut self.state, input, &self.params, step.as_secs_f64());
         for ecu in &mut self.ecus {
             ecu.update(self.now, step, &self.state);
@@ -427,8 +434,9 @@ impl Vehicle {
                 }
                 self.forward(event);
                 self.deliver(event);
-                if self.lockout.is_some() && event.bus == self.lockout_bus() {
+                if (self.lockout.is_some() || self.assistant.is_some()) && event.bus == self.lockout_bus() {
                     self.lockout.iter_mut().for_each(|l| l.on_event(event));
+                    self.assistant.iter_mut().for_each(|a| a.on_event(event));
                 }
                 self.diagnose(event);
                 if !self.router.is_empty() {
@@ -561,7 +569,7 @@ impl Vehicle {
                     origin: event.origin,
                     reason,
                 });
-                let forged = matches!(event.origin, NodeId::ATTACKER | NodeId::EXTERNAL);
+                let forged = event.origin.is_player();
                 if forged && spec.auth.is_some() {
                     let (bus, frame) = (event.bus.index(), &event.frame);
                     let believed =

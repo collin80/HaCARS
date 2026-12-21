@@ -15,8 +15,8 @@ use super::{
     Hello, MAX_HELLO, MAX_TO_SERVER, Pass, SILENCE, ToClient, ToServer, UPDATE_EVERY, VERSION, clean_name, greet,
     greeted, read_message, write_message,
 };
-use crate::duel::{Lobby, Rules};
 use crate::event::{Admission, Event, random};
+use crate::heist::{Lobby, Rules};
 use crate::link::Link;
 use crate::mission::data::Campaign;
 use crate::runner::{LocalLink, SimHandle};
@@ -39,8 +39,8 @@ pub struct Config {
     pub log: bool,
     /// The competition being held here. Without one, anybody can make a team and play anything.
     pub event: Option<Arc<Event>>,
-    /// The numbers for teams that play Lockdown.
-    pub lockdown: Rules,
+    /// The numbers for teams that play a heist.
+    pub heist: Rules,
 }
 
 impl Default for Config {
@@ -52,7 +52,7 @@ impl Default for Config {
             keep_team: Duration::from_secs(4 * 3600),
             log: false,
             event: None,
-            lockdown: Rules::default(),
+            heist: Rules::default(),
         }
     }
 }
@@ -131,7 +131,7 @@ impl Server {
         let addr = listener.local_addr()?;
         let keys = config.event.as_ref().map_or_else(Keys::generate, |e| e.keys());
         let shared = Arc::new(Shared {
-            lobby: Arc::new(Lobby::new(config.lockdown.clone())),
+            lobby: Arc::new(Lobby::new(config.heist.clone())),
             config,
             keys,
             missions: Campaign::fingerprint(),

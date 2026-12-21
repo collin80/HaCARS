@@ -18,7 +18,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use can_bridge::{BridgeStats, SocketCanBridge};
-use can_core::{BusId, NodeId};
+use can_core::BusId;
 
 use crate::link::{BridgeStatus, ClientId, Command, Link, Update};
 use crate::session::Session;
@@ -220,10 +220,9 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>)
             for (i, slot) in bridges.iter_mut().enumerate() {
                 let Some(b) = slot else { continue };
                 let result = b.receive(&mut received);
-                for frame in received.drain(..) {
-                    if let Some((car, bus)) = viewed {
-                        g.session.world.inject(car, bridged_bus(i, count, bus), frame, NodeId::EXTERNAL);
-                    }
+                match viewed {
+                    Some((car, bus)) => g.session.inject(car, bridged_bus(i, count, bus), received.drain(..)),
+                    None => received.clear(),
                 }
                 if let Err(e) = result {
                     g.bridges[i] = BridgeStatus::Unavailable { iface: b.iface().to_string(), error: e.to_string() };
@@ -264,6 +263,8 @@ fn run(shared: Arc<Mutex<SimShared>>, mut bridges: Vec<Option<SocketCanBridge>>)
 
 #[cfg(test)]
 mod tests {
+    use can_core::NodeId;
+
     use super::*;
     use crate::link::{Play, Start, TimeCommand};
     use crate::mission::progress::Progress;

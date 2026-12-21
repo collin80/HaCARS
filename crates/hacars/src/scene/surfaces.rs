@@ -10,8 +10,13 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use vehicle_sim::rng::SimRng;
 
+use crate::shine::{Finish, Finishes};
+
 /// The width and height of every texture.
 const SIZE: usize = 512;
+/// The second texture coordinates of the ground are in units of this many metres, before a
+/// material's own scale. A texture 6 m wide is spread over 48 m by them.
+pub const WIDER: f32 = 8.0;
 
 pub type Rgb = [f32; 3];
 
@@ -37,28 +42,39 @@ pub fn draw_surfaces(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut finishes: ResMut<Finishes>,
 ) {
-    let mut surface = |picture: Picture, metres: f32| {
-        materials.add(StandardMaterial {
+    let wet = images.add(puddles());
+    // `bumps`: how rough it is to the touch. `soaks`: water goes into it and doesn't stand on it.
+    let mut surface = |picture: Picture, metres: f32, bumps: f32, soaks: bool| {
+        let [relief, wet_relief] = [bumps, bumps * 0.3].map(|bumps| images.add(picture.relief(bumps)));
+        let puddles = (!soaks).then(|| wet.clone());
+        let material = materials.add(StandardMaterial {
             base_color_texture: Some(images.add(picture.into_image())),
             uv_transform: Affine2::from_scale(Vec2::splat(1.0 / metres)),
             perceptual_roughness: 1.0,
             // Seen at a low angle, anything that shines is as bright as the sky.
             reflectance: 0.08,
             ..default()
-        })
+        });
+        finishes.note(&material, Finish::Ground { relief, wet_relief, puddles });
+        material
     };
     let crops = std::array::from_fn(|i| {
         let (r, g, b) = super::places::COLOURS[i];
         let color = [r, g, b];
-        if i == crate::sim::land::GRASS { surface(grass(color, 2), 7.0) } else { surface(field(color, i as u64), 9.0) }
+        if i == crate::sim::land::GRASS {
+            surface(grass(color, 2), 7.0, 1.0, true)
+        } else {
+            surface(field(color, i as u64), 9.0, 1.2, true)
+        }
     });
     commands.insert_resource(Surfaces {
-        grass: surface(grass(GRASS, 1), 9.0),
-        asphalt: surface(asphalt(ASPHALT, 3), 6.0),
-        deck: surface(asphalt(DECK, 4), 6.0),
-        paving: surface(paving(PAVING), 3.0),
-        gravel: surface(gravel(GRAVEL), 3.0),
+        grass: surface(grass(GRASS, 1), 9.0, 1.0, true),
+        asphalt: surface(asphalt(ASPHALT, 3), 6.0, 0.9, false),
+        deck: surface(asphalt(DECK, 4), 6.0, 0.9, false),
+        paving: surface(paving(PAVING), 3.0, 2.2, false),
+        gravel: surface(gravel(GRAVEL), 3.0, 1.6, true),
         crops,
     });
 }
@@ -116,11 +132,38 @@ impl Picture {
     fn into_image(self) -> Image {
         image(self.0, (SIZE, SIZE), true)
     }
+
+    /// The same as a relief, for a normal map: what's light stands out, as stones, slabs and
+    /// blades do.
+    fn relief(&self, bumps: f32) -> Image {
+        let n = SIZE as i32;
+        let wrap = |v: i32| v.rem_euclid(n) as usize;
+        let light: Vec<f32> = self.0.iter().map(|p| p.iter().sum()).collect();
+        let mean = light.iter().sum::<f32>() / light.len() as f32;
+        // Single pixels would only glitter.
+        let height = |x: i32, y: i32| {
+            let around = [(0, 0, 0.4), (1, 0, 0.15), (-1, 0, 0.15), (0, 1, 0.15), (0, -1, 0.15)];
+            around.iter().map(|&(dx, dy, share)| light[wrap(y + dy) * SIZE + wrap(x + dx)] * share).sum::<f32>() / mean
+        };
+        let normal = |i: usize| {
+            let (x, y) = ((i % SIZE) as i32, (i / SIZE) as i32);
+            let (dx, dy) = (height(x + 1, y) - height(x - 1, y), height(x, y + 1) - height(x, y - 1));
+            let n = Vec3::new(-dx * bumps, -dy * bumps, 1.0).normalize();
+            (n * 0.5 + 0.5).to_array()
+        };
+        texture((0..SIZE * SIZE).map(normal).collect(), (SIZE, SIZE), true, false)
+    }
 }
 
 /// A texture, with smaller versions of itself for the distance. `repeats`: beyond its edges
 /// it begins again.
-pub fn image(pixels: Vec<Rgb>, (width, height): (usize, usize), repeats: bool) -> Image {
+pub fn image(pixels: Vec<Rgb>, size: (usize, usize), repeats: bool) -> Image {
+    texture(pixels, size, repeats, true)
+}
+
+/// `colours`: whether that's what the numbers are, or measures of something else.
+fn texture(pixels: Vec<Rgb>, (width, height): (usize, usize), repeats: bool, colours: bool) -> Image {
+    let gamma = if colours { 2.2 } else { 1.0 };
     let (mut level, mut w, mut h) = (pixels, width, height);
     let mut data = Vec::new();
     let mut levels = 0;
@@ -138,14 +181,15 @@ pub fn image(pixels: Vec<Rgb>, (width, height): (usize, usize), repeats: bool) -
         let mean = |x: usize, y: usize| {
             let four = [(0, 0), (1, 0), (0, 1), (1, 1)]
                 .map(|(dx, dy)| level[(2 * y + dy).min(h - 1) * w + (2 * x + dx).min(w - 1)]);
-            [0, 1, 2].map(|c| (four.iter().map(|p| p[c].clamp(0.0, 1.0).powf(2.2)).sum::<f32>() / 4.0).powf(1.0 / 2.2))
+            [0, 1, 2]
+                .map(|c| (four.iter().map(|p| p[c].clamp(0.0, 1.0).powf(gamma)).sum::<f32>() / 4.0).powf(1.0 / gamma))
         };
         level = (0..half_w * half_h).map(|i| mean(i % half_w, i / half_w)).collect();
         (w, h) = (half_w, half_h);
     }
     let extent = Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: 1 };
-    let mut image =
-        Image::new_uninit(extent, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    let format = if colours { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm };
+    let mut image = Image::new_uninit(extent, TextureDimension::D2, format, RenderAssetUsages::RENDER_WORLD);
     image.data = Some(data);
     image.texture_descriptor.mip_level_count = levels;
     let edge = if repeats { ImageAddressMode::Repeat } else { ImageAddressMode::ClampToEdge };
@@ -159,6 +203,20 @@ pub fn image(pixels: Vec<Rgb>, (width, height): (usize, usize), repeats: bool) -
         ..default()
     });
     image
+}
+
+/// How rough wet ground is, in green as materials want it: smooth where water stands, and
+/// still shiny elsewhere.
+fn puddles() -> Image {
+    let mut rng = SimRng::new(12);
+    let (wide, narrow, fine) = (Noise::new(&mut rng, 9), Noise::new(&mut rng, 23), Noise::new(&mut rng, 90));
+    let roughness = |i: usize| {
+        let (x, y) = ((i % SIZE) as f32 / SIZE as f32, (i / SIZE) as f32 / SIZE as f32);
+        let deep = 0.62 * wide.at(x, y) + 0.30 * narrow.at(x, y) + 0.08 * fine.at(x, y);
+        let water = ((deep - 0.08) / 0.16).clamp(0.0, 1.0);
+        [1.0, 0.66 + (0.05 - 0.66) * water * water * (3.0 - 2.0 * water), 1.0]
+    };
+    texture((0..SIZE * SIZE).map(roughness).collect(), (SIZE, SIZE), true, false)
 }
 
 /// Blades over darker ground, in patches that are fresher or drier.
@@ -250,12 +308,14 @@ pub fn meadow(centre: Vec3, size: f32) -> Mesh {
         }
     }
     let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
+    let tangents = vec![[1.0, 0.0, 0.0, -1.0]; positions.len()];
     Mesh::new(
         bevy::render::render_resource::PrimitiveTopology::TriangleList,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, tangents)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
     .with_inserted_indices(bevy::mesh::Indices::U32(indices))
@@ -276,6 +336,16 @@ mod tests {
         assert!(road.iter().all(|&c| c < 0.14), "dark: {road:?}");
         assert!(lawn[1] > 1.5 * lawn[0] && lawn[1] > 2.5 * lawn[2], "green: {lawn:?}");
         assert!(lawn[1] > 2.5 * road[1]);
+    }
+
+    #[test]
+    fn a_relief_points_away_from_what_stands_out() {
+        // A light stripe down the middle: its left side faces left, its right side right.
+        let stripe = Picture::new([1.0; 3], |x, _| [if (x - 0.5).abs() < 0.1 { 1.0 } else { 0.5 }; 3]);
+        let data = stripe.relief(1.0).data.unwrap();
+        let red = |x: f32| data[(SIZE / 2 * SIZE + (x * SIZE as f32) as usize) * 4];
+        assert!(red(0.4) < 100 && red(0.6) > 155, "{} {}", red(0.4), red(0.6));
+        assert_eq!((red(0.5), red(0.1)), (128, 128), "flat");
     }
 
     #[test]

@@ -2,7 +2,9 @@
 //! one with the crossing expressways are built in `scene.rs` itself.
 
 use super::*;
+use crate::shine::{Finish, Finishes};
 use crate::sim::land::{CROPS, GRASS, Ramps, THICK, half_width};
+use crate::sim::lots::{self, Lot};
 use crate::sim::roads::JUNCTION_HALF;
 
 /// What these places have and a city doesn't: one mesh for each colour.
@@ -84,6 +86,7 @@ impl Land {
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
         materials: &mut Assets<StandardMaterial>,
+        finishes: &mut Finishes,
         surfaces: &Surfaces,
     ) {
         for (parts, material) in self.crops.into_iter().zip(&surfaces.crops) {
@@ -94,6 +97,7 @@ impl Land {
             perceptual_roughness: 0.2,
             ..default()
         });
+        finishes.note(&water, Finish::Water);
         spawn_parts(commands, meshes, water, self.ponds, false);
         for (parts, (r, g, b), shadows) in [
             (self.rows, (0.30, 0.36, 0.20), false),
@@ -104,6 +108,33 @@ impl Land {
             (self.hills, (0.31, 0.45, 0.25), false),
         ] {
             spawn_parts(commands, meshes, flat(materials, Color::srgb(r, g, b)), parts, shadows);
+        }
+    }
+}
+
+/// A car park: its ground, the lines between the stalls, and for a team's base a frame in the
+/// colour of its van.
+pub fn car_park(lot: &Lot, [asphalt, white]: [&mut MeshParts; 2], team: Option<&mut MeshParts>) {
+    let yaw = lot.at.heading as f32;
+    // `along` and `back` are its middle, from the middle of the car park.
+    let slab = |parts: &mut MeshParts, (along, back): (f64, f64), (long, deep): (f64, f64), top: f32| {
+        let (x, y) = lot.place(along, back);
+        parts.cuboid(world(x, y, 0.0), Vec3::new(long as f32, top, deep as f32), yaw);
+    };
+    slab(asphalt, (0.0, 0.0), (lots::LENGTH, lots::DEPTH), ROAD_Y);
+    // Over the pavement, to the street. Under the light of the street lamps there (0.02).
+    slab(asphalt, (0.0, -(lots::DEPTH + SIDEWALK_WIDTH) / 2.0), (lots::LENGTH - 2.0, SIDEWALK_WIDTH), WALK_Y + 0.015);
+    // Nothing painted may overlap at the same height, or it flickers: the lines end at the frame.
+    let frame = if team.is_some() { 0.4 } else { 0.0 };
+    let (front, back) = (lots::DEPTH / 2.0 - lots::STALL_DEPTH, lots::DEPTH / 2.0 - frame);
+    for i in 0..=lots::STALLS {
+        let along = (i as f64 - lots::STALLS as f64 / 2.0) * lots::STALL_WIDTH;
+        slab(white, (along, (front + back) / 2.0), (0.12, back - front), MARK_Y);
+    }
+    if let Some(paint) = team {
+        for side in [-0.5, 0.5] {
+            slab(paint, (0.0, side * (lots::DEPTH - frame)), (lots::LENGTH, frame), MARK_Y);
+            slab(paint, (side * (lots::LENGTH - frame), 0.0), (frame, lots::DEPTH - 2.0 * frame), MARK_Y);
         }
     }
 }

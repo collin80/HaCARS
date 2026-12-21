@@ -65,7 +65,7 @@ fn read_keys(keys: Res<ButtonInput<KeyCode>>, mut ours: ResMut<GameKeys>) {
 fn pause_for_menu(game: Res<Game>, latest: Res<Latest>, sim: Res<Sim>, mut before: Local<Option<bool>>) {
     if game.at_title {
         *before = None;
-    } else if game.show_menu && before.is_none() && latest.teammates().next().is_none() {
+    } else if game.show_menu && before.is_none() && latest.teammates().next().is_none() && !game.heist {
         *before = Some(latest.control.paused);
         sim.0.send(Command::Time(TimeCommand::Pause(true)));
     } else if !game.show_menu
@@ -76,7 +76,7 @@ fn pause_for_menu(game: Res<Game>, latest: Res<Latest>, sim: Res<Sim>, mut befor
 }
 
 fn keyboard(keys: Res<GameKeys>, egui: Res<EguiWantsInput>, game: Res<Game>, sim: Res<Sim>) {
-    if egui.wants_keyboard_input() || game.at_title || game.show_menu {
+    if egui.wants_keyboard_input() || game.at_title || game.show_menu || game.heist {
         return; // typing in a text box, or nothing to control
     }
     let commands = [

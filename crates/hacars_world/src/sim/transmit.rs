@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use can_core::{AuthSpec, BusId, CanFrame, CanId, ChecksumSpec, MacKey, SignalDef, SimTime};
+use can_core::{AuthSpec, BusId, CanFrame, CanId, ChecksumSpec, MacKey, NodeId, SignalDef, SimTime};
 use vehicle_sim::Vehicle;
 
 use super::tester::Tester;
@@ -116,6 +116,50 @@ pub struct TxJobView {
     pub has_mac: bool,
 }
 
+/// How much may be sent on a bus, where two teams share it.
+#[derive(Clone, Copy, Debug)]
+pub struct Limit {
+    per_sec: f64,
+    at_once: f64,
+    left: f64,
+    counted: SimTime,
+}
+
+impl Limit {
+    pub fn new(per_sec: f64, at_once: f64) -> Self {
+        Self { per_sec, at_once, left: at_once, counted: SimTime::ZERO }
+    }
+}
+
+/// Lets frames through to the bus, as somebody's.
+struct Gate {
+    limit: Option<Limit>,
+    rival: bool,
+}
+
+impl Gate {
+    fn open(&self) -> bool {
+        self.limit.is_none_or(|l| l.left >= 1.0)
+    }
+
+    /// Sends a frame, unless there have been too many. That one is lost.
+    fn send(&mut self, vehicle: &mut Vehicle, bus: BusId, frame: CanFrame, external: bool) {
+        if !self.open() {
+            return;
+        }
+        if let Some(limit) = &mut self.limit {
+            limit.left -= 1.0;
+        }
+        let origin = match (external, self.rival) {
+            (false, false) => NodeId::ATTACKER,
+            (true, false) => NodeId::EXTERNAL,
+            (false, true) => NodeId::RIVAL,
+            (true, true) => NodeId::RIVAL_EXTERNAL,
+        };
+        vehicle.inject_from(bus, frame, origin);
+    }
+}
+
 /// Everything the player is sending on one bus. Owned by the sim thread.
 #[derive(Default)]
 pub struct Transmitter {
@@ -134,6 +178,11 @@ pub struct Transmitter {
     last_serial: u32,
     /// Diagnostic requests and their answers.
     pub tester: Tester,
+    /// Frames from real tools, where they can't go straight to the bus.
+    pub external: Vec<CanFrame>,
+    pub limit: Option<Limit>,
+    /// It's the second team's.
+    pub rival: bool,
 }
 
 impl Transmitter {
@@ -154,30 +203,38 @@ impl Transmitter {
     /// Injects everything due at or before the car's current time onto `bus`.
     pub fn pump(&mut self, vehicle: &mut Vehicle, bus: BusId) {
         let now = vehicle.now();
+        if let Some(limit) = &mut self.limit {
+            let since = now.saturating_duration_since(limit.counted).as_secs_f64();
+            (limit.left, limit.counted) = ((limit.left + since * limit.per_sec).min(limit.at_once), now);
+        }
+        let mut gate = Gate { limit: self.limit, rival: self.rival };
         self.tester.poll(now, &mut self.once);
+        for frame in self.external.drain(..) {
+            gate.send(vehicle, bus, frame, true);
+        }
         for frame in self.once.drain(..) {
-            vehicle.inject(bus, frame);
+            gate.send(vehicle, bus, frame, false);
         }
         // A real adapter has room for a few frames too, and then the program has to wait.
         while let Some(&(_, frame)) = self.scripted.front().filter(|(due, _)| *due <= now) {
-            if vehicle.waiting(bus) >= ADAPTER_ROOM {
+            if vehicle.waiting(bus) >= ADAPTER_ROOM || !gate.open() {
                 break;
             }
-            vehicle.inject(bus, frame);
+            gate.send(vehicle, bus, frame, false);
             self.scripted.pop_front();
         }
         for job in &mut self.jobs {
             let due = job.next_due <= now;
             // Guard against a zero period (treat it as a single send).
             if job.period.is_zero() {
-                vehicle.inject(bus, job.finalize());
+                gate.send(vehicle, bus, job.finalize(), false);
                 job.next_due = now + Duration::from_secs(3600);
                 self.freshness.extend(job.next_freshness());
                 continue;
             }
             while job.next_due <= now {
                 let frame = job.finalize();
-                vehicle.inject(bus, frame);
+                gate.send(vehicle, bus, frame, false);
                 job.next_due += job.period;
             }
             if due {
@@ -189,13 +246,14 @@ impl Transmitter {
                 if replay.start + offset > now {
                     break;
                 }
-                vehicle.inject(bus, frame);
+                gate.send(vehicle, bus, frame, false);
                 replay.index += 1;
             }
             if replay.index >= replay.frames.len() {
                 self.replay = None;
             }
         }
+        self.limit = gate.limit;
     }
 
     /// Carries on after the last frame we sent with a MAC, if that's further

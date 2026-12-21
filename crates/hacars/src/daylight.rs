@@ -14,6 +14,7 @@ use crate::mission::data::TimeOfDay;
 use crate::scene::Scenery;
 use crate::settings::Settings;
 use crate::sync::{FrameSet, NetRes};
+use crate::weather::Weather;
 
 /// The time the scene is lit for.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,7 +46,36 @@ struct Sky {
     ambient: f32,
 }
 
-fn sky(time: TimeOfDay) -> Sky {
+/// What the weather makes of a colour in the sky: how grey it gets, and how bright that is.
+pub fn overcast(color: Vec3, weather: Weather) -> Vec3 {
+    let (grey, light) = match weather {
+        Weather::Clear => (0.0, 1.0),
+        Weather::AfterRain => (0.12, 1.0),
+        Weather::Cloudy => (0.65, 0.92),
+        Weather::Rain => (0.85, 0.70),
+        Weather::Mist => (0.80, 0.98),
+    };
+    color.lerp(Vec3::splat(color.dot(Vec3::new(0.3, 0.55, 0.15))), grey) * light
+}
+
+fn sky(time: TimeOfDay, weather: Weather) -> Sky {
+    let mut sky = clear_sky(time);
+    let color = overcast(sky.color.to_srgba().to_vec3(), weather);
+    sky.color = Color::srgb(color.x, color.y, color.z);
+    // Clouds take the sun's light and give some of it back from everywhere.
+    let (sun, everywhere) = match weather {
+        Weather::Clear => (1.0, 1.0),
+        Weather::AfterRain => (0.9, 1.0),
+        Weather::Cloudy => (0.35, 1.25),
+        Weather::Rain => (0.15, 1.15),
+        Weather::Mist => (0.28, 1.35),
+    };
+    sky.sun_lux *= sun;
+    sky.ambient *= everywhere;
+    sky
+}
+
+fn clear_sky(time: TimeOfDay) -> Sky {
     match time {
         TimeOfDay::Day => Sky {
             color: Color::srgb(0.62, 0.76, 0.90),
@@ -74,6 +104,11 @@ fn sky(time: TimeOfDay) -> Sky {
     }
 }
 
+/// The colour of the sky far away, and of the fog.
+pub fn horizon(time: TimeOfDay, weather: Weather) -> Color {
+    sky(time, weather).color
+}
+
 pub struct DaylightPlugin;
 
 impl Plugin for DaylightPlugin {
@@ -83,7 +118,11 @@ impl Plugin for DaylightPlugin {
                 Update,
                 (
                     choose_time,
-                    light_scene.run_if(|time: Res<Daylight>, net: Res<NetRes>| time.is_changed() || net.is_changed()),
+                    light_scene.run_if(
+                        resource_changed::<Daylight>
+                            .or_else(resource_changed::<Weather>)
+                            .or_else(resource_changed::<NetRes>),
+                    ),
                 )
                     .chain()
                     .after(FrameSet::Start),
@@ -97,15 +136,16 @@ fn choose_time(game: Res<Game>, settings: Res<Settings>, mut daylight: ResMut<Da
     daylight.set_if_neq(Daylight(game.mission().map_or(settings.time, |m| m.time)));
 }
 
-fn light_scene(
+pub fn light_scene(
     daylight: Res<Daylight>,
+    weather: Res<Weather>,
     mut clear: ResMut<ClearColor>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>,
     mut fog: Query<&mut DistanceFog>,
     mut lamps: Query<&mut Visibility, With<AfterDark>>,
 ) {
-    let sky = sky(daylight.0);
+    let sky = sky(daylight.0, *weather);
     clear.0 = sky.color;
     (ambient.color, ambient.brightness) = (sky.ambient_color, sky.ambient);
     let (light, place) = &mut *sun;

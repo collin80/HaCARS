@@ -11,14 +11,11 @@
 //! Nothing in here uses Bevy, so it can be tested headlessly, and run on a
 //! computer without a screen.
 
-pub mod duel;
 pub mod event;
+pub mod heist;
 pub mod link;
 pub mod mission;
 pub mod net;
 pub mod runner;
 pub mod session;
 pub mod sim;
-
-#[cfg(test)]
-mod duel_tests;

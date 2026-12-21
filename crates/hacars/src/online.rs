@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use hacars_world::duel::Opponent;
+use hacars_world::heist::Opponent;
 use hacars_world::link::LinkStatus;
 use hacars_world::net::client::{Connecting, Login};
 use hacars_world::runner::{LocalLink, SimHandle};
@@ -98,8 +98,8 @@ fn change_link(
                 shortcut.0 = None;
                 latest.forget();
                 game.change_session(true);
-                if std::env::var("HACARS_MISSION").is_ok_and(|id| id == "lockdown-team") {
-                    game.pending = Some(Start::Lockdown(Opponent::Team)); // for screenshots
+                if std::env::var("HACARS_MISSION").is_ok_and(|id| id == "heist-team") {
+                    game.pending = Some(Start::Heist(Opponent::Team)); // for screenshots
                 }
             }
             Ok(_) => game.notice = Some("You didn't join the team, because you've started a game here.".into()),
