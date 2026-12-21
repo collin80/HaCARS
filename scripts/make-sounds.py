@@ -109,6 +109,109 @@ def screech():
     save("screech", [q + 0.08 * x / loud for q, x in zip(squeal, scrub)], 0.6)
 
 
+def drops(out, rng, count, pitch, ring, wraps):
+    """Adds `count` drops, each a tiny ping: a bubble it makes in the water, which rings.
+    `pitch` is (lowest, highest) Hz. Most are faint, and a few fall close by."""
+    n = len(out)
+    for _ in range(count):
+        start, hz = rng.randrange(n), pitch[0] * (pitch[1] / pitch[0]) ** rng.random()
+        loud, secs = 0.12 / (0.12 + rng.random() ** 0.7), ring * rng.uniform(0.5, 1.5)
+        at = rng.uniform(0, 2 * math.pi)
+        for i in range(round(secs * 6 * RATE)):
+            if start + i >= n and not wraps:
+                break
+            t = i / RATE
+            fade = min(1.0, t / 0.0004) * math.exp(-t / secs)
+            out[(start + i) % n] += loud * fade * math.sin(2 * math.pi * hz * t + at)
+
+
+def rain():
+    """Rain on a street: thousands of drops too far away to tell apart, which are a soft noise,
+    and the ones nearby, each by itself."""
+    rng = random.Random(31)
+    seconds = 5
+    noise = [rng.uniform(-1, 1) for _ in range(RATE * seconds)]
+    far = highpass_loop(lowpass_loop(lowpass_loop(noise, 2600), 5200), 500)
+    angles = [rng.uniform(0, 2 * math.pi) for _ in range(3)]
+    gusts = [1 + periodic(angles, seconds, [(1, 0.10), (2, 0.07), (5, 0.05)], i / RATE) for i in range(len(far))]
+    loud = rms(far)
+    far = [f / loud * g for f, g in zip(far, gusts)]
+    near = [0.0] * len(noise)
+    drops(near, rng, 2600, (1300, 6000), 0.0022, True)
+    drops(near, rng, 160, (500, 1300), 0.006, True)
+    loud = rms(near)
+    save("rain", [f + 0.55 * d / loud for f, d in zip(far, near)], 0.6)
+
+
+def wet_road():
+    """Tyres on a wet road: they press the water out of the way, a hiss that never stands still."""
+    rng = random.Random(32)
+    seconds = 4
+    noise = [rng.uniform(-1, 1) for _ in range(RATE * seconds)]
+    angles = [rng.uniform(0, 2 * math.pi) for _ in range(9)]
+    times = [i / RATE for i in range(len(noise))]
+    out = [0.0] * len(noise)
+    for k, (hz, q, strength) in enumerate([(900, 0.8, 0.6), (2100, 0.9, 1.0), (4200, 1.0, 0.55)]):
+        pitch = [hz * (1 + periodic(angles[k:k + 2], seconds, [(3, 0.06), (7, 0.04)], t)) for t in times]
+        band = resonate(noise, pitch, q)
+        flutter = [1 + periodic(angles[k + 3:k + 7], seconds, [(5, 0.10), (13, 0.10), (31, 0.08), (47, 0.07)], t) for t in times]
+        loud = rms(band)
+        out = [o + strength * b / loud * f for o, b, f in zip(out, band, flutter)]
+    save("wet_road", out, 0.6)
+
+
+def splash():
+    """A wheel into a puddle: a slap, a sheet of water that opens and tears, and drops that fall
+    back."""
+    rng = random.Random(33)
+    seconds, n = 0.8, round(0.8 * RATE)
+    out, low, lower, deep = [], 0.0, 0.0, 0.0
+    for i in range(n):
+        t = i / RATE
+        s = rng.uniform(-1, 1)
+        # The sheet gets finer as it opens, so it hisses higher at first and dies away duller.
+        hz = 900 + 3800 * min(1.0, t / 0.05) * math.exp(-t / 0.22)
+        k = 1 - math.exp(-2 * math.pi * hz / RATE)
+        low += k * (s - low)
+        lower += k * (low - lower)
+        deep += (1 - math.exp(-2 * math.pi * 260 / RATE)) * (s - deep)
+        sheet = lower * min(1.0, t / 0.025) * math.exp(-t / 0.13)
+        slap = deep * min(1.0, t / 0.002) * math.exp(-t / 0.035)
+        out.append(2.2 * sheet + 2.5 * slap)
+    top = max(abs(s) for s in out)
+    falling = [0.0] * n
+    drops(falling, rng, 170, (900, 4200), 0.004, False)
+    out = [s / top + 0.11 * d * min(1.0, i / RATE / 0.12) * math.exp(-i / RATE / 0.2) for i, (s, d) in enumerate(zip(out, falling))]
+    save("splash", [s * min(1.0, (seconds - i / RATE) / 0.05) for i, s in enumerate(out)], 0.8)
+
+
+def wiper():
+    """One stroke of a wiper: a motor's hum in the bodywork, rubber sweeping water off glass, and
+    a soft knock where it turns round."""
+    rng = random.Random(34)
+    n = round(0.62 * RATE)
+    noise = [rng.uniform(-1, 1) for _ in range(n)]
+    sweep = [math.sin(math.pi * min(1.0, i / RATE / 0.55)) for i in range(n)]
+    rub = [0.0] * n
+    # It rings with the glass, a little higher the faster it goes.
+    for hz, q, strength in [(420, 5, 1.0), (980, 6, 0.5), (2300, 2, 0.22)]:
+        band = resonate(noise, [hz * (0.88 + 0.2 * s) for s in sweep], q)
+        loud = rms(band)
+        rub = [r + strength * b / loud for r, b in zip(rub, band)]
+    knocks = [(0.0, 0.7), (0.55, 1.0)]
+    out = []
+    for i in range(n):
+        t = i / RATE
+        s = 0.5 * rub[i] * sweep[i] ** 1.5
+        s += 0.10 * sweep[i] * (math.sin(2 * math.pi * 96 * t) + 0.5 * math.sin(2 * math.pi * 192 * t))
+        for at, strength in knocks:
+            if t >= at:
+                since = t - at
+                s += 1.6 * strength * math.sin(2 * math.pi * 118 * since) * min(1.0, since / 0.003) * math.exp(-since / 0.018)
+        out.append(s * min(1.0, (n - 1 - i) / RATE / 0.01))
+    save("wiper", out, 0.5)
+
+
 def rms(samples):
     return math.sqrt(sum(s * s for s in samples) / len(samples))
 
@@ -208,6 +311,10 @@ def air_horn_tune(name, beat, notes):
 
 OUT.mkdir(parents=True, exist_ok=True)
 road()
+rain()
+wet_road()
+splash()
+wiper()
 screech()
 knock("indicator_on", 0.06, [(1900, 1.0, 0.005), (3100, 0.5, 0.003), (420, 0.5, 0.012)], 0.5, 0.6)
 knock("indicator_off", 0.06, [(1350, 1.0, 0.006), (2300, 0.4, 0.003), (330, 0.5, 0.012)], 0.4, 0.5)

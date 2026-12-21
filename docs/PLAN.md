@@ -729,7 +729,11 @@ hacars/
   - Wet ground is darker, with puddles that are drawn as a map of roughness, spread wider than the asphalt's texture so that nobody sees it repeat. On Ultra they mirror the surroundings, on the other levels they only shine where lights fall on them.
   - A dark patch lies under each car on wet roads. The reflections are filmed without the car, so the road would mirror the sky there.
   - Asphalt, paving, gravel and grass have normal maps on Ultra, worked out from their own textures.
-  - **Open:** the sound of rain, splashes, wipers. Cars aren't mirrored in puddles.
+  - **Open:** cars aren't mirrored in puddles.
+- **2026-12-20: water that moves and can be heard** (`splash.rs`, `audio.rs`).
+  - Drops burst on the road round the car on camera, wheels throw up spray on wet roads, and a front wheel that goes into a puddle splashes. The puddles are the ones in the picture: `Puddles` is both the texture and what `spray` asks.
+  - Every car has wipers, hatchbacks and wagons also at the back. They go while it rains and somebody drives. They're only part of the model: a signal for them would change the traffic of every make, and players' saved signals with it.
+  - Four sounds by `make-sounds.py`: rain, the hiss of a wet road, a splash and a wiper's stroke. The rain is heard everywhere, the wet road and the wipers from the car on camera, splashes from any car near it.
 
 ---
 

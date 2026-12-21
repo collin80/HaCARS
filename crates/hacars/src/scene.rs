@@ -36,7 +36,7 @@ use crate::sync::{FrameSet, Latest, NetRes};
 
 mod billboards;
 mod places;
-mod surfaces;
+pub mod surfaces;
 
 use billboards::{Billboards, Sites};
 use surfaces::Surfaces;

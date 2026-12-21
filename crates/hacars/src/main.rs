@@ -24,6 +24,7 @@ mod saves;
 mod scene;
 mod settings;
 mod shine;
+mod splash;
 mod store;
 mod sync;
 mod ui;
@@ -234,7 +235,7 @@ fn main() -> AppExit {
         .add_plugins((
             (sync::SyncPlugin, online::OnlinePlugin, programs::ProgramsPlugin),
             scene::ScenePlugin,
-            (daylight::DaylightPlugin, weather::WeatherPlugin, shine::ShinePlugin),
+            (daylight::DaylightPlugin, weather::WeatherPlugin, splash::SplashPlugin, shine::ShinePlugin),
             car_view::CarViewPlugin,
             camera::CameraPlugin,
             audio::AudioPlugin,

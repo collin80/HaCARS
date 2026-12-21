@@ -24,8 +24,12 @@ sounds/indicator_off.wav
 sounds/indicator_on.wav
 sounds/musicdream-emotional-dramatic-chamber-strings-648291.mp3
 sounds/osynthw-80s-vice-synthwave-647709.mp3
+sounds/rain.wav
 sounds/road.wav
 sounds/screech.wav
 sounds/solved.wav
+sounds/splash.wav
 sounds/Two_Magic_Wires.mp3
+sounds/wet_road.wav
+sounds/wiper.wav
 sounds/wrong.wav

@@ -20,7 +20,8 @@ use crate::daylight::Daylight;
 use crate::scene::{FILM_Y, MeshParts, TYRE_Y, heading_rotation, light_film, world};
 use crate::settings::{Quality, Settings};
 use crate::shine::{Finish, Finishes, MARKERS, Panels};
-use crate::sim::world::{Body, CarId, CarLook, CarView};
+use crate::sim::world::{Body, CarId, CarLook, CarView, EngineView};
+use crate::splash::Noises;
 use crate::sync::{FrameSet, Latest};
 use crate::weather::Weather;
 
@@ -35,7 +36,7 @@ impl Plugin for CarViewPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(CarModels::default()).add_systems(Startup, setup).add_systems(
             Update,
-            (sync_cars, (place_markers, aim_headlights, hide_from_mirror)).chain().in_set(FrameSet::Apply),
+            (sync_cars, (wipe, place_markers, aim_headlights, hide_from_mirror)).chain().in_set(FrameSet::Apply),
         );
     }
 }
@@ -66,6 +67,9 @@ struct CarModel {
     pivots: Vec<Entity>,
     wheels: Vec<Entity>,
     lamps: Vec<(Entity, Lamp, Glow)>,
+    wipers: Vec<(Entity, Wiper)>,
+    /// How far through a stroke and back they are: 0 at rest, and up to 1.
+    wipe: f32,
     beam: Entity,
     halo: Entity,
     road_glow: Entity,
@@ -97,6 +101,7 @@ struct CarAssets {
     spokes: Handle<Mesh>,
     big_lamp: Handle<Mesh>,
     small_lamp: Handle<Mesh>,
+    wiper: Handle<Mesh>,
     pin: Handle<Mesh>,
     beacon: Handle<Mesh>,
     glass: Handle<StandardMaterial>,
@@ -139,8 +144,35 @@ struct Shape {
     /// Lateral centres of the head/tail lamps and of the indicators.
     lamp_x: f32,
     indicator_x: f32,
+    wipers: Vec<Wiper>,
     roof_y: f32,
 }
+
+/// A wiper: a blade that turns round its lower end, flat on a window.
+#[derive(Clone, Copy)]
+struct Wiper {
+    at: Vec3,
+    /// How the window stands: Y up along the glass, Z out of it.
+    window: Quat,
+    length: f32,
+    /// Its angles at rest and at the other end of its stroke. 0 is straight up.
+    rest: f32,
+    end: f32,
+}
+
+impl Wiper {
+    /// Where it is when it's `wipe` through its stroke and back.
+    fn pose(&self, wipe: f32) -> Transform {
+        let out = 0.5 - 0.5 * (wipe * 2.0 * PI).cos();
+        let angle = self.rest + (self.end - self.rest) * out;
+        Transform::from_translation(self.at)
+            .with_rotation(self.window * Quat::from_rotation_z(angle))
+            .with_scale(Vec3::new(1.0, self.length, 1.0))
+    }
+}
+
+/// Seconds for a stroke and back.
+const WIPE_SECS: f32 = 1.25;
 
 /// One body style's geometry, before it becomes meshes.
 struct Design {
@@ -252,6 +284,31 @@ impl Design {
                 rear_lamp: (1.0, 2.42),
             },
         }
+    }
+
+    /// Two on the windscreen, and one on a tailgate that's steep enough to get dirty.
+    fn wipers(&self) -> Vec<Wiper> {
+        let (z0, z1, t0, t1) = self.glass;
+        let (front, back) = (-1.0, 1.0);
+        let on = |x: f32, (low, high): (f32, f32), faces: f32, rest: f32, end: f32| {
+            let glass = Vec3::new(0.0, self.roof - self.belt, high - low);
+            let up = glass.normalize();
+            let right = Vec3::X * faces; // as seen by someone looking at the window
+            let out = right.cross(up);
+            Wiper {
+                at: Vec3::new(x, self.belt, low) + up * 0.04 + out * 0.025,
+                window: Quat::from_mat3(&Mat3::from_cols(right, up, out)),
+                length: glass.length() * 0.8,
+                rest,
+                end,
+            }
+        };
+        let left = -0.78 * (self.half_width - 0.06);
+        let mut wipers = [left, 0.02].map(|x| on(x, (z0, t0), front, 1.47, -0.05)).to_vec();
+        if self.load_box.is_none() && z1 - t1 < 0.4 {
+            wipers.push(on(0.0, (z1, t1), back, 1.47, -1.1));
+        }
+        wipers
     }
 
     /// The body's meshes: paint, glass, dark trim and number plates.
@@ -399,6 +456,7 @@ fn setup(
                 rear_lamp: d.rear_lamp,
                 lamp_x: d.half_width - 0.33,
                 indicator_x: d.half_width - 0.08,
+                wipers: d.wipers(),
                 roof_y: d.roof + if d.load_box.is_some() { 0.12 } else { 0.05 },
             };
             (body, shape)
@@ -425,6 +483,7 @@ fn setup(
         spokes: meshes.add(spokes.build()),
         big_lamp: meshes.add(Cuboid::new(0.34, 0.13, 0.05)),
         small_lamp: meshes.add(Cuboid::new(0.12, 0.09, 0.05)),
+        wiper: meshes.add(Cuboid::new(0.03, 1.0, 0.02).mesh().build().translated_by(Vec3::Y * 0.5)),
         pin: meshes.add(Cone::new(PIN.0, PIN.1)),
         beacon: meshes.add(Cone::new(BEACON.0, BEACON.1)),
         glass: materials.add(StandardMaterial {
@@ -598,6 +657,11 @@ fn spawn_model(
             lamps.push((e, kind, Glow::Off));
         }
     }
+    let wipers = shape.wipers.iter().map(|&wiper| {
+        let blade = (Mesh3d(a.wiper.clone()), MeshMaterial3d(a.trim.clone()), wiper.pose(0.0), ChildOf(root));
+        (commands.spawn((blade, bevy::light::NotShadowCaster)).id(), wiper)
+    });
+    let wipers = wipers.collect();
     let beam = commands
         .spawn((
             Mesh3d(shape.beam.clone()),
@@ -650,6 +714,8 @@ fn spawn_model(
         pivots,
         wheels,
         lamps,
+        wipers,
+        wipe: 0.0,
         beam,
         halo,
         road_glow,
@@ -770,6 +836,53 @@ fn sync_cars(
     }
 }
 
+/// Moves the wipers while it rains. They're no part of any bus, so they tell nothing about it.
+fn wipe(
+    time: Res<Time>,
+    latest: Res<Latest>,
+    focus: Res<Focus>,
+    weather: Res<Weather>,
+    mut models: ResMut<CarModels>,
+    mut noises: ResMut<Noises>,
+    mut transforms: Query<&mut Transform>,
+) {
+    noises.wiper = false;
+    if latest.control.paused {
+        return;
+    }
+    let target = focus.target(&latest);
+    for car in &latest.cars {
+        let Some(model) = models.0.get_mut(&car.id) else { continue };
+        let driven = match car.engine {
+            EngineView::Real { rpm, .. } => rpm > 0.0,
+            // Simulated simply, and parked.
+            EngineView::Pulling(_) => !(car.real_lamps && car.speed_kph == 0.0),
+        };
+        let on = *weather == Weather::Rain && driven;
+        if !on && model.wipe == 0.0 {
+            continue;
+        }
+        // No two cars keep the same time.
+        let secs = WIPE_SECS * (1.0 + (car.id % 7) as f32 * 0.04);
+        let before = model.wipe;
+        model.wipe += time.delta_secs() / secs;
+        // It begins at rest, and turns round half way.
+        let stroke = on && (before == 0.0 || model.wipe >= 1.0) || before < 0.5 && model.wipe >= 0.5;
+        if stroke && target == Some(car.id) {
+            noises.wiper = true;
+        }
+        if model.wipe >= 1.0 {
+            // Switched off, they still finish the stroke.
+            model.wipe = if on { model.wipe % 1.0 } else { 0.0 };
+        }
+        for (blade, wiper) in &model.wipers {
+            if let Ok(mut place) = transforms.get_mut(*blade) {
+                *place = wiper.pose(model.wipe);
+            }
+        }
+    }
+}
+
 /// Takes the car on camera out of its own reflections.
 #[allow(clippy::too_many_arguments)]
 fn hide_from_mirror(
@@ -872,6 +985,34 @@ fn place_markers(
         }
         None => {
             vis.set_if_neq(Visibility::Hidden);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wipers_stay_on_their_window() {
+        for body in [Body::Hatchback, Body::Sedan, Body::Wagon, Body::Van] {
+            let d = Design::of(body);
+            let wipers = d.wipers();
+            assert_eq!(wipers.len(), if matches!(body, Body::Hatchback | Body::Wagon) { 3 } else { 2 });
+            for (k, wiper) in wipers.iter().enumerate() {
+                for step in 0..=20 {
+                    let tip = wiper.pose(step as f32 / 20.0).transform_point(Vec3::Y);
+                    let up = (tip.y - d.belt) / (d.roof - d.belt);
+                    // The window is narrower at the top.
+                    let half = d.half_width - 0.06 - 0.11 * up;
+                    assert!((0.0..0.95).contains(&up) && tip.x.abs() < half, "{k} {step}: {tip}");
+                    // Just off the glass, on the outside.
+                    let (z0, z1, t0, t1) = d.glass;
+                    let glass = if k < 2 { z0 + (t0 - z0) * up } else { z1 + (t1 - z1) * up };
+                    let outside = if k < 2 { glass - tip.z } else { tip.z - glass };
+                    assert!((0.01..0.08).contains(&outside), "{k} {step}: {outside}");
+                }
+            }
         }
     }
 }

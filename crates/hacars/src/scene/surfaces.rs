@@ -17,6 +17,8 @@ const SIZE: usize = 512;
 /// The second texture coordinates of the ground are in units of this many metres, before a
 /// material's own scale. A texture 6 m wide is spread over 48 m by them.
 pub const WIDER: f32 = 8.0;
+/// How wide a road's texture is.
+const ASPHALT_METRES: f32 = 6.0;
 
 pub type Rgb = [f32; 3];
 
@@ -71,8 +73,8 @@ pub fn draw_surfaces(
     });
     commands.insert_resource(Surfaces {
         grass: surface(grass(GRASS, 1), 9.0, 1.0, true),
-        asphalt: surface(asphalt(ASPHALT, 3), 6.0, 0.9, false),
-        deck: surface(asphalt(DECK, 4), 6.0, 0.9, false),
+        asphalt: surface(asphalt(ASPHALT, 3), ASPHALT_METRES, 0.9, false),
+        deck: surface(asphalt(DECK, 4), ASPHALT_METRES, 0.9, false),
         paving: surface(paving(PAVING), 3.0, 2.2, false),
         gravel: surface(gravel(GRAVEL), 3.0, 1.6, true),
         crops,
@@ -205,16 +207,37 @@ fn texture(pixels: Vec<Rgb>, (width, height): (usize, usize), repeats: bool, col
     image
 }
 
+/// Where water stands after rain.
+pub struct Puddles([Noise; 3]);
+
+impl Puddles {
+    pub fn new() -> Self {
+        let mut rng = SimRng::new(12);
+        Self([9, 23, 90].map(|cells| Noise::new(&mut rng, cells)))
+    }
+
+    /// 0 where there's none and 1 in a puddle, at `x` and `y` from 0 to 1 in the picture.
+    fn water(&self, x: f32, y: f32) -> f32 {
+        let [wide, narrow, fine] = &self.0;
+        let deep = 0.62 * wide.at(x, y) + 0.30 * narrow.at(x, y) + 0.08 * fine.at(x, y);
+        let water = ((deep - 0.08) / 0.16).clamp(0.0, 1.0);
+        water * water * (3.0 - 2.0 * water)
+    }
+
+    /// The same at a place on a road, as its asphalt shows it.
+    pub fn under(&self, at: Vec3) -> f32 {
+        let repeats = WIDER * ASPHALT_METRES;
+        self.water((at.x / repeats).rem_euclid(1.0), (at.z / repeats).rem_euclid(1.0))
+    }
+}
+
 /// How rough wet ground is, in green as materials want it: smooth where water stands, and
 /// still shiny elsewhere.
 fn puddles() -> Image {
-    let mut rng = SimRng::new(12);
-    let (wide, narrow, fine) = (Noise::new(&mut rng, 9), Noise::new(&mut rng, 23), Noise::new(&mut rng, 90));
+    let puddles = Puddles::new();
     let roughness = |i: usize| {
         let (x, y) = ((i % SIZE) as f32 / SIZE as f32, (i / SIZE) as f32 / SIZE as f32);
-        let deep = 0.62 * wide.at(x, y) + 0.30 * narrow.at(x, y) + 0.08 * fine.at(x, y);
-        let water = ((deep - 0.08) / 0.16).clamp(0.0, 1.0);
-        [1.0, 0.66 + (0.05 - 0.66) * water * water * (3.0 - 2.0 * water), 1.0]
+        [1.0, 0.66 + (0.05 - 0.66) * puddles.water(x, y), 1.0]
     };
     texture((0..SIZE * SIZE).map(roughness).collect(), (SIZE, SIZE), true, false)
 }
