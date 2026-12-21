@@ -180,7 +180,7 @@ fn apply_quality(
     mut map: ResMut<DirectionalLightShadowMap>,
     mut sun: Query<(&mut DirectionalLight, &mut CascadeShadowConfig)>,
     // Cameras that draw to the same window have to agree on this.
-    mut cameras: Query<&mut Msaa, Without<crate::shine::MirrorCamera>>,
+    mut cameras: Query<&mut Msaa, (Without<crate::shine::MirrorCamera>, Without<crate::puddles::PuddleCamera>)>,
 ) {
     let shadows = settings.quality.shadows();
     for (mut light, mut cascades) in &mut sun {

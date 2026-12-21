@@ -6,6 +6,7 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::math::Affine2;
+use bevy::mesh::UvChannel;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use vehicle_sim::rng::SimRng;
@@ -17,6 +18,8 @@ const SIZE: usize = 512;
 /// The second texture coordinates of the ground are in units of this many metres, before a
 /// material's own scale. A texture 6 m wide is spread over 48 m by them.
 pub const WIDER: f32 = 8.0;
+/// How rough a wet road is where no water stands.
+pub const DAMP: f32 = 0.66;
 /// How wide a road's texture is.
 const ASPHALT_METRES: f32 = 6.0;
 
@@ -47,6 +50,7 @@ pub fn draw_surfaces(
     mut finishes: ResMut<Finishes>,
 ) {
     let wet = images.add(puddles());
+    let dry = images.add(texture(vec![[1.0; 3]; 4], (2, 2), true, false));
     // `bumps`: how rough it is to the touch. `soaks`: water goes into it and doesn't stand on it.
     let mut surface = |picture: Picture, metres: f32, bumps: f32, soaks: bool| {
         let [relief, wet_relief] = [bumps, bumps * 0.3].map(|bumps| images.add(picture.relief(bumps)));
@@ -55,6 +59,10 @@ pub fn draw_surfaces(
             base_color_texture: Some(images.add(picture.into_image())),
             uv_transform: Affine2::from_scale(Vec2::splat(1.0 / metres)),
             perceptual_roughness: 1.0,
+            // The same everywhere. It's there because a road that gets its first texture for this
+            // when it gets wet needs another shader, and isn't drawn until that's ready.
+            metallic_roughness_texture: (!soaks).then(|| dry.clone()),
+            metallic_roughness_channel: UvChannel::Uv1,
             // Seen at a low angle, anything that shines is as bright as the sky.
             reflectance: 0.08,
             ..default()
@@ -237,7 +245,7 @@ fn puddles() -> Image {
     let puddles = Puddles::new();
     let roughness = |i: usize| {
         let (x, y) = ((i % SIZE) as f32 / SIZE as f32, (i / SIZE) as f32 / SIZE as f32);
-        [1.0, 0.66 + (0.05 - 0.66) * puddles.water(x, y), 1.0]
+        [1.0, DAMP + (0.05 - DAMP) * puddles.water(x, y), 1.0]
     };
     texture((0..SIZE * SIZE).map(roughness).collect(), (SIZE, SIZE), true, false)
 }

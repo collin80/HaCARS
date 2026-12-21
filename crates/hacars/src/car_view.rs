@@ -19,7 +19,7 @@ use crate::camera::{CameraMode, CameraRig, Focus, MainCamera};
 use crate::daylight::Daylight;
 use crate::scene::{FILM_Y, MeshParts, TYRE_Y, heading_rotation, light_film, world};
 use crate::settings::{Quality, Settings};
-use crate::shine::{Finish, Finishes, MARKERS, Panels};
+use crate::shine::{FLARES, Finish, Finishes, MARKERS, OWN_CAR, Panels};
 use crate::sim::world::{Body, CarId, CarLook, CarView, EngineView};
 use crate::splash::Noises;
 use crate::sync::{FrameSet, Latest};
@@ -57,6 +57,11 @@ enum Glow {
     On,
 }
 
+/// The glare of a pair of lamps, which puddles mirror. Lamps themselves are only as bright as
+/// paint can be.
+#[derive(Component)]
+struct Flare;
+
 /// One of the real headlights, shared out among the cars.
 #[derive(Component)]
 struct Headlight;
@@ -74,6 +79,8 @@ struct CarModel {
     halo: Entity,
     road_glow: Entity,
     shade: Entity,
+    /// At the front, at the back when it brakes, and there in the dark.
+    flares: [Entity; 3],
     /// Its headlights are lighting the road.
     shining: bool,
     tap_pin: Entity,
@@ -118,6 +125,9 @@ struct CarAssets {
     red_tail: Handle<StandardMaterial>,
     red_dim: Handle<StandardMaterial>,
     red_halo: Handle<StandardMaterial>,
+    head_flare: Handle<StandardMaterial>,
+    brake_flare: Handle<StandardMaterial>,
+    tail_flare: Handle<StandardMaterial>,
     red_road: Handle<StandardMaterial>,
     shade: Handle<StandardMaterial>,
     beam: Handle<StandardMaterial>,
@@ -130,6 +140,7 @@ struct Shape {
     beam: Handle<Mesh>,
     /// The glow round the brake lamps, and the red they throw on the road after dark.
     halo: Handle<Mesh>,
+    head_flare: Handle<Mesh>,
     road_glow: Handle<Mesh>,
     /// What a car hides from a wet road, which would mirror the sky there.
     shade: Handle<Mesh>,
@@ -411,6 +422,11 @@ fn glow(materials: &mut Assets<StandardMaterial>, color: Color) -> Handle<Standa
     materials.add(StandardMaterial { base_color: color, unlit: true, ..default() })
 }
 
+/// Far brighter than white.
+fn flare(materials: &mut Assets<StandardMaterial>, color: LinearRgba) -> Handle<StandardMaterial> {
+    light_film(materials, Color::LinearRgba(color))
+}
+
 fn matte(materials: &mut Assets<StandardMaterial>, color: Color) -> Handle<StandardMaterial> {
     materials.add(StandardMaterial { base_color: color, perceptual_roughness: 0.6, ..default() })
 }
@@ -437,6 +453,12 @@ fn setup(
             for side in [-1.0, 1.0] {
                 halo.lamp_halo(Vec3::new(side * (d.half_width - 0.33), ry, rz + 0.04), 0.85, 0.45);
             }
+            let mut head_flare = MeshParts::default();
+            for side in [-1.0, 1.0] {
+                let (y, z) = d.front_lamp;
+                head_flare.lamp_halo(Vec3::new(side * (d.half_width - 0.33), y, 0.04 - z), 0.75, 0.5);
+            }
+            let head_flare = head_flare.build().rotated_by(Quat::from_rotation_y(PI));
             let mut road_glow = MeshParts::default();
             road_glow.light_pool(Vec3::new(0.0, FILM_Y - TYRE_Y, rz + 0.8), 2.0);
             let mut shade = MeshParts::default();
@@ -446,6 +468,7 @@ fn setup(
                 shade: meshes.add(shade),
                 beam: meshes.add(beam.build()),
                 halo: meshes.add(halo.build()),
+                head_flare: meshes.add(head_flare),
                 road_glow: meshes.add(road_glow.build()),
                 paint,
                 glass,
@@ -507,6 +530,9 @@ fn setup(
         red_tail: matte(&mut materials, Color::srgb(0.45, 0.04, 0.04)),
         red_dim: glow(&mut materials, Color::srgb(0.50, 0.03, 0.03)),
         red_halo: light_film(&mut materials, Color::srgba(1.0, 0.08, 0.04, 0.85)),
+        head_flare: flare(&mut materials, LinearRgba::rgb(7.0, 6.2, 4.6)),
+        brake_flare: flare(&mut materials, LinearRgba::rgb(5.0, 0.10, 0.04)),
+        tail_flare: flare(&mut materials, LinearRgba::rgb(1.4, 0.02, 0.01)),
         red_road: light_film(&mut materials, Color::srgba(1.0, 0.05, 0.03, 0.12)),
         beam: light_film(&mut materials, Color::srgba(1.0, 0.95, 0.80, 0.30)),
         shade: materials.add(StandardMaterial {
@@ -685,6 +711,12 @@ fn spawn_model(
             ))
             .id()
     });
+    let flares = [(&shape.head_flare, &a.head_flare), (&shape.halo, &a.brake_flare), (&shape.halo, &a.tail_flare)];
+    let flares = flares.map(|(mesh, material)| {
+        let glare = (Flare, RenderLayers::layer(FLARES), Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()));
+        let place = (Transform::default(), Visibility::Hidden, ChildOf(root), bevy::light::NotShadowCaster);
+        commands.spawn((glare, place)).id()
+    });
     let tap_pin = commands
         .spawn((
             RenderLayers::layer(MARKERS),
@@ -720,6 +752,7 @@ fn spawn_model(
         halo,
         road_glow,
         shade,
+        flares,
         shining: false,
         tap_pin,
         beacon,
@@ -818,6 +851,12 @@ fn sync_cars(
         if let Ok(mut vis) = visibility.get_mut(model.road_glow) {
             vis.set_if_neq(show(l.brake && daylight.dark()));
         }
+        let glare = [head, l.brake, model.shining && !l.brake].map(|lit| lit && weather.wet());
+        for (flare, lit) in model.flares.into_iter().zip(glare) {
+            if let Ok(mut vis) = visibility.get_mut(flare) {
+                vis.set_if_neq(show(lit));
+            }
+        }
         if let Ok(mut vis) = visibility.get_mut(model.shade) {
             vis.set_if_neq(show(weather.wet()));
         }
@@ -884,7 +923,7 @@ fn wipe(
 }
 
 /// Takes the car on camera out of its own reflections.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn hide_from_mirror(
     mut commands: Commands,
     latest: Res<Latest>,
@@ -892,7 +931,7 @@ fn hide_from_mirror(
     settings: Res<Settings>,
     models: Res<CarModels>,
     children: Query<&Children>,
-    parts: Query<(), (With<Mesh3d>, Without<TapPin>)>,
+    parts: Query<(), (With<Mesh3d>, Without<TapPin>, Without<Flare>)>,
     mut hidden: Local<Option<Entity>>,
 ) {
     let target = focus.target(&latest).filter(|_| settings.quality == Quality::Ultra);
@@ -908,7 +947,7 @@ fn hide_from_mirror(
         let Some(car) = car else { continue };
         for part in children.iter_descendants(car).filter(|&e| parts.contains(e)) {
             if hide {
-                commands.entity(part).insert(RenderLayers::layer(MARKERS));
+                commands.entity(part).insert(RenderLayers::layer(OWN_CAR));
             } else {
                 commands.entity(part).remove::<RenderLayers>();
             }

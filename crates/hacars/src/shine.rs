@@ -39,9 +39,15 @@ use crate::settings::{Quality, Settings};
 use crate::sync::Latest;
 use crate::weather::Weather;
 
-/// What only the player's camera sees: the pins and rings, which aren't really there, and the
-/// car that the reflections are filmed from. It would tint everything around it.
+/// What only the player's camera sees: the pins and rings, which aren't really there.
 pub const MARKERS: usize = 1;
+/// Roads, which the camera for puddles doesn't see (`puddles.rs`).
+pub const ROADS: usize = 2;
+/// The car that the reflections are filmed from. It would tint everything around it, so that
+/// camera doesn't see it. But puddles mirror it.
+pub const OWN_CAR: usize = 3;
+/// The glare of lamps, which only puddles show.
+pub const FLARES: usize = 4;
 /// The width of a side of the reflected cube, in pixels. It has to be a power of two.
 const SIDE: u32 = 256;
 /// The same for the sky.
@@ -193,7 +199,7 @@ impl Finishes {
     }
 }
 
-fn polish(
+pub fn polish(
     settings: Res<Settings>,
     weather: Res<Weather>,
     mut finishes: ResMut<Finishes>,
@@ -346,6 +352,7 @@ fn switch(
             });
             commands.spawn((
                 MirrorCamera,
+                RenderLayers::from_layers(&[0, ROADS]),
                 Camera3d::default(),
                 Camera { order: -1, ..default() },
                 RenderTarget::Image(ImageRenderTarget { handle: mirror.picture.clone(), scale_factor: 1.0 }),
@@ -518,7 +525,7 @@ fn clouds(at: Vec2) -> f32 {
 
 /// What the player's camera sees, and what lights fall on: the world, and the `MARKERS`.
 pub fn everything() -> RenderLayers {
-    RenderLayers::from_layers(&[0, MARKERS])
+    RenderLayers::from_layers(&[0, MARKERS, ROADS, OWN_CAR])
 }
 
 #[cfg(test)]

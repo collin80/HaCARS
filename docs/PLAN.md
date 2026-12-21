@@ -729,11 +729,16 @@ hacars/
   - Wet ground is darker, with puddles that are drawn as a map of roughness, spread wider than the asphalt's texture so that nobody sees it repeat. On Ultra they mirror the surroundings, on the other levels they only shine where lights fall on them.
   - A dark patch lies under each car on wet roads. The reflections are filmed without the car, so the road would mirror the sky there.
   - Asphalt, paving, gravel and grass have normal maps on Ultra, worked out from their own textures.
-  - **Open:** cars aren't mirrored in puddles.
 - **2026-12-20: water that moves and can be heard** (`splash.rs`, `audio.rs`).
   - Drops burst on the road round the car on camera, wheels throw up spray on wet roads, and a front wheel that goes into a puddle splashes. The puddles are the ones in the picture: `Puddles` is both the texture and what `spray` asks.
   - Every car has wipers, hatchbacks and wagons also at the back. They go while it rains and somebody drives. They're only part of the model: a signal for them would change the traffic of every make, and players' saved signals with it.
   - Four sounds by `make-sounds.py`: rain, the hiss of a wet road, a splash and a wiper's stroke. The rain is heard everywhere, the wet road and the wipers from the car on camera, splashes from any car near it.
+- **2026-12-20: puddles mirror the street** (`puddles.rs`, `puddles.wesl`), on Ultra: cars, headlights, windows, traffic lights, trees and the sky.
+  - The cube of reflections is filmed from one place, so it can't show a car above a puddle. A second camera looks up from below the road, with half the window's pixels each way. The road's material shows its picture, clear where water stands and smeared up and down where it's only damp.
+  - Lamps are only as bright as paint can be, so they have a glare that only this camera sees.
+  - It fits one height, that of the road under the car on camera. On slopes it fades out, and roads at other heights keep the old reflections, as do pavements.
+  - A road that gets wet for the first time keeps its shader, or it's missing for up to a second while a new one is made. So dry roads already have a (blank) map of roughness, and on Ultra the material that mirrors.
+  - **Open:** on High and below, puddles still mirror nothing.
 
 ---
 

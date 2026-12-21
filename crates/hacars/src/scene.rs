@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::schedule::ScheduleConfigs;
 use bevy::ecs::system::ScheduleSystem;
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder};
@@ -20,7 +21,8 @@ use bevy::render::render_resource::PrimitiveTopology;
 use vehicle_sim::rng::SimRng;
 
 use crate::daylight::{AfterDark, Sun};
-use crate::shine::{Finish, Finishes};
+use crate::puddles::WetRoad;
+use crate::shine::{Finish, Finishes, ROADS};
 #[cfg(test)]
 use crate::sim::cities::CityType;
 use crate::sim::geom::{Path, Pose2};
@@ -43,7 +45,7 @@ use surfaces::Surfaces;
 
 const HALF_LANE: f64 = LANE_WIDTH / 2.0;
 /// The road surface, above the ground (and above a deck).
-const ROAD_Y: f32 = 0.05;
+pub const ROAD_Y: f32 = 0.05;
 const MARK_Y: f32 = 0.07;
 /// Where cars' tyres touch: just above the markings (the highest is a stop line, at
 /// `MARK_Y + 0.003`), or the paint would cover their tyres wherever they stand on it.
@@ -553,6 +555,22 @@ fn spawn_parts(
     }
 }
 
+/// The same for asphalt, where puddles mirror what's above.
+fn spawn_asphalt(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    material: &Handle<StandardMaterial>,
+    parts: MeshParts,
+) {
+    if parts.is_empty() {
+        return;
+    }
+    for tile in parts.laid_from_above().tiles() {
+        let road = (Scenery, WetRoad, Mesh3d(meshes.add(tile.build())), MeshMaterial3d(material.clone()));
+        commands.spawn((road, RenderLayers::layer(ROADS), bevy::light::NotShadowCaster));
+    }
+}
+
 /// How far the land and the sea go.
 fn land_size(net: &RoadNetwork) -> f64 {
     (net.grid.2 - net.grid.0 + 2200.0).max(3000.0)
@@ -783,7 +801,7 @@ fn spawn_roads(
     let paint_yellow = flat(&mut materials, Color::srgb(0.90, 0.72, 0.18));
     finishes.note(&paint_white, Finish::RoadPaint);
     finishes.note(&paint_yellow, Finish::RoadPaint);
-    spawn_parts(&mut commands, &mut meshes, surfaces.asphalt.clone(), asphalt.laid_from_above(), false);
+    spawn_asphalt(&mut commands, &mut meshes, &surfaces.asphalt, asphalt);
     spawn_parts(&mut commands, &mut meshes, surfaces.paving.clone(), walk, false);
     spawn_parts(&mut commands, &mut meshes, paint_white, white, false);
     spawn_parts(&mut commands, &mut meshes, paint_yellow, yellow, false);
@@ -797,7 +815,7 @@ fn spawn_roads(
     places::viaducts(net, &mut concrete, &mut surface);
     let grey = flat(&mut materials, Color::srgb(0.60, 0.60, 0.58));
     spawn_parts(&mut commands, &mut meshes, grey, concrete, true);
-    spawn_parts(&mut commands, &mut meshes, surfaces.deck.clone(), surface.laid_from_above(), false);
+    spawn_asphalt(&mut commands, &mut meshes, &surfaces.deck, surface);
 }
 
 /// One lamp in a traffic-light head.

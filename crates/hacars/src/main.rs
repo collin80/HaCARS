@@ -20,6 +20,7 @@ mod game;
 mod online;
 mod pack;
 mod programs;
+mod puddles;
 mod saves;
 mod scene;
 mod settings;
@@ -235,7 +236,13 @@ fn main() -> AppExit {
         .add_plugins((
             (sync::SyncPlugin, online::OnlinePlugin, programs::ProgramsPlugin),
             scene::ScenePlugin,
-            (daylight::DaylightPlugin, weather::WeatherPlugin, splash::SplashPlugin, shine::ShinePlugin),
+            (
+                daylight::DaylightPlugin,
+                weather::WeatherPlugin,
+                splash::SplashPlugin,
+                shine::ShinePlugin,
+                puddles::PuddlesPlugin,
+            ),
             car_view::CarViewPlugin,
             camera::CameraPlugin,
             audio::AudioPlugin,
