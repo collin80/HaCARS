@@ -12,6 +12,7 @@ can_core.workspace = true
 vehicle_sim.workspace = true
 can_bridge.workspace = true
 hacars_world.workspace = true
+hacars_script.workspace = true
 bevy = { version = "0.20.1", default-features = false, features = ["3d", "bevy_audio", "wav", "mp3", "jpeg"] }
 bevy_egui = "0.43.1"
 serde = { version = "1.0.230", features = ["derive"] }

@@ -46,7 +46,7 @@ fn locked_up() {
     for seed in 0..6 {
         let mut p = Play::start("a1-skid", seed);
         let Check::Drive(feat) = *p.check(0) else { panic!() };
-        let Feat::LockWheels { from_kph } = feat;
+        let Feat::LockWheels { from_kph } = feat else { panic!() };
         p.run(500);
         // As the hints say: D, then Up until the radar says 50 or so.
         let drive = DriverInput { selector: GearSelector::Drive, throttle: 1.0, ..Default::default() };

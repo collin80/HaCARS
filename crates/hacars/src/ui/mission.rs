@@ -12,7 +12,7 @@ use hacars_world::session::Failure;
 
 use crate::camera::Focus;
 use crate::game::{Game, Start};
-use crate::mission::data::{Check, Feat, Goal, Mission};
+use crate::mission::data::{Act, Check, Feat, Goal, Mission};
 use crate::mission::score::{self, Sheet};
 use crate::sim::world::CarId;
 use crate::sync::{Capture, Latest};
@@ -201,6 +201,9 @@ pub(super) fn mission_card(
                         ui.horizontal_wrapped(|ui| {
                             let (tool, tab) = match goal {
                                 Goal::AutoLockAtLeast(_) => ("UDS", Tab::Uds),
+                                // (In the interlude for sending too. Later on, whatever they like.)
+                                Goal::EngineRunning => ("Python", Tab::Python),
+                                _ if mission.script.is_some() => ("Python", Tab::Python),
                                 _ => ("Transmit", Tab::Tx),
                             };
                             ui.label(format!("Make it happen with the {tool} tool."));
@@ -219,6 +222,11 @@ pub(super) fn mission_card(
                     Check::Drive(Feat::LockWheels { from_kph }) => {
                         ui.weak(format!(
                             "You have the pedals (Shift+Down to stamp on the brake). Done when the wheels lock at {from_kph:.0} km/h or more."
+                        ));
+                    }
+                    Check::Drive(Feat::Reach { kph }) => {
+                        ui.weak(format!(
+                            "You have the pedals: Start (T), then D, then Up. Done at {kph:.0} km/h with the engine running."
                         ));
                     }
                     Check::InstallUpdate => {
@@ -383,6 +391,7 @@ fn goal_label(goal: Goal) -> &'static str {
         Goal::ClusterSpeedAtLeast(_) => "fake speed on the cluster",
         Goal::ClusterRpmAtLeast(_) => "fake rpm on the cluster",
         Goal::AutoLockAtLeast(_) => "new door-lock speed",
+        Goal::EngineRunning => "engine running",
     }
 }
 
@@ -402,7 +411,7 @@ pub(super) fn mission_list(ui: &mut Ui, game: &Game, height: f32) -> Option<Stri
     let mut start = None;
     egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
         for act in &game.campaign.acts {
-            ui.heading(format!("Act {}: {}", act.number, act.title));
+            ui.heading(format!("{}: {}", act.name(), act.title));
             ui.label(&act.blurb);
             egui::Grid::new(("act", act.number)).spacing([12.0, 4.0]).show(ui, |ui| {
                 for m in &act.missions {
@@ -511,7 +520,7 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
     };
     let truths = active.state.truths.clone();
     let next = game.next_mission();
-    let ends_act = active.ends_act;
+    let ends_act = active.ends_act.and_then(|n| game.campaign.acts.iter().find(|a| a.number == n)).map(Act::name);
     let mut open = true;
     let mut close = false;
     let mut read = None;
@@ -559,8 +568,8 @@ fn debrief_window(ctx: &egui::Context, game: &mut Game) {
             ui.separator();
             ui.horizontal(|ui| {
                 // That comes next, and leads on from there.
-                if let Some(act) = ends_act {
-                    close = ui.button(RichText::new(format!("Finish Act {act}")).strong()).clicked();
+                if let Some(act) = &ends_act {
+                    close = ui.button(RichText::new(format!("Finish {act}")).strong()).clicked();
                     return;
                 }
                 if let Some(next) = &next

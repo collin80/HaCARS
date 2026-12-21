@@ -1,0 +1,369 @@
+// Interlude, between Acts 2 and 3: "Locked Out". The player learns to write programs, and
+// takes one ignition lockout after another off the lab's own Sparrow.
+(
+    number: 20,
+    interlude: true,
+    title: "Locked Out",
+    blurb: "Somebody was in the garage. John wants the lab's cars locked, and you're the one who tests the locks. Some jobs are too fast or too long for a mouse, so here's Python.",
+    missions: [
+        (
+            id: "py-first",
+            title: "Loops",
+            scenario: Parked,
+            tools: [IdView, RawLog, Transmit, Python],
+            codex: ["python"],
+            intro: [
+                (speaker: John, text: "Before we go looking for whoever that was: your predecessor hardly touched the Transmit window. Twenty lines of Python did it instead. Learn that now, because you'll need it this week."),
+            ],
+            briefing: "The Python tab runs programs on this car's bus. They work like the ones people write for real cars, with the python-can library:
+
+bus = can.Bus() connects to the bus you're looking at.
+bus.recv() waits for the next frame, and message.arbitration_id and message.data are what's in it.
+bus.send(...) puts a frame on the bus, and time.sleep(0.01) waits for a hundredth of a second.
+
+There's a program in the tab already. Read it, press Run, and see what it says.",
+            script: Some(r#"import can
+import time
+
+bus = can.Bus()
+
+# Which IDs are there? Listen for two seconds.
+seen = set()
+end = time.time() + 2
+while time.time() < end:
+    message = bus.recv()
+    seen.add(message.arbitration_id)
+
+for frame_id in sorted(seen):
+    print(f"{frame_id:03X}")
+"#),
+            objectives: [
+                (
+                    prompt: "How many frames come over this bus in one second, all IDs together?",
+                    check: Number(answer: 283.0, tolerance: 8.0),
+                    hints: [
+                        "The program that's there goes through every frame for two seconds. Count them instead of collecting their IDs.",
+                        "Set count = 0 before the loop, and write count += 1 in it. Print it after the loop.",
+                        "Listen for ten seconds and divide by ten, so that the slow messages count for what they are: print(count / 10). It's between 250 and 300.",
+                    ],
+                ),
+                (
+                    prompt: "Now send from a program: flash the hazards for three seconds.",
+                    check: Cause(goal: Hazards, hold: 3.0),
+                    hints: [
+                        "You know this frame from Act 2: 25F#0000040000000000. Only the sending is new.",
+                        "message = can.Message(arbitration_id=0x25F, data=[0, 0, 4, 0, 0, 0, 0, 0], is_extended_id=False), then bus.send(message) again and again.",
+                        "In a loop: for _ in range(500): with two lines in it, bus.send(message) and time.sleep(0.01). That's five seconds of it.",
+                    ],
+                ),
+            ],
+            debrief: "Receive, decide, send: nearly every tool in this lab is that loop with something else in the middle.
+
+The program runs on the car's time. If you pause the game, it waits, and time.sleep(0.01) is a hundredth of a second for the car, whatever the speed.
+
+From now on the Python tab is there in every mission, in the sandbox and in the challenges. Nobody asks how you got an answer.",
+            outro: [
+                (speaker: John, text: "Good. Now go and look at the garage door. I've had something fitted to our Sparrow."),
+            ],
+        ),
+        (
+            id: "py-code",
+            title: "Three digits",
+            scenario: Parked,
+            lockout: Some(Code),
+            codex: ["lockout"],
+            intro: [
+                (speaker: John, text: "An ignition lockout. No key, no engine. The shop says it's unbeatable. I'd rather hear that from you."),
+            ],
+            briefing: "The red Sparrow's engine is off, and the Start button (T) in the driver's seat does nothing. A box on the bus keeps it that way until it gets the right code. This is all that its leaflet says:
+
+It sends 2E0 ten times a second. Byte 0 is 00 while it's locked and 01 once it's released. Byte 1 counts the codes it has taken.
+It takes codes on 2E1: a number from 000 to 999, in two bytes with the high byte first.
+
+The leaflet doesn't say what happens after too many wrong codes. Perhaps that's because nothing does. The box needs 4 ms to look at a code, and misses any that come sooner.",
+            script: Some(r#"import can
+import time
+
+bus = can.Bus()
+
+def send_code(code):
+    data = [code >> 8, code & 0xFF]   # high byte first
+    bus.send(can.Message(arbitration_id=0x2E1, data=data, is_extended_id=False))
+
+# One try. There are 999 others.
+send_code(123)
+time.sleep(0.2)
+"#),
+            objectives: [
+                (
+                    prompt: "Get the engine to start, and keep it running for two seconds.",
+                    check: Cause(goal: EngineRunning, hold: 2.0),
+                    hints: [
+                        "By hand it would take an hour. A program can go through all the codes in a few seconds.",
+                        "Use a loop, for code in range(1000): and give the box time after each one, with time.sleep(0.005).",
+                        "Send every code, 5 ms apart. After five seconds, byte 0 of 2E0 is 01. Then press Start (T). The box stays released, so it doesn't matter which code it was.",
+                    ],
+                ),
+                (
+                    prompt: "Drive off: reach 20 km/h.",
+                    check: Drive(Reach(kph: 20.0)),
+                    hints: [
+                        "The engine has to be running. The rest is the same as in any car.",
+                        "In the driver's seat: gear D (or press D), then the throttle.",
+                        "Press T for the engine if it's off, then D, then hold the Up arrow.",
+                    ],
+                ),
+            ],
+            debrief: "A thousand codes at 5 ms each take five seconds. Four digits would have taken fifty, and six digits an hour and a half. The number of codes alone doesn't make a lock: what's missing is anything that slows down someone who guesses. Three wrong codes and a minute's wait would have made it eleven days on average.
+
+It also says \"released\" and stays that way. Whoever hears one owner's code go by has it for good.",
+            outro: [
+                (speaker: John, text: "Five seconds. The man at the shop took longer to say the word unbeatable."),
+            ],
+        ),
+        (
+            id: "py-question",
+            title: "Question and answer",
+            scenario: Parked,
+            lockout: Some(Question),
+            codex: ["challenge-response"],
+            intro: [
+                (speaker: John, text: "The shop has a better one. This box asks a new question every time, so there's no code to guess, or to overhear."),
+                (speaker: John, text: "They also put the installer's manual in the parcel. By mistake, I think."),
+            ],
+            briefing: "Same car, new box. It asks, and only its key knows the answer. From the installer's manual:
+
+Twice a second it sends 2E0. Byte 0 is 00 while it's locked, byte 1 counts the questions, and bytes 2 and 3 are the question, high byte first.
+It wants the answer on 2E1 in two bytes, high byte first, before the next question. Only the first answer to each question counts.
+The answer is the question times 5, plus 4660. Of that, the lowest 16 bits.
+
+Half a second is too short for a pocket calculator.",
+            script: Some(r#"import can
+
+bus = can.Bus()
+
+while True:
+    message = bus.recv()
+    if message.arbitration_id != 0x2E0:
+        continue
+    question = message.data[2] << 8 | message.data[3]
+    released = message.data[0] == 1
+    print(f"question {question:04X}, released: {released}")
+    # What's the answer?
+"#),
+            objectives: [
+                (
+                    prompt: "Answer the box, start the engine, and keep it running for two seconds.",
+                    check: Cause(goal: EngineRunning, hold: 2.0),
+                    hints: [
+                        "The program that's there already gets the question out of each 2E0. Work out the answer, and send it on 2E1.",
+                        "answer = (question * 5 + 4660) & 0xFFFF. The & keeps the lowest 16 bits. Then take it apart: answer >> 8 is the high byte and answer & 0xFF the low one.",
+                        "bus.send(can.Message(arbitration_id=0x2E1, data=[answer >> 8, answer & 0xFF], is_extended_id=False)) in the loop, below the print. Once it says released, press Start (T).",
+                    ],
+                ),
+                (
+                    prompt: "Drive off: reach 20 km/h.",
+                    check: Drive(Reach(kph: 20.0)),
+                    hints: [
+                        "Nothing new here: this box is satisfied with one right answer.",
+                        "In the driver's seat: gear D, then the throttle.",
+                        "Press T for the engine if it's off, then D, then hold the Up arrow.",
+                    ],
+                ),
+            ],
+            debrief: "Question and answer is a good idea, and real immobilisers work this way. Recording an answer is useless, because the same question doesn't come again.
+
+But everything hangs on the rule being unknown, and this one was in a manual. A lock whose secret is how it works has the same secret in every box that was ever sold.",
+            outro: [
+                (speaker: John, text: "So the next one mustn't come with a manual."),
+            ],
+        ),
+        (
+            id: "py-batch",
+            title: "Two of a kind",
+            scenario: Parked,
+            lockout: Some(Batch),
+            codex: ["overhearing"],
+            intro: [
+                (speaker: John, text: "No manual this time, and they won't tell me the rule. They did sell me two boxes, and only one of them fits in the car. The other's on the bench, with its key."),
+                (speaker: John, text: "I may have wired it to the same bus."),
+            ],
+            briefing: "The box in the Sparrow asks on 2E0 and listens on 2E1, as before. Its key is locked in John's drawer.
+
+A second box from the same batch is on the bench, next to its own key. Once a second it asks on 2F0, and the key answers on 2F1. The frames look the same as the car's. Boxes from one batch have the same rule.
+
+John could get one thing out of the shop: the answer is still the question times a number, plus another number, in 16 bits. The two numbers are the secret.",
+            script: Some(r#"import can
+
+bus = can.Bus()
+
+def number(data):
+    return data[0] << 8 | data[1]
+
+# Listen to the box on the bench: what does it ask, and what does its key say?
+pairs = []
+question = None
+while len(pairs) < 4:
+    message = bus.recv()
+    if message.arbitration_id == 0x2F0:
+        question = number(message.data[2:4])
+    elif message.arbitration_id == 0x2F1 and question is not None:
+        pairs.append((question, number(message.data)))
+        question = None
+
+for question, answer in pairs:
+    print(f"{question:04X} -> {answer:04X}")
+"#),
+            objectives: [
+                (
+                    prompt: "Work out the rule, start the engine, and keep it running for two seconds.",
+                    check: Cause(goal: EngineRunning, hold: 2.0),
+                    hints: [
+                        "The first number can only be one of 65536. For each of them, one pair tells you what the second would have to be, and the other pairs tell you whether that's true.",
+                        "for times in range(65536): then plus = (a - q * times) & 0xFFFF from the first pair (q, a). If (q * times + plus) & 0xFFFF == a for all pairs, you have both. With all(...) that's one line.",
+                        "When you have times and plus, go on in the same program with the loop from the last mission: wait for 2E0, and send (question * times + plus) & 0xFFFF on 2E1, high byte first. Then press Start (T).",
+                    ],
+                ),
+                (
+                    prompt: "Drive off: reach 20 km/h.",
+                    check: Drive(Reach(kph: 20.0)),
+                    hints: [
+                        "It asks no more once it's released.",
+                        "In the driver's seat: gear D, then the throttle.",
+                        "Press T for the engine if it's off, then D, then hold the Up arrow.",
+                    ],
+                ),
+            ],
+            debrief: "You never opened the box. A few questions with their answers were enough, because the rule is so simple that only one fits them.
+
+You can even do it without trying numbers. Subtract one pair from another, and the added number is gone: what's left is a multiplication, and pow(difference, -1, 65536) undoes one. (That needs an odd difference.)
+
+And a secret that's the same in a whole batch is lost as soon as one box of it is.",
+            outro: [
+                (speaker: John, text: "Two boxes, one secret. I've heard that somewhere before."),
+                (speaker: Narrator, text: "He doesn't say where."),
+            ],
+        ),
+        (
+            id: "py-serial",
+            title: "Sixteen bits",
+            scenario: Parked,
+            lockout: Some(Serial),
+            codex: ["brute-force"],
+            intro: [
+                (speaker: John, text: "Another shop. They publish how it works, which I like. The secret is a serial number, set in the factory. And it goes on asking while you drive, so don't stop answering."),
+            ],
+            briefing: "The box asks on 2E0 and listens on 2E1. It asks twice a second even when the engine is running, and turns it off after two seconds without a right answer.
+
+This is how the answer is made, straight from the shop's website:
+
+def answer(question, serial):
+    x = question ^ serial
+    for _ in range(4):
+        x = (x * 0x6D + serial) & 0xFFFF
+        x ^= x >> 7
+    return x
+
+The serial number has 16 bits. You don't have it. But there's a box with the same number on the bench again, asking on 2F0, with its key answering on 2F1. No bit of arithmetic will turn that function round.",
+            script: Some(r#"import can
+
+bus = can.Bus()
+
+def answer(question, serial):
+    x = question ^ serial
+    for _ in range(4):
+        x = (x * 0x6D + serial) & 0xFFFF
+        x ^= x >> 7
+    return x
+
+def number(data):
+    return data[0] << 8 | data[1]
+
+# Your turn: collect a few pairs from the bench, find the serial number,
+# and then answer the box in the car.
+"#),
+            objectives: [
+                (
+                    prompt: "Find the serial number, and keep the engine running for ten seconds.",
+                    check: Cause(goal: EngineRunning, hold: 10.0),
+                    hints: [
+                        "You can't solve it backwards, but you can go forwards 65536 times. The car doesn't have to know: do it with pairs you have recorded.",
+                        "Collect three pairs as in the last mission. Then go through range(65536) and keep the number for which answer(q, serial) == a for every pair. It takes a few seconds.",
+                        "[s for s in range(65536) if all(answer(q, s) == a for q, a in pairs)] has exactly one entry. Then answer every 2E0 with it in a while True loop, and leave the program running. Press Start (T) once it's released.",
+                    ],
+                ),
+                (
+                    prompt: "Drive it: reach 40 km/h with the box still asking.",
+                    check: Drive(Reach(kph: 40.0)),
+                    hints: [
+                        "If the engine dies on the way, the answers have stopped. Is the program still running?",
+                        "Don't let the loop end, and don't look for the number again: the pairs from before are still good.",
+                        "Let the program answer while you drive: T, D, then hold the Up arrow.",
+                    ],
+                ),
+            ],
+            debrief: "The rule is public, and that's how it should be. What was wrong is the size of the secret: 65536 numbers take a second or two, on a computer that nobody would notice in a pocket. And the guessing happened at your desk. The box never saw a single wrong answer, so no waiting time could have stopped you.
+
+With 128 bits instead of 16, all the computers there are wouldn't get through before the sun burns out. The programs would look exactly the same.",
+            outro: [
+                (speaker: John, text: "That one I'd have bought."),
+            ],
+        ),
+        (
+            id: "py-relay",
+            title: "Borrowed key",
+            scenario: Parked,
+            lockout: Some(Relay),
+            codex: ["relay"],
+            intro: [
+                (speaker: John, text: "Last one. Real cryptography, a secret of 128 bits, no two boxes alike. You won't guess it, and you won't work it out. I've put its key on the bench to charge, and I'm going to lunch."),
+            ],
+            briefing: "The box asks on 2E0, and wants its answer on 2E1. The question is four bytes long now, bytes 2 to 5, and the answer is four bytes of a cryptographic code. It keeps asking on the road, and gives you two seconds.
+
+There's no second box this time. But the key is there. It listens on 2F0 for frames like the ones that the box sends, and says its answer on 2F1. It's meant to be in somebody's pocket, right next to the car, so it never asks who wants to know.",
+            script: Some(r#"import can
+
+bus = can.Bus()
+
+# 2E0  the box in the car asks
+# 2E1  ...and waits for the answer
+# 2F0  the key listens here
+# 2F1  ...and answers here
+while True:
+    message = bus.recv()
+    print(message)
+"#),
+            objectives: [
+                (
+                    prompt: "Start the engine, and keep it running for ten seconds.",
+                    check: Cause(goal: EngineRunning, hold: 10.0),
+                    hints: [
+                        "You can't answer the question. You know someone who can.",
+                        "Everything the box says, tell the key. Everything the key says, tell the box. Neither can tell that you're in between.",
+                        "When 2E0 comes, send the same data on 2F0. When 2F1 comes, send its data on 2E1. Leave it running, and press Start (T).",
+                    ],
+                ),
+                (
+                    prompt: "Drive it: reach 40 km/h.",
+                    check: Drive(Reach(kph: 40.0)),
+                    hints: [
+                        "As long as your program passes things on, the car thinks that its key is on board.",
+                        "If the engine dies, look at whether the program is still running.",
+                        "T, D, then hold the Up arrow, with the program running.",
+                    ],
+                ),
+            ],
+            debrief: "The cryptography was fine. Nobody broke it. The box asked \"does somebody have the key?\" when it meant \"is the key here?\"
+
+Real cars with keyless entry have been stolen like this for years: one person stands at the front door with an aerial, another next to the car, and between them they make a key on a shelf look as if it were in the driver's hand. What helps is a key that sleeps when it isn't moved, or a box that measures how long the answer took.",
+            outro: [
+                (speaker: Narrator, text: "John comes back from lunch. The Sparrow isn't where it was."),
+                (speaker: John, text: "The key was in the building."),
+                (speaker: Narrator, text: "He writes that down. That afternoon he buys a padlock for the garage."),
+            ],
+        ),
+    ],
+    praise: [
+        (speaker: John, text: "Five locks, and you wrote what opened each of them. The first took patience, the last took none at all: you saw that the question was wrong. People with thirty years in this trade miss that. Keep the programs. You'll want them where we're going next."),
+    ],
+)

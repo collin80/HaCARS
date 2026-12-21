@@ -5,7 +5,7 @@ use vehicle_sim::{GearSelector, TurnStalk};
 
 use hacars_world::link::Command;
 
-use super::DIM;
+use super::{DIM, good, warn};
 use crate::camera::Focus;
 use crate::game::DriverSeat;
 use crate::sync::Latest;
@@ -62,6 +62,7 @@ pub(super) fn driver_seat(
     latest: &Latest,
     seat: &mut DriverSeat,
     sandbox: bool,
+    lockout: bool,
     commands: &mut Vec<Command>,
 ) {
     egui::Area::new("seat".into())
@@ -92,6 +93,19 @@ pub(super) fn driver_seat(
                 });
                 if latest.other_driver().is_some() {
                     ui.disable();
+                }
+                if lockout {
+                    ui.horizontal(|ui| {
+                        let start = ui
+                            .add(pedal("Start (T)").min_size(Vec2::new(70.0, 30.0)))
+                            .on_hover_text("Press (or press T) to start the engine, if the lockout lets you");
+                        seat.ui_start = start.is_pointer_button_down_on();
+                        if latest.car.outputs.engine_running {
+                            ui.colored_label(good(), "The engine is running");
+                        } else {
+                            ui.colored_label(warn(), "The engine is off");
+                        }
+                    });
                 }
                 let input = &mut seat.input;
                 ui.horizontal(|ui| {

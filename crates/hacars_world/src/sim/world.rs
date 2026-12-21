@@ -28,8 +28,8 @@ use vehicle_sim::ids::Alert;
 use vehicle_sim::procgen::Make;
 use vehicle_sim::rng::SimRng;
 use vehicle_sim::{
-    DriverInput, GearSelector, TurnStalk, Vehicle, VehicleConfig, VehicleLayout, VehicleOutputs, VehicleState,
-    VehicleStats,
+    DriverInput, GearSelector, LockoutKind, TurnStalk, Vehicle, VehicleConfig, VehicleLayout, VehicleOutputs,
+    VehicleState, VehicleStats,
 };
 
 use super::autopilot::{Autopilot, Foot, STEERING_RATIO, WHEELBASE_M, steering_wheel_deg};
@@ -1234,6 +1234,16 @@ impl World {
         }
     }
 
+    /// Fits an ignition lockout to the viewed car, whose secrets are others in every save.
+    /// Only before the first step.
+    pub fn fit_lockout(&mut self, kind: LockoutKind, makes_seed: u64) {
+        let Some(seed) = self.active.and_then(|id| self.car(id)).map(|c| c.seed) else { return };
+        if let Some(full) = self.active_full_mut() {
+            let mut dice = SimRng::new(makes_seed);
+            full.vehicle.fit_lockout(kind, seed ^ dice.next_u64());
+        }
+    }
+
     /// The active car and its bus.
     pub fn viewed(&self) -> Option<(CarId, BusId)> {
         Some((self.active?, self.active_full()?.bus))
@@ -1305,6 +1315,7 @@ impl World {
                 hazard_switch: s.hazard_switch,
                 headlight_switch: s.headlight_switch,
                 horn: false,
+                start: false,
                 doors_open: s.doors_open,
             });
         }

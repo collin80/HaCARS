@@ -100,6 +100,8 @@ fn check_transmit(command: &mut TxCommand) -> Verdict {
         TxCommand::Stop(_) | TxCommand::StopAll => Ok(()),
         TxCommand::Replay(frames) => need(frames.iter().all(|(at, _)| *at <= MAX_REPLAY), "replay too long"),
         TxCommand::Diag(diag) => check_diag(diag),
+        // Any times will do: only the gaps between them are used, and those are limited there.
+        TxCommand::Script(_) => Ok(()),
     }
 }
 

@@ -18,6 +18,7 @@ use hacars_world::link::{
 use hacars_world::session::{MissionState, SimControl};
 
 use crate::camera::Focus;
+use crate::programs::Programs;
 use crate::sim::cities::City;
 use crate::sim::roads::RoadNetwork;
 use crate::sim::tester::{Exchange, Target};
@@ -233,6 +234,7 @@ pub fn pull(
     mut capture: ResMut<Capture>,
     mut others: ResMut<OtherTaps>,
     mut focus: ResMut<Focus>,
+    mut programs: ResMut<Programs>,
     mut meter: Local<BusMeter>,
     mut next_refresh: Local<f32>,
 ) {
@@ -248,6 +250,7 @@ pub fn pull(
         latest.notebook = None;
         *capture = Capture::default();
         others.0.clear();
+        programs.abandon();
         *focus = Focus::default();
         if active.is_none() {
             // Nothing to follow yet: look at the first car on the list.
@@ -287,6 +290,8 @@ pub fn pull(
             others.0.entry((*id, event.bus)).or_default().push(event);
         }
     }
+    let tapped = programs.place().is_none_or(|(id, _)| taps.iter().any(|t| t.id == id));
+    programs.feed(car.now, &events, tapped);
     if time.elapsed_secs() >= *next_refresh {
         *next_refresh = time.elapsed_secs() + RATE_REFRESH_SECS;
         capture.ids.refresh_rates();

@@ -52,4 +52,18 @@
             "Turn a seed, XOR it with its key, and you have the constant. Then ask that ECU yourself: Extended, keep the session alive, Get seed, and send your key. Write 64 to the data ID that the tester reads.",
         ],
     ],
+    "c-lockout": [
+        [
+            "Look for two IDs that say nearly the same: 8 bytes, of which only the first four ever change. One comes twice a second, and one once a second. The second has an answer right behind it, one ID higher.",
+            "In Python, collect three or four questions (bytes 2 and 3, high byte first) with the answers that follow. Go through all 65536 factors: the first pair says what has to be added, and the others whether it's right.",
+            "Then wait for the faster box's question, and send (question * times + plus) & 0xFFFF one ID above it, high byte first. Press Start (T) when its byte 0 is 01.",
+        ],
+    ],
+    "c-driveoff": [
+        [
+            "Two boxes ask: one twice a second, which is the car's, and one once a second, whose answers you can hear one ID above it.",
+            "Record three pairs from the slower one, and compute the answer for all 65536 serial numbers in Python. Only one fits every pair.",
+            "Have the program answer every question of the faster box, one ID above it, and leave it running. Then T for the engine, D, and hold the Up arrow.",
+        ],
+    ],
 }

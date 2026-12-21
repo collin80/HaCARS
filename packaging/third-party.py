@@ -57,6 +57,15 @@ if "linux" in target:
     print("squashfuse (BSD), musl (MIT) and zstd (BSD). https://github.com/AppImage/type2-runtime")
 if "windows-msvc" in target:
     print("\nThe programs contain Microsoft's C runtime, which its licence allows to pass on with them.")
+# These don't bring their text, and the LGPL asks for it, and the GPL that it builds on.
+lgpl = [f'{p["name"]} {p["version"]}' for p in libraries if p["license"] == "LGPL-3.0-only"]
+if lgpl:
+    print("\nThese are under the GNU LGPL 3.0, and HaCARs uses them unchanged: " + ", ".join(lgpl) + ".")
+    print("You may change them and build HaCARs with your version: its source, with instructions, is at")
+    print("https://github.com/collin80/HaCARS. You may also take HaCARs apart as far as debugging that needs.")
+    for name in ("LGPL-3.0.txt", "GPL-3.0.txt"):
+        text = (Path(__file__).parent / "licences" / name).read_text()
+        texts.setdefault("\n".join(line.rstrip() for line in text.strip().splitlines()), []).extend(lgpl)
 for text, names in sorted(texts.items(), key=lambda t: t[1]):
     print("\n" + "=" * 80)
     print(", ".join(dict.fromkeys(names)))

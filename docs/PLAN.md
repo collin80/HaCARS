@@ -702,6 +702,14 @@ hacars/
   - **Balance:** a new key and a patched cluster together can't be beaten, so they cost the whole budget and leave the revs and the door locks open (300 of 550 points). Everything else can be broken, only more slowly. `every_defence_holds_back_what_it_says` plays every set that a team can afford.
   - Defences are bought, not done by hand over UDS, so nobody can break their own car with them. The check that a defended car still works, which the plan had, isn't needed.
   - The cars come from seeds that stay on the server, and keys don't follow from what can be seen. `net::VERSION` is 19.
+- **2026-12-20: Python, and ignition lockouts.**
+  - `hacars_script` runs the player's programs with RustPython 0.6, on the player's computer. `can` is like python-can, so a program also works on real tools. Built without `host_env`, the interpreter has no files, no network and no other programs. Its standard library isn't used: as published it doesn't compile, so `prelude.py` has the parts of `math`, `random`, `struct`, `collections` and `functools` that are needed.
+  - Time was the hard part. The game hears of the bus once per picture, so a program that sleeps for 5 ms would send three frames at once every 16 ms. It has a clock of its own that goes through the time since the last picture, what it sends carries that clock's time, and the transmitter keeps the gaps (`TxCommand::Script`, network version 20). Tests play the missions with 7 to 100 ms between pictures.
+  - A program can always be stopped, even inside `except: pass`. After ten polite requests the interpreter is unwound.
+  - `vehicle_sim/src/lockout.rs`: five kinds of box, from a code of three digits to AES-CMAC with a key that answers anybody. Cars can now have their engine off, which only a lockout does. Everything else is as it was.
+  - *Locked Out*, six missions between Acts 2 and 3, as an interlude, so that the numbers of the acts in texts and saves stay true. It comes that early so that Python is there for Acts 3 to 5. Two challenges for points: *Immobile* and *Keep talking*.
+  - **Licence:** RustPython can't be built without `malachite`, which is LGPL 3.0 only. `NOTICE.md` and `THIRD-PARTY.txt` say what that means. **Open:** whether that's acceptable, above all for commercial agreements.
+  - **Open:** lockouts in Lockdown, as a defence. `send_periodic` in the `can` module. Building a release with it for Windows and macOS.
 
 ---
 

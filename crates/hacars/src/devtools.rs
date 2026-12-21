@@ -6,8 +6,8 @@
 //! ```
 //!
 //! Each `;`-separated shot is `seconds,camera,tab,path`, where `camera` is
-//! chase, orbit or overview, and `tab` is ids, log, diff, bits, signals or
-//! plot, or `codex`, `settings`, `story`, `ending`, `act` (the end of the mission's act) or `menu` (opens that window) or `debrief` (completes the mission).
+//! chase, orbit or overview, and `tab` is ids, log, diff, bits, signals,
+//! plot or python, or `codex`, `settings`, `story`, `ending`, `act` (the end of the mission's act) or `menu` (opens that window) or `debrief` (completes the mission).
 //! `title`, `new`, `missions`, `load`, `sandbox`, `lockdown`, `join` and `credits` go to the title screen and that page of it;
 //! `continue` then goes on with the last save, and `elsewhere` starts the sandbox in the next city.
 //! `ranking` opens the leaderboard, if it's an event's.
@@ -32,6 +32,7 @@
 //! - `HACARS_UDS="0:22F190;2:1003"` then sends those requests from the viewed
 //!   bus (ECU number, or `*` for all, then hex), half a second apart;
 //!   `3:0004` scans ECU 3's data IDs 0400 to 04FF instead;
+//! - `HACARS_PYTHON=/tmp/x.py` runs that program after three seconds, on the viewed bus;
 //! - `HACARS_CRACK=1` runs Crack on the drafted ID after six seconds and gives it
 //!   and Transmit the car's key;
 //! - `HACARS_FLOOD="25F#0000010000000000"` then sends that frame every 5 ms;
@@ -56,6 +57,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{CursorMoved, PresentMode, PrimaryWindow, WindowEvent};
 
+use crate::programs::Programs;
 use can_core::log::parse_frame;
 use hacars_world::link::{Command, DiagCommand, Link, TimeCommand, TxCommand};
 use hacars_world::runner::{Backdoor, LocalLink, SimHandle};
@@ -120,6 +122,7 @@ fn parse_input(spec: &str) -> Option<VecDeque<(f32, Deed)>> {
             "ArrowLeft" => KeyCode::ArrowLeft,
             "ArrowRight" => KeyCode::ArrowRight,
             "Tab" => KeyCode::Tab,
+            "Enter" => KeyCode::Enter,
             "Ctrl" => KeyCode::ControlLeft,
             "Alt" => KeyCode::AltLeft,
             "B" => KeyCode::KeyB,
@@ -129,6 +132,7 @@ fn parse_input(spec: &str) -> Option<VecDeque<(f32, Deed)>> {
             "K" => KeyCode::KeyK,
             "M" => KeyCode::KeyM,
             "P" => KeyCode::KeyP,
+            "T" => KeyCode::KeyT,
             _ => return None,
         })
     };
@@ -184,6 +188,7 @@ fn act(
                     KeyCode::ArrowLeft => Key::ArrowLeft,
                     KeyCode::ArrowRight => Key::ArrowRight,
                     KeyCode::Tab => Key::Tab,
+                    KeyCode::Enter => Key::Enter,
                     KeyCode::ControlLeft => Key::Control,
                     KeyCode::AltLeft => Key::Alt,
                     KeyCode::KeyB => Key::Character("b".into()),
@@ -269,6 +274,9 @@ impl Plugin for DevToolsPlugin {
         }
         if let Some(plan) = std::env::var("HACARS_UDS").ok().and_then(|s| parse_uds(&s)) {
             app.insert_resource(AutoUds(plan, 3.0)).add_systems(Update, auto_uds);
+        }
+        if let Some(text) = std::env::var_os("HACARS_PYTHON").and_then(|path| std::fs::read_to_string(path).ok()) {
+            app.add_systems(Update, auto_python(text));
         }
         if std::env::var_os("HACARS_CRACK").is_some() {
             app.add_systems(Update, auto_crack);
@@ -437,6 +445,19 @@ fn auto_crack(
     }
 }
 
+fn auto_python(text: String) -> impl FnMut(Res<Time>, Res<Latest>, ResMut<Programs>) {
+    let mut text = Some(text);
+    move |time, latest, mut programs| {
+        if time.elapsed_secs() > 3.0
+            && latest.viewed().is_some()
+            && let Some(text) = text.take()
+        {
+            programs.replace(text);
+            programs.run(&latest);
+        }
+    }
+}
+
 fn auto_uds(time: Res<Time>, mut plan: ResMut<AutoUds>, sim: Res<Sim>, latest: Res<Latest>) {
     if time.elapsed_secs() < plan.1 {
         return;
@@ -480,6 +501,7 @@ fn parse(spec: &str) -> Result<Vec<Shot>, String> {
                     "tx" => View::Tab(Tab::Tx),
                     "solve" => View::Tab(Tab::Solve),
                     "uds" => View::Tab(Tab::Uds),
+                    "python" => View::Tab(Tab::Python),
                     "codex" => View::Codex,
                     "debrief" => View::Debrief,
                     "taps" => View::Taps,

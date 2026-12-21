@@ -25,6 +25,7 @@ mod minimap;
 mod mission;
 mod palette;
 mod pins;
+mod python;
 mod seat;
 mod settings;
 mod story;
@@ -56,6 +57,7 @@ use crate::camera::{CameraRig, Focus, MainCamera};
 use crate::game::{DriverSeat, Game};
 use crate::mission::data::Tool;
 use crate::mission::progress::PlayerSignal;
+use crate::programs::Programs;
 use crate::settings::Settings;
 use crate::sync::{Capture, FrameSet, Latest, Sim};
 
@@ -76,7 +78,7 @@ impl Plugin for UiPlugin {
     }
 }
 
-/// What the tools below the mission card get at least while the UDS console is open.
+/// What the tools below the mission card get at least while the UDS console or a program is open.
 const UDS_HEIGHT: f32 = 480.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,11 +92,12 @@ pub enum Tab {
     Tx,
     Solve,
     Uds,
+    Python,
 }
 
 impl Tab {
-    const ALL: [Tab; 9] =
-        [Tab::Ids, Tab::Log, Tab::Diff, Tab::Bits, Tab::Signals, Tab::Plot, Tab::Tx, Tab::Solve, Tab::Uds];
+    const ALL: [Tab; 10] =
+        [Tab::Ids, Tab::Log, Tab::Diff, Tab::Bits, Tab::Signals, Tab::Plot, Tab::Tx, Tab::Solve, Tab::Uds, Tab::Python];
 
     pub fn tool(self) -> Tool {
         match self {
@@ -107,6 +110,7 @@ impl Tab {
             Self::Tx => Tool::Transmit,
             Self::Solve => Tool::Solver,
             Self::Uds => Tool::Diagnostics,
+            Self::Python => Tool::Python,
         }
     }
 }
@@ -238,6 +242,7 @@ fn draw_ui(
     mut notes: ResMut<fleet::TapNotes>,
     mut settings: ResMut<Settings>,
     badge: Res<badge::Badge>,
+    mut programs: ResMut<Programs>,
     mut exit: MessageWriter<AppExit>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
@@ -290,7 +295,8 @@ fn draw_ui(
             // The sandbox has little to say.
             let share = if game.sandbox() { state.card_fraction.min(0.2) } else { state.card_fraction };
             // The UDS console has many controls, and the answers below them need room too.
-            let most = if state.tab == Tab::Uds { (height - UDS_HEIGHT).max(height * 0.35) } else { height };
+            let roomy = matches!(state.tab, Tab::Uds | Tab::Python);
+            let most = if roomy { (height - UDS_HEIGHT).max(height * 0.35) } else { height };
             let card = (height * share).min(most).max(40.0);
             ui.allocate_ui(egui::Vec2::new(ui.available_width(), card), |ui| {
                 ui.set_height(card);
@@ -307,7 +313,7 @@ fn draw_ui(
                 state.card_fraction = (from + drag.drag_delta().y / height).clamp(0.08, 0.85);
             }
             fleet::tap_switcher(ui, &latest, &mut focus, &mut notes, &mut world_commands);
-            tap_panel(ui, &latest, &mut capture, state, game, &mut clear, &mut tx_commands);
+            tap_panel(ui, &latest, &mut capture, state, game, &mut programs, &mut clear, &mut tx_commands);
         })
         .response
         .rect
@@ -355,8 +361,8 @@ fn draw_ui(
 
     // The primer's lessons don't need the pedals.
     if latest.car.player_driving && game.mission().is_none_or(|m| m.lesson.is_none()) {
-        let sandbox = game.sandbox();
-        seat::driver_seat(&ctx, view, &latest, &mut seat, sandbox, &mut game.requests);
+        let (sandbox, lockout) = (game.sandbox(), game.mission().is_some_and(|m| m.lockout.is_some()));
+        seat::driver_seat(&ctx, view, &latest, &mut seat, sandbox, lockout, &mut game.requests);
     } else if game.sandbox() {
         seat::take_the_wheel(&ctx, view, &latest, &mut focus, &mut game.requests);
     }
@@ -414,6 +420,7 @@ fn tap_panel(
     capture: &mut Capture,
     state: &mut UiState,
     game: &mut Game,
+    programs: &mut Programs,
     clear: &mut bool,
     tx_commands: &mut Vec<TxCommand>,
 ) {
@@ -454,6 +461,7 @@ fn tap_panel(
         Tab::Tx => tools::transmit_view(ui, latest, capture, state, game, tx_commands),
         Tab::Solve => tools::solver_view(ui, capture, state),
         Tab::Uds => diag::diag_view(ui, latest, state, game, tx_commands),
+        Tab::Python => python::python_view(ui, latest, programs),
     }
 }
 

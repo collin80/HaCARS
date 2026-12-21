@@ -192,7 +192,7 @@ pub fn step(state: &mut VehicleState, input: &DriverInput, params: &VehicleParam
     let v = state.speed_mps;
     let traction = |dir: f64, ratio_scale: f64| {
         let limit = (params.max_power_w / v.abs().max(1.0)).min(params.max_drive_force_n * ratio_scale);
-        dir * state.throttle * limit
+        if state.engine_on { dir * state.throttle * limit } else { 0.0 }
     };
     let drive_force = match state.gear {
         Gear::Drive(_) => traction(1.0, 1.0),
@@ -251,10 +251,16 @@ pub fn step(state: &mut VehicleState, input: &DriverInput, params: &VehicleParam
         Gear::Park | Gear::Neutral => params.idle_rpm + state.throttle * (params.redline_rpm - params.idle_rpm) * 0.9,
     }
     .min(params.redline_rpm);
+    // Without the engine, nothing turns: the converter lets the wheels roll on without it.
+    let target_rpm = if state.engine_on { target_rpm } else { 0.0 };
     state.engine_rpm += (target_rpm - state.engine_rpm) * (dt * 8.0).min(1.0);
 
     let rpm_frac = state.engine_rpm / params.redline_rpm;
     state.engine_load_pct = (12.0 + state.throttle * 75.0 + rpm_frac * 13.0).min(100.0);
+    if !state.engine_on {
+        state.engine_load_pct = 0.0;
+        return;
+    }
 
     // Slow thermal and fuel behaviour.
     let warm_rate = 0.012 * (1.0 + state.engine_load_pct / 50.0);
@@ -387,6 +393,17 @@ mod tests {
         // It lets go about 12 times a second.
         let releases = slips.windows(2).filter(|w| w[1] < w[0] - 0.1).count();
         assert!((10..=13).contains(&releases), "{releases}");
+    }
+
+    #[test]
+    fn without_its_engine_a_car_only_rolls() {
+        let mut s = VehicleState { engine_on: false, ..VehicleState::parked(0.0) };
+        let input = DriverInput { selector: GearSelector::Drive, throttle: 1.0, ..Default::default() };
+        run(&mut s, &input, 2.0);
+        assert!(s.speed_mps == 0.0 && s.engine_rpm < 1.0 && s.fuel_pct == 72.5, "{s:?}");
+        (s.speed_mps, s.wheel_mps) = (20.0, 20.0);
+        run(&mut s, &input, 2.0);
+        assert!(s.speed_mps > 15.0 && s.speed_mps < 20.0 && s.engine_rpm < 1.0, "{s:?}");
     }
 
     #[test]

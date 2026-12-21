@@ -340,7 +340,7 @@ impl Game {
 
     /// Where to go on after act `number`: the first mission of the next one that isn't done.
     pub fn after_act(&self, number: u8) -> Option<(&Act, &Mission)> {
-        let next = self.campaign.acts.iter().find(|a| a.number == number + 1)?;
+        let next = self.campaign.acts.iter().skip_while(|a| a.number != number).nth(1)?;
         let to_do = next.missions.iter().find(|m| !self.progress.completed.contains(&m.id));
         Some((next, to_do.or(next.missions.first())?))
     }
@@ -489,10 +489,11 @@ fn hear_news(
 #[derive(Resource, Default)]
 pub struct DriverSeat {
     pub input: DriverInput,
-    /// Set by the UI each frame while its Brake / Throttle / Horn buttons are held.
+    /// Set by the UI each frame while its Brake / Throttle / Horn / Start buttons are held.
     pub ui_brake: bool,
     pub ui_throttle: bool,
     pub ui_horn: bool,
+    pub ui_start: bool,
     /// The wheel was last turned with the keys, not with the slider.
     pub by_keys: bool,
     /// What the session was told last. A car begins with the controls at rest.
@@ -510,7 +511,8 @@ impl DriverSeat {
 
     /// Lets somebody else drive. The feet leave the pedals, and the hands the horn.
     pub fn leave(&mut self) {
-        (self.input.brake, self.input.throttle, self.input.horn) = (0.0, 0.0, false);
+        (self.input.brake, self.input.throttle) = (0.0, 0.0);
+        (self.input.horn, self.input.start) = (false, false);
         self.sent = self.input.clone();
     }
 }
@@ -566,7 +568,8 @@ fn driver_keys(
     }
     if !latest.car.player_driving {
         // Looking at another car: no hands on this one, or it would keep its foot down.
-        (seat.input.throttle, seat.input.brake, seat.input.horn) = (0.0, 0.0, false);
+        (seat.input.throttle, seat.input.brake) = (0.0, 0.0);
+        (seat.input.horn, seat.input.start) = (false, false);
         return;
     }
     let typing = egui.wants_keyboard_input();
@@ -603,6 +606,8 @@ fn driver_keys(
     // Whoever switches to another window mustn't leave it honking.
     // (The button says so again in every frame it's drawn.)
     input.horn = (held(KeyCode::KeyB) || std::mem::take(&mut seat.ui_horn)) && windows.iter().any(|w| w.focused);
+
+    input.start = held(KeyCode::KeyT) || std::mem::take(&mut seat.ui_start);
 
     if tapped(KeyCode::KeyH) {
         input.headlight_switch = !input.headlight_switch;
@@ -704,6 +709,7 @@ pub fn follow(
     mut seat: ResMut<DriverSeat>,
     mut ui: ResMut<crate::ui::UiState>,
     mut notes: ResMut<crate::ui::fleet::TapNotes>,
+    mut programs: ResMut<crate::programs::Programs>,
 ) {
     if std::mem::take(&mut game.online.back) {
         // What was asked or pressed meanwhile never arrived.
@@ -759,6 +765,10 @@ pub fn follow(
     }
     if let Some(notebook) = &latest.notebook {
         game.adopt(&notebook.progress);
+    }
+    programs.enter(&game);
+    if game.mission().is_some_and(|m| m.script.is_some()) {
+        ui.tab = crate::ui::Tab::Python;
     }
     // Land on a tool the mission has.
     let tools = game.tools();
@@ -952,7 +962,8 @@ mod tests {
         assert_eq!(finish(&mut game), Some(2));
         assert_eq!(game.cues.last(), Some(&Cue::ActDone));
         assert_eq!(finish(&mut game), None, "playing it again");
-        assert_eq!(game.after_act(2).unwrap().1.id, "a3-segmented");
+        assert_eq!(game.after_act(2).unwrap().1.id, "py-first");
+        assert_eq!(game.after_act(20).unwrap().1.id, "a3-segmented");
         assert!(game.after_act(5).is_none());
     }
 

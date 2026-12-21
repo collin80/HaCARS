@@ -1,0 +1,27 @@
+[package]
+name = "hacars_script"
+description = "Python programs that work on a simulated car's CAN bus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# RustPython needs a recent one. (Only the game uses this crate.)
+rust-version = "1.97.1"
+
+[dependencies]
+can_core.workspace = true
+# Without host_env there's nothing in it that reaches files, programs or the network.
+rustpython-vm = { version = "0.6.0", default-features = false, features = ["compiler", "gc"] }
+# RustPython 0.6.0 doesn't compile with later versions of its parser, although it asks for
+# "0.16.5" or later. Remove these when it does.
+rustpython-ruff_python_ast = "=0.16.5"
+rustpython-ruff_python_parser = "=0.16.5"
+rustpython-ruff_python_trivia = "=0.16.5"
+rustpython-ruff_source_file = "=0.16.5"
+rustpython-ruff_text_size = "=0.16.5"
+
+[dev-dependencies]
+hacars_world.workspace = true
+vehicle_sim.workspace = true
+
+[lints]
+workspace = true

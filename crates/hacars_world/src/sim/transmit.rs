@@ -13,13 +13,20 @@
 //! can also carry a MAC (see [`can_core::auth`]).
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use can_core::{AuthSpec, BusId, CanFrame, CanId, ChecksumSpec, MacKey, SignalDef, SimTime};
 use vehicle_sim::Vehicle;
 
 use super::tester::Tester;
+
+/// The longest that a program's frame waits for the one before it.
+const LONGEST_GAP: Duration = Duration::from_secs(1);
+/// When this many frames wait for the bus, a program's stay behind.
+const ADAPTER_ROOM: usize = 32;
+/// Gaps up to this long are kept exactly.
+const SHORT_GAP: Duration = Duration::from_millis(50);
 
 /// A field that counts up on every send, to satisfy a rolling-counter check.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -116,6 +123,10 @@ pub struct Transmitter {
     pub once: Vec<CanFrame>,
     pub jobs: Vec<TxJob>,
     pub replay: Option<Replay>,
+    /// What a program of the player's is sending, and when it's due.
+    pub scripted: VecDeque<(SimTime, CanFrame)>,
+    /// When the last of those was sent, by the program's clock, and when it's due.
+    script_last: Option<(SimTime, SimTime)>,
     /// The next freshness value of each ID sent with a MAC. The receivers have
     /// moved on that far, even if the real sender hasn't.
     freshness: HashMap<CanId, u64>,
@@ -133,7 +144,11 @@ impl Transmitter {
 
     /// Whether there's nothing to send, now or later.
     pub fn idle(&self) -> bool {
-        self.once.is_empty() && self.jobs.is_empty() && self.replay.is_none() && self.tester.idle()
+        self.once.is_empty()
+            && self.jobs.is_empty()
+            && self.replay.is_none()
+            && self.scripted.is_empty()
+            && self.tester.idle()
     }
 
     /// Injects everything due at or before the car's current time onto `bus`.
@@ -142,6 +157,14 @@ impl Transmitter {
         self.tester.poll(now, &mut self.once);
         for frame in self.once.drain(..) {
             vehicle.inject(bus, frame);
+        }
+        // A real adapter has room for a few frames too, and then the program has to wait.
+        while let Some(&(_, frame)) = self.scripted.front().filter(|(due, _)| *due <= now) {
+            if vehicle.waiting(bus) >= ADAPTER_ROOM {
+                break;
+            }
+            vehicle.inject(bus, frame);
+            self.scripted.pop_front();
         }
         for job in &mut self.jobs {
             let due = job.next_due <= now;
@@ -213,6 +236,30 @@ impl Transmitter {
         }
     }
 
+    /// Sends what a program has sent, with the gaps it left. `frames` have the times of its own
+    /// clock, which is behind this one by as long as news takes to get there and back.
+    pub fn follow_script(&mut self, frames: &[(SimTime, CanFrame)], now: SimTime) {
+        for &(at, frame) in frames {
+            let due = match self.script_last {
+                None => now,
+                Some((last_at, last_due)) => {
+                    let gap = at.saturating_duration_since(last_at).min(LONGEST_GAP);
+                    let gap = match last_due.saturating_duration_since(now) {
+                        // Nothing's waiting. If it left a longer gap than this it won't mind
+                        // that it's a little shorter, but it may want an answer in time.
+                        Duration::ZERO => gap.min(SHORT_GAP),
+                        // After a hitch, catch up.
+                        late if late > SHORT_GAP * 2 => gap * 9 / 10,
+                        _ => gap,
+                    };
+                    now.max(last_due + gap)
+                }
+            };
+            self.script_last = Some((at, due));
+            self.scripted.push_back((due, frame));
+        }
+    }
+
     pub fn views(&self) -> Vec<TxJobView> {
         self.jobs
             .iter()
@@ -246,6 +293,55 @@ mod tests {
 
     fn frame(id: u16, data: &[u8]) -> CanFrame {
         CanFrame::classic(CanId::standard(id).unwrap(), data).unwrap()
+    }
+
+    /// A program sends every 5 ms, and what it sends arrives in batches, some of them late.
+    #[test]
+    fn a_program_keeps_its_rhythm() {
+        let mut tx = Transmitter::new(false);
+        let ms = SimTime::from_millis;
+        let mut sent: Vec<SimTime> = Vec::new();
+        let mut program = 0;
+        for now in 0..2000 {
+            // 60 pictures a second, and a hitch in the middle.
+            if now % 16 == 0 && !(700..1000).contains(&now) {
+                let batch: Vec<_> =
+                    (program..).map(|n| ms(n * 5)).take_while(|&t| t + Duration::from_millis(16) <= ms(now)).collect();
+                program += batch.len() as u64;
+                tx.follow_script(&batch.iter().map(|&t| (t, frame(0x100, &[]))).collect::<Vec<_>>(), ms(now));
+            }
+            while tx.scripted.front().is_some_and(|(due, _)| *due <= ms(now)) {
+                tx.scripted.pop_front();
+                sent.push(ms(now));
+            }
+        }
+        // (400, less what the hitch cost, of which it has made up a third.)
+        assert!(sent.len() > 340, "{}", sent.len());
+        let gaps: Vec<u128> = sent.windows(2).map(|w| (w[1].saturating_duration_since(w[0])).as_millis()).collect();
+        assert!(gaps.iter().all(|&g| g >= 4), "{gaps:?}");
+        assert!(gaps.iter().filter(|&&g| g > 8).count() < 5, "{gaps:?}");
+        // An answer after a pause goes out at once.
+        tx.scripted.clear();
+        tx.follow_script(&[(ms(9000), frame(0x100, &[]))], ms(9050));
+        assert_eq!(tx.scripted.pop_front().unwrap().0, ms(9050));
+    }
+
+    #[test]
+    fn a_flood_doesnt_pile_up_on_the_bus() {
+        let mut world = world(Scenario::Parked, 1);
+        let mut out = Vec::new();
+        for ms in 0..3000u64 {
+            let now = world.now();
+            let batch: Vec<_> =
+                (0..20).map(|n| (SimTime::from_micros(ms * 1000 + n * 50), frame(0x7FF, &[]))).collect();
+            let full = world.active_full_mut().unwrap();
+            if full.viewed_tx().scripted.len() < 1000 {
+                full.viewed_tx_mut().follow_script(&batch, now);
+            }
+            world.step(Duration::from_millis(1), &mut out);
+            assert!(world.active_full().unwrap().vehicle.waiting(BusId(0)) < ADAPTER_ROOM + 20);
+        }
+        assert!(out.iter().filter(|(_, e)| e.frame.id().raw() == 0x7FF).count() > 15_000);
     }
 
     #[test]

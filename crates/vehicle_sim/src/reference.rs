@@ -31,10 +31,13 @@ const fn us(n: u64) -> Duration {
     Duration::from_micros(n)
 }
 
+/// The maker's name.
+pub const KESTREL: &str = "Kestrel Motors";
+
 /// One 500 kbit/s bus with every ECU on it.
 pub fn kestrel_sparrow() -> VehicleLayout {
     VehicleLayout {
-        make: "Kestrel Motors".into(),
+        make: KESTREL.into(),
         model: "Sparrow".into(),
         buses: vec![BusSpec::new("CAN", 500_000, &EcuKind::ALL)],
         messages: kestrel_messages(),
@@ -56,7 +59,7 @@ pub const INFOTAINMENT: BusId = BusId(2);
 pub fn kestrel_merlin() -> VehicleLayout {
     let route = |raw, from, to| Route { id: id(raw), from, to };
     let mut layout = VehicleLayout {
-        make: "Kestrel Motors".into(),
+        make: KESTREL.into(),
         model: "Merlin".into(),
         buses: vec![
             BusSpec::new("Powertrain", 500_000, &[EcuKind::Engine, EcuKind::Abs]),

@@ -68,6 +68,7 @@ Diagnostic frames are padded to 8 bytes, and every tool picks its own filler. To
 |---|---|
 | Act 1 | This desk used to be someone else's. The Codex was written by them. |
 | End of Act 2 | Somebody outside the lab can do what you just learned. |
+| *Two of a kind* | John knows of another secret that is the same everywhere. |
 | *Shared secret* | There are two testers. One isn't the workshop. |
 | End of Act 3 | The other tester writes to the lab, unsigned, and knows how the lab works. |
 | *Odometer hunt* | They're telling the truth, at least about this. |
@@ -113,6 +114,20 @@ It's fun until the last mission.
 | Hazards at speed | **The incident.** Yesterday a Tramline Sparrow flashed its hazards and showed 200 km/h on a quiet street, moments after a passenger got in. Anton says it's a faulty cluster. Show him it can be done on purpose. |
 
 Debrief: you reproduced it exactly. The lab has the only cars set up for this, and all of them were in the garage.
+
+### Interlude: Locked Out
+Between Acts 2 and 3, and not counted as an act (`interlude: true`). Somebody was in the garage, so John has the lab's own Sparrow fitted with ignition lockouts and has you test each. Light again, after the incident. John buys, you open, and each lock fails for a better reason than the one before.
+
+| Mission | Story |
+|---|---|
+| Loops | Your predecessor hardly used the Transmit window: she wrote programs. (John doesn't say "she".) Learn that. |
+| Three digits | "The shop says it's unbeatable." Five seconds. |
+| Question and answer | A better box, and by mistake its installer's manual. |
+| Two of a kind | No manual. But two boxes have the same secret. John: "I've heard that somewhere before", which is Hilda's report. He doesn't say where. |
+| Sixteen bits | An honest shop that publishes its rule. Only the secret is too short. |
+| Borrowed key | Real cryptography, and the key on the bench. You don't break it, you ask it. |
+
+Nobody defeats a lock on a car that isn't the lab's.
 
 ### Act 3: Through the Gateway
 Anton's answer is to move passengers to the newer Merlins. "Three networks and a gateway. Problem solved."

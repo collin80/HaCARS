@@ -19,6 +19,7 @@ use crate::dynamics::{self, Ground, VehicleParams};
 use crate::ecu::{Ecu, VehicleOutputs, standard_ecu};
 use crate::ids::Ids;
 use crate::layout::{EcuKind, GATEWAY_NODE, LayoutError, MessageSpec, SignalRole, VehicleLayout};
+use crate::lockout::{Lockout, LockoutKind};
 use crate::rng::SimRng;
 use crate::state::{DriverInput, Gear, VehicleState};
 
@@ -137,6 +138,8 @@ pub struct Vehicle {
     /// Relays diagnostics between buses of different framing (CAN FD cars).
     router: DiagRouter,
     ids: Option<Ids>,
+    /// Where somebody has fitted one.
+    lockout: Option<Lockout>,
     vin: String,
     /// Every ECU that sends or checks authenticated messages has this one key.
     key: MacKey,
@@ -193,6 +196,7 @@ impl Vehicle {
                 .collect(),
             router: DiagRouter::new(&layout),
             ids: layout.ids.map(Ids::new),
+            lockout: None,
             vin: make_vin(&layout.make, &layout.model, config.seed),
             key,
             retired_keys: Vec::new(),
@@ -313,6 +317,27 @@ impl Vehicle {
         self.diag_rng = SimRng::new(dice);
     }
 
+    /// How many frames are waiting for their turn on a bus.
+    pub fn waiting(&self, bus: BusId) -> usize {
+        self.buses.get(bus.index()).map_or(0, |b| b.pending_len())
+    }
+
+    /// Fits an ignition lockout, and turns the engine off. It has its own dice, so everything
+    /// else in the car stays as it was. Call it before the first step.
+    pub fn fit_lockout(&mut self, kind: LockoutKind, seed: u64) {
+        self.lockout = Some(Lockout::new(kind, &self.layout, seed, self.now));
+        (self.state.engine_on, self.state.engine_rpm) = (false, 0.0);
+    }
+
+    pub fn lockout(&self) -> Option<&Lockout> {
+        self.lockout.as_ref()
+    }
+
+    /// The box is wired to the engine's bus.
+    fn lockout_bus(&self) -> BusId {
+        self.layout.bus_of(EcuKind::Engine).unwrap_or_default()
+    }
+
     /// Switches ECU `index` of `layout.diag` to new software.
     fn install_update(&mut self, index: usize, version: String) {
         self.layout.diag[index].update_software(&version);
@@ -375,6 +400,9 @@ impl Vehicle {
     fn substep(&mut self, step: Duration, input: &DriverInput, out: &mut Vec<BusEvent>) {
         let start = self.now;
         self.now += step;
+        if self.lockout.is_some() {
+            self.run_lockout(input.start);
+        }
         dynamics::step(&mut self.state, input, &self.params, step.as_secs_f64());
         for ecu in &mut self.ecus {
             ecu.update(self.now, step, &self.state);
@@ -399,6 +427,9 @@ impl Vehicle {
                 }
                 self.forward(event);
                 self.deliver(event);
+                if self.lockout.is_some() && event.bus == self.lockout_bus() {
+                    self.lockout.iter_mut().for_each(|l| l.on_event(event));
+                }
                 self.diagnose(event);
                 if !self.router.is_empty() {
                     self.router.on_frame(event.bus, &event.frame, event.timestamp);
@@ -411,7 +442,19 @@ impl Vehicle {
         for ecu in &self.ecus {
             ecu.report(&mut outputs);
         }
+        outputs.engine_running = self.state.engine_on;
         self.outputs = outputs;
+    }
+
+    fn run_lockout(&mut self, start: bool) {
+        let bus = self.lockout_bus();
+        let Some(lockout) = &mut self.lockout else { return };
+        let mut said = Vec::new();
+        lockout.update(self.now, start, &mut said);
+        self.state.engine_on = lockout.engine_on();
+        for (frame, origin) in said {
+            self.buses[bus.index()].submit(frame, self.now, origin);
+        }
     }
 
     fn transmit_due_messages(&mut self) {

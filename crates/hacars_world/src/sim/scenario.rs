@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use can_core::BusId;
 use serde::{Deserialize, Serialize};
+use vehicle_sim::LockoutKind;
 
 use super::roads::RoadNetwork;
 use super::world::{CarLook, KESTREL_NEXT, KESTREL_VAN, NewCar, Personality, TapDriver, World};
@@ -114,6 +115,8 @@ pub struct Setup {
     pub only_bus: Option<u8>,
     /// Connect a workshop's diagnostic tester.
     pub workshop: bool,
+    /// Fit an ignition lockout.
+    pub lockout: Option<LockoutKind>,
     /// Other cars around.
     pub traffic: usize,
     /// Decides the makes besides Kestrel.
@@ -151,6 +154,9 @@ impl Setup {
         }
         if self.workshop {
             world.connect_workshop();
+        }
+        if let Some(kind) = self.lockout {
+            world.fit_lockout(kind, self.makes_seed);
         }
         world.spawn_traffic(this.traffic);
         world

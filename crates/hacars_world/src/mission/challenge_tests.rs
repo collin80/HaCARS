@@ -81,6 +81,7 @@ fn no_answer_can_be_looked_up() {
                     | Check::ReadValue { .. }
                     | Check::Vin
                     | Check::Cause { .. }
+                    | Check::Drive(_)
             );
             assert!(from_the_car, "{}: {:?} is the same in every round", c.id, o.check);
         }

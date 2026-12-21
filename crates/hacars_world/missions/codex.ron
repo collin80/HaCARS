@@ -253,4 +253,38 @@ And if you're the one who gets the report: answer it.",
         body: "New software goes in over UDS: 34 announces how much is coming and where it goes, 36 carries it in numbered blocks, and 37 ends the transfer. That needs an unlocked ECU, but the unlocking isn't what keeps it safe, because every workshop can do it. Before an ECU runs an image it should check the maker's signature. The maker signs with a private key that never leaves the factory, and the ECU checks with a public one, so nothing you could read out of a car helps you forge an update. A careful ECU also keeps the old software until the new one has passed, and refuses to go back to a version with known holes.",
         real_world: Some("// UDS 0x34, 0x36, 0x37; UN R156 covers software updates in cars"),
     ),
+    (
+        id: "python",
+        title: "Python on the bus",
+        body: "The Python tab runs a program on the bus you're looking at. The can module works like the python-can library, which is what most people use on real cars. bus = can.Bus() connects. bus.recv(timeout) gives the next frame, or None if none came in that many seconds. bus.send(can.Message(arbitration_id=0x25F, data=[1, 2], is_extended_id=False)) sends one. Mind the last part: python-can takes IDs to be 29 bits long unless you say otherwise. A message has arbitration_id, data, dlc and timestamp. bus.set_filters([{\"can_id\": 0x2E0, \"can_mask\": 0x7FF}]) hides all other IDs. The time module has sleep() and time(), on the car's clock. A program can work things out, but there are no files and no network. math, random and struct are there in part.",
+        real_world: Some("pip install python-can\nbus = can.Bus(\"vcan0\", interface=\"socketcan\")   # the same program, on a real interface"),
+    ),
+    (
+        id: "lockout",
+        title: "Ignition lockouts",
+        body: "A box between the ignition and the engine that wants to see a key first. Makers build one in, called an immobiliser, and shops sell others to fit later. It has to do two things: tell the right key from everything else, and not be in anyone's way. The second is why many are weak. A short code with no limit on tries is only a delay: divide the number of codes by the tries per second. A box should wait longer after every wrong one, or stop listening for a while.",
+        real_world: Some("for i in $(seq 0 999); do cansend vcan0 2E1#$(printf %04X $i); sleep 0.005; done"),
+    ),
+    (
+        id: "challenge-response",
+        title: "Question and answer",
+        body: "To prove that you know a secret without saying it, let the other side ask. It sends a number it has never used before, and you send back what the secret makes of it. An eavesdropper hears both, but the next question is another one. Security people call it challenge and response. UDS security access is the same thing: the question is called a seed there, and the answer a key. It's as good as the rule between the two, and as the randomness of the questions.",
+    ),
+    (
+        id: "overhearing",
+        title: "Known pairs",
+        body: "If you have some questions with their right answers, you can test any idea about the rule at your desk. Simple rules fall quickly: XOR with a constant gives itself away with one pair, and a multiplication with an addition after two or three. In 16 bits the results wrap around, so % 65536 or & 0xFFFF belongs in every step. Good ciphers are made so that even millions of known pairs say nothing about the secret.",
+        real_world: Some("pow(3, -1, 65536)      # the number that undoes a multiplication by 3"),
+    ),
+    (
+        id: "brute-force",
+        title: "Trying everything",
+        body: "If you can check a guess, you can search. What counts is how many guesses there are, and who checks them. Online means that the lock checks: it can slow you down, or shut you out. Offline means that you check, against something you recorded, and then only the number of guesses protects the secret. 16 bits are 65536 guesses, which is nothing. 40 bits, which real car keys once had, took researchers under an hour with special hardware. Every bit doubles the work, so 128 bits are out of reach.",
+    ),
+    (
+        id: "relay",
+        title: "Relay attacks",
+        body: "Pass on every question to someone who can answer, and every answer back, and you need no secret at all. It works against perfect cryptography, because the cryptography proves that the key took part, and not where it was. Keyless cars are stolen this way, with one aerial at the front door and one at the car. Against it help keys that sleep when they lie still, measuring the time an answer takes (light needs 3 ns for a metre, and a relay always adds some), and a tin box for the key.",
+        real_world: Some("// compare UWB distance bounding in newer keyless systems"),
+    ),
 ]

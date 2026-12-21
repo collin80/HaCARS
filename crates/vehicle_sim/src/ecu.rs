@@ -47,6 +47,7 @@ pub struct VehicleOutputs {
     pub cluster_rpm: f64,
     pub cluster_gear: Option<Gear>,
     pub cluster_odometer_km: f64,
+    pub engine_running: bool,
 }
 
 pub trait Ecu: Send {

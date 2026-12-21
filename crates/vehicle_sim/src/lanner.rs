@@ -56,6 +56,9 @@ pub fn cluster_update() -> Vec<u8> {
     signed_image(CLUSTER_UPDATE_VERSION)
 }
 
+/// It's a make of its own: see above.
+pub const KESTREL_NEXT: &str = "Kestrel Next";
+
 pub fn kestrel_lanner() -> VehicleLayout {
     let id = CanId::Standard;
     let route = |raw, from, to| Route { id: id(raw), from, to };
@@ -74,7 +77,7 @@ pub fn kestrel_lanner() -> VehicleLayout {
         }
     }
     let mut layout = VehicleLayout {
-        make: "Kestrel Next".into(),
+        make: KESTREL_NEXT.into(),
         model: "Lanner".into(),
         buses: vec![
             BusSpec::new("Drive", 500_000, &[EcuKind::Engine, EcuKind::Abs, EcuKind::SteeringColumn]).fd(),

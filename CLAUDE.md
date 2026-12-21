@@ -17,6 +17,7 @@ scripts/install-server.sh --measure pi@pi.local   # measure the Pi from here, in
 
 cargo test --workspace
 cargo test -p hacars_world act4                # tests whose path contains "act4"
+cargo test -p hacars_script                    # the Python interpreter, and the interlude played with real programs
 cargo test -p vehicle_sim --test gateway       # one integration test file
 cargo test -p hacars_world vcan -- --ignored --test-threads=1   # the game's bridge and a network client's, live (vcan0, can-utils)
 cargo test -p can_bridge -- --ignored          # live vcan tests (needs scripts/setup-vcan.sh, which uses sudo)
@@ -43,10 +44,10 @@ HACARS_DATA_DIR=/tmp/hacars HACARS_MISSION=a4-getaway HACARS_SHOTS="10,chase,ids
 
 ## Architecture
 
-Dependencies go one way: `can_core` (frames, signals, buses, DBC, ISO-TP/UDS) → `vehicle_sim` (a car and its ECUs) → `hacars_world` (traffic, taps, missions, grading) → `hacars` (the game). `hacars_cli` needs only `vehicle_sim`, and `hacars_server` only `hacars_world`. `can_bridge` connects `can_core` buses to SocketCAN for both programs.
+Dependencies go one way: `can_core` (frames, signals, buses, DBC, ISO-TP/UDS) → `vehicle_sim` (a car and its ECUs) → `hacars_world` (traffic, taps, missions, grading) → `hacars` (the game). `hacars_script` (Python for the player) needs only `can_core`, and only the game uses it. `hacars_cli` needs only `vehicle_sim`, and `hacars_server` only `hacars_world`. `can_bridge` connects `can_core` buses to SocketCAN for both programs.
 
 - Only `hacars` may depend on Bevy. The rest is tested headlessly, and is to run on a server without a screen (M10). `main.rs` imports `hacars_world`'s `sim` and `mission`, so in the game they're still `crate::sim` and `crate::mission`.
-- Only the `hacars` crate needs a recent Rust. The others declare Rust 1.85, so no let-chains there (the compiler doesn't complain about them).
+- Only the `hacars` and `hacars_script` crates need a recent Rust. The others declare Rust 1.85, so no let-chains there (the compiler doesn't complain about them).
 
 ### The bus is the truth
 
@@ -63,6 +64,8 @@ A make's CAN layout is data (`VehicleLayout`), and code finds signals by `Semant
 - The session can be on a server: `net/` has the protocol, the server (a session for each team) and `NetLink`, a `Link` like the local one. Messages are postcard, which needs every field in order, so no `skip_serializing_if` or untagged enums in anything that's sent. Everything after the greeting is encrypted (`net/secure.rs`, Noise by `snow`); write to its `Sender` and never to the `TcpStream`. Codes for an event end with the fingerprint of the server's key, which the client checks before it sends anything. **Raise `net::VERSION` when a message, or a type inside one, changes.** The cars and frames of an `Update` travel apart (`net/cars.rs`, `net/frames.rs`): each side of a connection remembers each car and each stream of frames, so only what changed is sent, cars' numbers as steps in small units and frames exactly. A new `CarView` field has to go in there too (the compiler says so). Whatever a new `Command` carries has to be checked in `net/check.rs`.
 - A server can hold an event (`event.rs`, `--event`). One `Event` is shared by the sessions of all teams. It has the secret `makes_seed`, the team codes and who was first, and saves the standings after every change. In a session with an event, `Session::by_the_rules` replaces whatever a client puts in its `Start`, and points only count while `is_open`. Clients get the save without its `makes_seed` (0), and never write it to disk. `an_event_keeps_its_secrets` searches every update for answers. The leaderboard (`Event::ranking`) goes into an `Update` only when it has changed, and `net/web.rs` serves it as a web page; team names have to be escaped there.
 - Lockdown (`duel.rs`) is two sessions with a `Duel` between them, which has the clock, both cars' seeds and defences, and the score. Its targets are the mission in `lockdown.ron`, which is only started through `Play::Lockdown`. `Session::follow_duel` changes over when the stage does. Never tell a team the other's defences before it's over. A new `Defence` needs a price in `lockdown-rules.ron`, and `duel_tests.rs` has to know what it holds back.
+- The player's Python programs run on the player's computer, never on a server (`hacars_script`, with RustPython). `programs.rs` feeds the running one from `pull` and sends what it sent as a `TxCommand::Script`. A program has a clock of its own that goes through the time between two pictures, and `Transmitter::follow_script` keeps the gaps it left; read the head of `hacars_script/src/lib.rs` before touching either. The `can` and `time` modules are in `prelude.py`. No module may reach files, programs or the network: `there_is_no_way_out` checks it, so never turn on RustPython's `host_env`. Its parser is held at one version in `Cargo.toml`, because later ones don't compile with it, and `Cargo.lock` needs `icu_*` 2.4 (`CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=allow cargo update -p ...` if they fall back). One of its libraries is under the LGPL: see `NOTICE.md`.
+- An ignition lockout (`vehicle_sim/src/lockout.rs`) is a box somebody fitted, not part of a `VehicleLayout`: a mission's `lockout` puts it in through `World::fit_lockout`. It keeps the engine off (`VehicleState::engine_on`), which otherwise always runs. Its secrets come from the car's seed and the save's makes. `hacars_script/tests/missions.rs` defeats each kind with a program.
 - Who drives a tapped car is `Driver` in `sim/world.rs`. In parked missions the seat is there from the start, and leaving it frees it for a teammate. In the sandbox `Command::TakeWheel` replaces the autopilot, and leaving the seat (or losing the connection) brings it back.
 - The game never assumes that a start has happened. `ask_to_start` sends it, and `follow` (`game.rs`) changes over when `Latest::entered` says the session plays something else, whoever started it. `online.rs` swaps the link when joining or leaving a team.
 - `Game::active` is the player's copy of the mission (`MissionState`) plus what they've typed. What happens in it arrives as `News`. While a game runs the session also has the save: change it with a `Command` (`KeepSignal`, `Decide`...), never in `Game::progress`, which is overwritten by the next `Notebook`.
@@ -78,11 +81,12 @@ A make's CAN layout is data (`VehicleLayout`), and code finds signals by `Semant
 
 ### Missions
 
-Mission and Codex text is RON in `crates/hacars_world/missions/`, compiled into the binary; a new act file must be added to `ACT_FILES` in `mission/data.rs`.
+Mission and Codex text is RON in `crates/hacars_world/missions/`, compiled into the binary; a new act file must be added to `ACT_FILES` in `mission/data.rs`. Acts are found by their number but come in the order of that list. An `interlude` isn't counted, so call acts by `Act::name`.
 
 - `Mission::setup` gives a `Setup` (`sim/scenario.rs`), which builds the world. Missions about several cars name a `FleetScene`.
 - An objective's `Check` says how it's answered: graded from what the player types (`mission/grade.rs`), reported as a tap or car (`Answer::Car`), or watched live (`Goal`, in `Session::tick_goals`). The answers come from the mission car's layout.
 - Challenges (`challenges.ron`) are missions with `points`, outside the acts: use `Campaign::playable` to find either. Their cars are always of generated makes and no answer may be in the file. Their hints are in `events/challenge-hints.ron`, which only an event's server reads (`hints` in its plan): never compile them in outside of tests or put them in a package. `MissionState::hints` carries the text of those that were revealed. `mission/score.rs` has what hints and wrong answers cost. The session keeps the score (`Progress::sheet`) and the waits.
+- A mission's `script` is the Python program that's in the editor to begin with. Test the finished one in `hacars_script/tests/missions.rs`, at several frame rates.
 - Every act has `praise`, from John at least, shown once when its last open mission is done (`Game::note_act`, `celebrate`).
 - Tests enforce exactly three hints per objective and that some mission unlocks every `Tool`.
 - `mission/act3_tests.rs` and `act4_tests.rs` play missions headlessly the way their hints say, over several seeds. Do the same for new missions: hints must hold for every seed and every generated make.

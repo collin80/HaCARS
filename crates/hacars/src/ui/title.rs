@@ -483,7 +483,7 @@ fn sandbox(ui: &mut Ui, game: &mut Game, title: &mut TitleState, settings: &mut 
 }
 
 /// What the game uses itself, and the licence of each. (A test compares this with `Cargo.toml`.)
-const LIBRARIES: [(&str, &str, &str); 9] = [
+const LIBRARIES: [(&str, &str, &str); 10] = [
     ("bevy", "the game engine", "MIT or Apache 2.0"),
     ("bevy_egui", "egui inside Bevy", "MIT"),
     ("egui", "the console and menus", "MIT or Apache 2.0"),
@@ -492,6 +492,7 @@ const LIBRARIES: [(&str, &str, &str); 9] = [
     ("postcard", "messages to and from a server", "MIT or Apache 2.0"),
     ("socketcan", "the bridge to real CAN tools, on Linux", "MIT"),
     ("libc", "the same", "MIT or Apache 2.0"),
+    ("rustpython-vm", "Python, for the player's programs", "MIT, with malachite under the LGPL 3.0"),
     ("zip", "the file with the sounds and pictures", "MIT"),
 ];
 
@@ -645,15 +646,21 @@ mod tests {
 
     #[test]
     fn every_library_is_credited() {
-        let manifests = [include_str!("../../Cargo.toml"), include_str!("../../../can_bridge/Cargo.toml")];
+        let manifests = [
+            include_str!("../../Cargo.toml"),
+            include_str!("../../../can_bridge/Cargo.toml"),
+            include_str!("../../../hacars_script/Cargo.toml"),
+        ];
         for manifest in manifests {
             let mut dependencies = false;
-            for line in manifest.lines() {
+            for line in manifest.lines().filter(|l| !l.starts_with('#')) {
                 if line.starts_with('[') {
                     // What only builds need (the icon in the .exe) isn't in the game.
                     dependencies = line.contains("dependencies") && !line.contains("build-dependencies");
                 } else if dependencies && let Some((name, _)) = line.split_once([' ', '.', '=']) {
-                    let ours = line.contains("workspace") || line.contains("path");
+                    // RustPython's parser is only named there to hold it to one version.
+                    let ours =
+                        line.contains("workspace") || line.contains("path") || name.starts_with("rustpython-ruff_");
                     assert!(ours || LIBRARIES.iter().any(|l| l.0 == name), "{name} isn't in the credits");
                 }
             }

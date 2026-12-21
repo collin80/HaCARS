@@ -88,7 +88,7 @@ fn story_window(ctx: &egui::Context, game: &mut Game) {
         }
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for (i, act) in acts.iter().enumerate() {
-                let title = format!("Act {}: {}", act.number, act.title);
+                let title = format!("{}: {}", act.name(), act.title);
                 let latest = i + 1 == acts.len();
                 egui::CollapsingHeader::new(title).default_open(latest).show(ui, |ui| {
                     for m in act.missions.iter().filter(|m| told(&m.id) && has_story(m)) {
@@ -109,7 +109,7 @@ fn story_window(ctx: &egui::Context, game: &mut Game) {
                         ui.add_space(8.0);
                     }
                     if finished.contains(&act.number) && !act.praise.is_empty() {
-                        ui.strong(format!("Act {} complete", act.number));
+                        ui.strong(format!("{} complete", act.name()));
                         story(ui, progress, &act.praise);
                         ui.add_space(8.0);
                     }
@@ -131,10 +131,10 @@ fn story_window(ctx: &egui::Context, game: &mut Game) {
 fn act_window(ctx: &egui::Context, game: &mut Game) {
     game.celebrate();
     let Some(act) = game.show_act.and_then(|n| game.campaign.acts.iter().find(|a| a.number == n)) else { return };
-    let next = game.after_act(act.number).map(|(a, m)| (format!("On to Act {}: {}", a.number, a.title), m.id.clone()));
+    let next = game.after_act(act.number).map(|(a, m)| (format!("On to {}: {}", a.name(), a.title), m.id.clone()));
     let mut open = true;
     let (mut start, mut ending, mut missions, mut close) = (None, false, false, false);
-    egui::Window::new(format!("Act {}: {}", act.number, act.title))
+    egui::Window::new(format!("{}: {}", act.name(), act.title))
         .id(egui::Id::new("act-complete"))
         .open(&mut open)
         .collapsible(false)
@@ -144,7 +144,7 @@ fn act_window(ctx: &egui::Context, game: &mut Game) {
         .show(ctx, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(6.0);
-                let title = format!("Act {} complete", act.number);
+                let title = format!("{} complete", act.name());
                 ui.label(RichText::new(title).size(30.0).strong().color(good()));
                 let hints: u32 = act.missions.iter().filter_map(|m| game.progress.hints_used.get(&m.id)).sum();
                 let hints = match hints {

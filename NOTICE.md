@@ -42,8 +42,16 @@ with its source.
 
 HaCARs is built with Rust libraries (crates), each under its own licence: nearly all
 MIT, Apache 2.0, or a choice of these, and a few under BSD, ISC, Zlib, Unicode, MPL 2.0
-and the font licences of egui's fonts. `Cargo.lock` lists them all. Where a library
-offers a choice that includes the GPL or LGPL, HaCARs uses it under one of the
+and the font licences of egui's fonts. `Cargo.lock` lists them all.
+
+**One is under the GNU LGPL 3.0 only**: `malachite` (four crates), the whole numbers of
+RustPython, which runs the player's Python programs. HaCARs uses it unchanged. The LGPL
+lets you replace it with a version of your own, so for that, and for the debugging it
+takes, you may change and take apart any build of HaCARs, whatever else its licence
+says. Everything needed to build it is in this repository. Only the game contains it, not
+the server or the CLI.
+
+Where a library offers a choice that includes the GPL or LGPL, HaCARs uses it under one of the
 permissive licences it offers. HaCARs uses the MPL 2.0 libraries unchanged; their
 source is at the addresses in `THIRD-PARTY.txt`.
 

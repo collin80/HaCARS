@@ -437,7 +437,7 @@ impl Heard {
     fn mix(self, hum: Hum) -> (f32, f32) {
         match hum {
             // Its synth does the rest, from the revs and the throttle.
-            Hum::Engine => (0.28, 1.0),
+            Hum::Engine => (0.28 * (self.rpm / 400.0).clamp(0.0, 1.0), 1.0),
             Hum::Road => {
                 let fast = (self.speed_kph / 110.0).clamp(0.0, 1.0);
                 (0.7 * fast.powf(1.3), 0.7 + 0.6 * fast)

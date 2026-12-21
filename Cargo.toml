@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/can_core", "crates/vehicle_sim", "crates/can_bridge", "crates/hacars_world", "crates/hacars_cli", "crates/hacars_server", "crates/hacars"]
+members = ["crates/can_core", "crates/vehicle_sim", "crates/can_bridge", "crates/hacars_world", "crates/hacars_script", "crates/hacars_cli", "crates/hacars_server", "crates/hacars"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ can_core = { path = "crates/can_core" }
 vehicle_sim = { path = "crates/vehicle_sim" }
 can_bridge = { path = "crates/can_bridge" }
 hacars_world = { path = "crates/hacars_world" }
+hacars_script = { path = "crates/hacars_script" }
 serde = { version = "1.0.230", features = ["derive"] }
 
 [workspace.lints.rust]

@@ -253,7 +253,7 @@ fn an_event_over_the_network() {
 
     let ann = enter_with(&server, "Ann", "Red", &invitation).unwrap();
     let info = ann.update().event.unwrap();
-    assert_eq!((info.player.as_str(), info.phase, info.challenges.len()), ("Red", Phase::Open(None), 6));
+    assert_eq!((info.player.as_str(), info.phase, info.challenges.len()), ("Red", Phase::Open(None), 8));
     assert!(enter_with(&server, "Eve", "red", &invitation).err().unwrap().contains("already"));
     let ben = enter_with(&server, "Ben", "", &info.team_code).unwrap();
     assert!(matches!(ben.status(), LinkStatus::Online { team, .. } if team == "Red"));
@@ -426,7 +426,7 @@ fn nonsense(rng: &mut SimRng) -> Command {
             _ => DiagCommand::ClearLog,
         }
     };
-    match rng.below(21) {
+    match rng.below(22) {
         0 => {
             let progress = Progress {
                 signals: vec![signal(rng)],
@@ -472,6 +472,11 @@ fn nonsense(rng: &mut SimRng) -> Command {
         17 => Command::KeepSignal(signal(rng)),
         18 => Command::TakeWheel(rng.below(4) as u32),
         19 => Command::LeaveSeat,
+        20 => {
+            let at = |rng: &mut SimRng| SimTime::from_nanos([0, 1, u64::MAX][rng.below(3) as usize]);
+            let frames = (0..50).map(|_| (at(rng), job(rng).frame)).collect();
+            Command::Transmit { car, bus, command: TxCommand::Script(frames) }
+        }
         _ => Command::NoteTap(car, TapNote { name: "x".repeat(big(rng).min(300) as usize), note: String::new() }),
     }
 }

@@ -16,6 +16,7 @@
 //! - [`ecu`]: the ECUs that read the physical state, send frames and react to frames
 //! - [`firmware`]: signed software updates
 //! - [`ids`]: the gateway's intrusion detection
+//! - [`lockout`]: a box somebody fitted that keeps the engine off without the right key
 //! - [`vehicle`]: ties it together on its [`can_core::Bus`]es, gateway included
 //! - [`driver`]: a scripted demo driver
 //! - [`reference`](mod@reference): the hand-made reference cars used for early missions
@@ -31,6 +32,7 @@ pub mod firmware;
 pub mod ids;
 pub mod lanner;
 pub mod layout;
+pub mod lockout;
 pub mod procgen;
 pub mod reference;
 pub mod rng;
@@ -42,6 +44,7 @@ pub use ecu::{Ecu, VehicleOutputs};
 pub use layout::{
     BusSpec, EcuKind, GATEWAY_NODE, LayoutError, MessageSpec, Route, Semantic, SignalRole, VehicleLayout,
 };
+pub use lockout::LockoutKind;
 pub use procgen::Make;
 pub use state::{DriverInput, Gear, GearSelector, TurnStalk, VehicleState};
 pub use vehicle::{RejectReason, Rejection, Vehicle, VehicleConfig, VehicleStats};

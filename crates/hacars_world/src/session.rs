@@ -40,6 +40,8 @@ const MAX_PENDING_STEPS: u32 = 1000;
 /// Limits on what a team can keep going. Nobody should meet them.
 const MAX_JOBS: usize = 100;
 const MAX_ONCE: usize = 1000;
+/// Frames of a program that are waiting. (It sends no more than fit on the bus.)
+const MAX_SCRIPTED: usize = 5000;
 pub const MAX_SIGNALS: usize = 5000;
 
 /// For whoever goes on playing.
@@ -513,9 +515,10 @@ impl Session {
             Command::Transmit { car, bus, command } => {
                 let now = self.world.now();
                 let Some(tx) = self.world.transmitter(car, bus) else { return };
-                let full = match command {
+                let full = match &command {
                     TxCommand::Start(_) => tx.jobs.len() >= MAX_JOBS,
                     TxCommand::SendOnce(_) => tx.once.len() >= MAX_ONCE,
+                    TxCommand::Script(frames) => tx.scripted.len() + frames.len() > MAX_SCRIPTED,
                     _ => false,
                 };
                 if full {
@@ -620,7 +623,14 @@ impl Session {
         if self.in_sandbox() {
             self.world.release_wheel();
         } else if let Some(input) = self.world.player_input().cloned() {
-            self.world.set_player_input(DriverInput { throttle: 0.0, brake: 0.0, horn: false, steers: false, ..input });
+            self.world.set_player_input(DriverInput {
+                throttle: 0.0,
+                brake: 0.0,
+                horn: false,
+                start: false,
+                steers: false,
+                ..input
+            });
         }
         self.tell_others(who, "left the driver's seat");
     }
@@ -1318,7 +1328,9 @@ fn transmit(tx: &mut Transmitter, now: SimTime, command: TxCommand) {
             tx.jobs.clear();
             tx.replay = None;
             tx.once.clear();
+            tx.scripted.clear();
         }
+        TxCommand::Script(frames) => tx.follow_script(&frames, now),
         TxCommand::Replay(frames) => tx.replay(frames, now),
         TxCommand::Diag(DiagCommand::Request(target, request)) => tx.tester.request(target, &request, now),
         TxCommand::Diag(DiagCommand::Scan(ecu, page)) => tx.tester.scan(ecu, DiagCommand::scanned(page), now),

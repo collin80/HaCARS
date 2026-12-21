@@ -152,6 +152,9 @@ pub enum TxCommand {
     StopAll,
     Replay(Vec<(Duration, CanFrame)>),
     Diag(DiagCommand),
+    /// What a program of the player's sends, and when by its own clock. The order and the gaps
+    /// count, not the times: they arrive when they're already over.
+    Script(Vec<(SimTime, CanFrame)>),
 }
 
 /// Something for the UDS tester on one bus.

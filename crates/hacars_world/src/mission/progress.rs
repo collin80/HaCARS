@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(sealed.next_up(&c).as_deref(), Some("a2-horn"));
         // Acts are open anyway, so nobody is sent back from a later one.
         let act2 = ["a2-blink", "a2-hazards", "a2-counted", "a2-sealed", "a2-hazards-at-speed"];
-        assert_eq!(with(&act2, "a2-hazards-at-speed").next_up(&c).as_deref(), Some("a3-segmented"));
+        assert_eq!(with(&act2, "a2-hazards-at-speed").next_up(&c).as_deref(), Some("py-first"));
         assert_eq!(with(&act2, "a3-segmented").next_up(&c).as_deref(), Some("a3-segmented"));
     }
 

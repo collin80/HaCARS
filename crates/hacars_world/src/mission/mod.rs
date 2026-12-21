@@ -21,3 +21,5 @@ mod act4_tests;
 mod act5_tests;
 #[cfg(test)]
 mod challenge_tests;
+#[cfg(test)]
+mod interlude_tests;

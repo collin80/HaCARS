@@ -110,4 +110,44 @@ Set that speed to 100 km/h. The body module takes such a change only from someon
         ],
         debrief: "Two visits were enough. A secret rule stays secret only until somebody hears two examples of it.",
     ),
+    (
+        id: "c-lockout",
+        title: "Immobile",
+        points: 350,
+        car: Stranger,
+        scenario: Parked,
+        lockout: Some(Batch),
+        briefing: "Somebody has fitted an ignition lockout to the teal wagon. It asks a question of 16 bits twice a second, and starts the engine only for the right answer: the question times a secret number, plus another, in 16 bits.
+
+An identical box is on the same bus, and its key answers it. Which IDs they use is for you to find out. Each box listens one ID above the one it speaks on.",
+        objectives: [
+            (
+                prompt: "Start the engine, and keep it running for three seconds.",
+                check: Cause(goal: EngineRunning, hold: 3.0),
+            ),
+        ],
+        debrief: "A rule with two unknown numbers in it lasts as long as it takes to hear two or three answers.",
+    ),
+    (
+        id: "c-driveoff",
+        title: "Keep talking",
+        points: 500,
+        car: Stranger,
+        scenario: Parked,
+        lockout: Some(Serial),
+        briefing: "Another lockout in the teal wagon. This one never stops asking, and cuts the engine after two seconds without a right answer. Only a 16-bit serial number is secret. The rest is known:
+
+x = question ^ serial
+four times: x = (x * 0x6D + serial) & 0xFFFF, then x ^= x >> 7
+x is the answer
+
+A box with the same serial number is on the bus too, with its key. Each box listens one ID above the one it speaks on.",
+        objectives: [
+            (
+                prompt: "Drive the wagon at 50 km/h.",
+                check: Drive(Reach(kph: 50.0)),
+            ),
+        ],
+        debrief: "Listen, search, answer, and drive at the same time. The wagon's owner paid extra for the box.",
+    ),
 ]

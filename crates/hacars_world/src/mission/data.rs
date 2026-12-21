@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use vehicle_sim::Semantic;
+use vehicle_sim::{LockoutKind, Semantic};
 
 use crate::sim::scenario::{FleetScene, MissionCar, Scenario, Setup};
 
@@ -22,10 +22,12 @@ pub enum Tool {
     Solver,
     /// Talk to ECUs over UDS.
     Diagnostics,
+    /// Write programs that read the bus and send on it.
+    Python,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 9] = [
+    pub const ALL: [Tool; 10] = [
         Tool::IdView,
         Tool::RawLog,
         Tool::Diff,
@@ -35,6 +37,7 @@ impl Tool {
         Tool::Transmit,
         Tool::Solver,
         Tool::Diagnostics,
+        Tool::Python,
     ];
 
     pub fn label(self) -> &'static str {
@@ -48,6 +51,7 @@ impl Tool {
             Self::Transmit => "Transmit",
             Self::Solver => "Crack",
             Self::Diagnostics => "UDS",
+            Self::Python => "Python",
         }
     }
 }
@@ -113,6 +117,8 @@ pub enum Goal {
     ClusterRpmAtLeast(f64),
     /// The body module is set to lock the doors only at this speed (km/h) or above.
     AutoLockAtLeast(u8),
+    /// The engine runs, in a car with an ignition lockout.
+    EngineRunning,
 }
 
 impl Goal {
@@ -129,6 +135,7 @@ impl Goal {
             Self::ClusterSpeedAtLeast(v) => out.cluster_speed_kph >= v,
             Self::ClusterRpmAtLeast(v) => out.cluster_rpm >= v,
             Self::AutoLockAtLeast(v) => out.auto_lock_kph >= v,
+            Self::EngineRunning => out.engine_running,
         }
     }
 }
@@ -145,7 +152,7 @@ impl Goal {
             Self::Horn => s.horn_switch,
             Self::ClusterSpeedAtLeast(v) => s.speed_kph() >= v,
             Self::ClusterRpmAtLeast(v) => s.engine_rpm >= v,
-            Self::DoorsLocked | Self::DoorsUnlocked | Self::AutoLockAtLeast(_) => false,
+            Self::DoorsLocked | Self::DoorsUnlocked | Self::AutoLockAtLeast(_) | Self::EngineRunning => false,
         }
     }
 }
@@ -203,6 +210,8 @@ pub enum Check {
 pub enum Feat {
     /// Brake so hard that the wheels lock, at this speed (km/h) or more.
     LockWheels { from_kph: f64 },
+    /// Drive at this speed (km/h) with the engine running.
+    Reach { kph: f64 },
 }
 
 impl Feat {
@@ -210,6 +219,7 @@ impl Feat {
     pub fn done(self, s: &vehicle_sim::VehicleState) -> bool {
         match self {
             Self::LockWheels { from_kph } => s.wheels_locked && s.speed_kph() >= from_kph,
+            Self::Reach { kph } => s.engine_on && s.speed_kph() >= kph,
         }
     }
 }
@@ -322,7 +332,10 @@ pub struct Mission {
     /// A workshop's tester is connected and unlocks the body module now and then.
     #[serde(default)]
     pub workshop: bool,
-    /// A mission about several cars. `car`, `bus` and `workshop` don't apply then.
+    /// Somebody has fitted one of these to the car, and its engine is off.
+    #[serde(default)]
+    pub lockout: Option<LockoutKind>,
+    /// A mission about several cars. `car`, `bus`, `workshop` and `lockout` don't apply then.
     #[serde(default)]
     pub fleet: Option<FleetScene>,
     /// An intrusion alert fails the mission.
@@ -339,6 +352,9 @@ pub struct Mission {
     /// Tools this mission needs (and unlocks for good).
     #[serde(default)]
     pub tools: Vec<Tool>,
+    /// The Python program that's there to begin with.
+    #[serde(default)]
+    pub script: Option<String>,
     /// Codex entries unlocked when the mission starts.
     #[serde(default)]
     pub codex: Vec<String>,
@@ -374,6 +390,7 @@ impl Mission {
             odometer_km: self.odometer_km,
             only_bus: self.bus,
             workshop: self.workshop,
+            lockout: self.lockout,
             traffic,
             makes_seed,
             fleet: self.fleet,
@@ -384,6 +401,9 @@ impl Mission {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Act {
     pub number: u8,
+    /// It comes between two acts, and isn't counted. Its number only tells it from the others.
+    #[serde(default)]
+    pub interlude: bool,
     pub title: String,
     pub blurb: String,
     pub missions: Vec<Mission>,
@@ -393,6 +413,13 @@ pub struct Act {
     /// What became of everybody, for the act that ends the campaign.
     #[serde(default)]
     pub ending: Vec<StoryLine>,
+}
+
+impl Act {
+    /// "Act 2"
+    pub fn name(&self) -> String {
+        if self.interlude { "Interlude".into() } else { format!("Act {}", self.number) }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -416,10 +443,11 @@ pub struct Campaign {
     pub codex: Vec<CodexEntry>,
 }
 
-const ACT_FILES: [(&str, &str); 6] = [
+const ACT_FILES: [(&str, &str); 7] = [
     ("act0.ron", include_str!("../../missions/act0.ron")),
     ("act1.ron", include_str!("../../missions/act1.ron")),
     ("act2.ron", include_str!("../../missions/act2.ron")),
+    ("interlude.ron", include_str!("../../missions/interlude.ron")),
     ("act3.ron", include_str!("../../missions/act3.ron")),
     ("act4.ron", include_str!("../../missions/act4.ron")),
     ("act5.ron", include_str!("../../missions/act5.ron")),
@@ -508,6 +536,10 @@ impl Campaign {
 
     /// Catches typos in mission files: unknown signals, Codex entries or choices, duplicates.
     fn validate(&self) -> Result<(), String> {
+        let mut numbers = std::collections::BTreeSet::new();
+        if let Some(act) = self.acts.iter().find(|a| !numbers.insert(a.number)) {
+            return Err(format!("two acts have the number {}", act.number));
+        }
         let mut ids = std::collections::BTreeSet::new();
         for m in self.missions().map(|(_, m)| m).chain(&self.challenges).chain([&self.lockdown]) {
             if !ids.insert(&m.id) {

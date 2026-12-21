@@ -19,6 +19,7 @@ mod engine_sound;
 mod game;
 mod online;
 mod pack;
+mod programs;
 mod saves;
 mod scene;
 mod settings;
@@ -229,7 +230,7 @@ fn main() -> AppExit {
         .insert_resource(sync::Sim(Box::new(link)))
         .insert_resource(sync::NetRes(net))
         .add_plugins((
-            (sync::SyncPlugin, online::OnlinePlugin),
+            (sync::SyncPlugin, online::OnlinePlugin, programs::ProgramsPlugin),
             scene::ScenePlugin,
             daylight::DaylightPlugin,
             car_view::CarViewPlugin,

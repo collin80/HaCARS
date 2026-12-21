@@ -90,6 +90,8 @@ pub struct DriverInput {
     pub headlight_switch: bool,
     /// Pressed right now.
     pub horn: bool,
+    /// The start button is pressed. In most cars the engine runs already.
+    pub start: bool,
     /// Front left, front right, rear left, rear right.
     pub doors_open: [bool; 4],
 }
@@ -116,6 +118,8 @@ pub struct VehicleState {
     /// Changes of speed from outside since the last step, forwards and to the left (m/s):
     /// a knock, a push. The accelerometer feels them in the next.
     pub jolt: [f64; 2],
+    /// The engine runs. Only an ignition [lockout](crate::lockout) keeps it off.
+    pub engine_on: bool,
     pub engine_rpm: f64,
     /// 0..=1
     pub throttle: f64,
@@ -147,6 +151,7 @@ impl VehicleState {
             abs_phase: 0.0,
             accel: [0.0; 2],
             jolt: [0.0; 2],
+            engine_on: true,
             engine_rpm: 750.0,
             throttle: 0.0,
             brake: 0.0,
