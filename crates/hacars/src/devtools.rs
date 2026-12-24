@@ -315,7 +315,13 @@ struct FrameTimes {
 }
 
 /// The same size whatever the screen's scale, and as many frames as the machine can do.
-fn unleash(times: Res<FrameTimes>, mut window: Single<&mut Window, With<PrimaryWindow>>) {
+fn unleash(
+    times: Res<FrameTimes>,
+    mut updates: ResMut<bevy::winit::WinitSettings>,
+    mut window: Single<&mut Window, With<PrimaryWindow>>,
+) {
+    // Without the focus, it would only get 60.
+    *updates = bevy::winit::WinitSettings::continuous();
     window.present_mode = PresentMode::AutoNoVsync;
     window.resolution.set_scale_factor_override(Some(1.0));
     let (w, h) = times.size;

@@ -751,6 +751,7 @@ hacars/
   - The van's wipers are a little shorter, or they'd stick out beside the round corners of its windscreen.
   - Frames per second before and after, measured as above (GeForce RTX 4070 Laptop, a metropolis): High about 370 and 328, Ultra 188 and about 160, Ultra in the rain 139 and 126, Low the same.
   - **Open:** not measured on integrated graphics.
+- **2026-12-24: a limit for the frame rate** in the settings (`limit_frames` in `settings.rs`): the display's own, as always, or 30, 60, 90 or 120, for less heat and noise and a longer battery life. It waits at the end of a picture, so that input isn't older than it has to be. `HACARS_FPS` ignores it, and now also measures at full speed in a window without the focus, which Bevy otherwise holds at 60.
 
 ---
 

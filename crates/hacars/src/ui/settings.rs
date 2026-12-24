@@ -6,7 +6,7 @@ use super::UiState;
 use super::palette::{DIM, bad};
 use crate::game::Game;
 use crate::mission::data::TimeOfDay;
-use crate::settings::{Quality, Settings, TEXT_SCALES};
+use crate::settings::{FRAME_LIMITS, Quality, Settings, TEXT_SCALES};
 use crate::weather::Weather;
 
 /// What the window remembers while it's open.
@@ -51,7 +51,18 @@ pub(super) fn settings_window(
                         for quality in Quality::ALL {
                             ui.selectable_value(&mut s.quality, quality, quality.label());
                         }
-                        ui.weak("shadows and smooth edges; Ultra adds reflections");
+                        ui.weak("shadows and smooth edges; High adds detail, Ultra reflections");
+                    });
+                    ui.end_row();
+
+                    ui.label("Frame rate");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut s.frame_limit, None, "Display")
+                            .on_hover_text("As many pictures per second as your display shows, and never more");
+                        for limit in FRAME_LIMITS {
+                            ui.selectable_value(&mut s.frame_limit, Some(limit), limit.to_string());
+                        }
+                        ui.weak("at most; less is cooler, quieter and saves battery");
                     });
                     ui.end_row();
 

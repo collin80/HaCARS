@@ -2,8 +2,11 @@
 //!
 //! Kept apart from the saves, and shared by all of them.
 
+use std::time::{Duration, Instant};
+
 use bevy::light::{CascadeShadowConfig, DirectionalLightShadowMap};
 use bevy::prelude::*;
+use bevy::window::{PresentMode, PrimaryWindow};
 use hacars_world::net::client::Login;
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +77,8 @@ impl Quality {
 pub struct Settings {
     pub text_scale: f32,
     pub quality: Quality,
+    /// Pictures per second at most. The display's own rate is the limit in any case.
+    pub frame_limit: Option<u32>,
     /// 0 (silent) to 1.
     pub volume: f32,
     /// The title screen's song, 0 to 1, on top of the volume.
@@ -121,6 +126,7 @@ impl Default for Settings {
         Self {
             text_scale: 1.0,
             quality: Quality::default(),
+            frame_limit: None,
             volume: 0.7,
             music: 0.8,
             game_music: 0.6,
@@ -168,6 +174,7 @@ impl Settings {
         self.game_music =
             if self.game_music.is_finite() { self.game_music.clamp(0.0, 1.0) } else { Self::default().game_music };
         self.traffic = self.traffic.min(MAX_TRAFFIC);
+        self.frame_limit = self.frame_limit.map(|limit| limit.max(FRAME_LIMITS[0]));
         self
     }
 }
@@ -176,8 +183,38 @@ pub struct SettingsPlugin;
 
 impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, apply_quality.run_if(resource_changed::<Settings>));
+        app.add_systems(Update, apply_quality.run_if(resource_changed::<Settings>)).add_systems(Last, limit_frames);
     }
+}
+
+/// The limits to choose from, besides that of the display.
+pub const FRAME_LIMITS: [u32; 4] = [30, 60, 90, 120];
+
+/// How long to wait before the next picture, and when that's due. One that's late isn't made up
+/// for by hurrying the next ones.
+fn pace(due: Option<Instant>, now: Instant, limit: u32) -> (Duration, Instant) {
+    // A hair faster than asked for: on a display with the same rate, that sets the pace, and
+    // pictures don't miss their turn by a little.
+    let period = Duration::from_secs_f64(0.99 / f64::from(limit));
+    let due = due.map_or(now, |due| due.max(now)).min(now + period);
+    (due - now, due + period)
+}
+
+/// Waits at the end of a picture, so that the next one begins with fresh input.
+fn limit_frames(
+    settings: Res<Settings>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut due: Local<Option<Instant>>,
+) {
+    // `HACARS_FPS` measures without any limit.
+    let unleashed = windows.iter().any(|w| w.present_mode == PresentMode::AutoNoVsync);
+    let Some(limit) = settings.frame_limit.filter(|_| !unleashed) else {
+        *due = None;
+        return;
+    };
+    let (wait, next) = pace(*due, Instant::now(), limit);
+    std::thread::sleep(wait);
+    *due = Some(next);
 }
 
 fn apply_quality(
@@ -212,6 +249,23 @@ mod tests {
         assert_eq!(s, Settings { car: MissionCar::Lanner, ..Default::default() });
         let text = ron::ser::to_string_pretty(&s, ron::ser::PrettyConfig::default()).unwrap();
         assert_eq!(ron::from_str::<Settings>(&text).unwrap(), s);
+    }
+
+    #[test]
+    fn a_limit_spaces_pictures_evenly() {
+        let start = Instant::now();
+        let work = Duration::from_millis(4);
+        let (mut now, mut due) = (start, None);
+        for _ in 0..61 {
+            let (wait, next) = pace(due, now, 60);
+            (now, due) = (now + wait + work, Some(next));
+        }
+        let secs = (now - work - start).as_secs_f64();
+        assert!((0.97..1.0).contains(&secs), "{secs}");
+        // After a long one, the next comes at once, and the one after that in its time.
+        let (wait, next) = pace(due, now + Duration::from_secs(1), 60);
+        assert_eq!(wait, Duration::ZERO);
+        assert!(next > now + Duration::from_secs(1));
     }
 
     #[test]
