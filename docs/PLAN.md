@@ -739,6 +739,11 @@ hacars/
   - It fits one height, that of the road under the car on camera. On slopes it fades out, and roads at other heights keep the old reflections, as do pavements.
   - A road that gets wet for the first time keeps its shader, or it's missing for up to a second while a new one is made. So dry roads already have a (blank) map of roughness, and on Ultra the material that mirrors.
   - **Open:** on High and below, puddles still mirror nothing.
+- **2026-12-24: twice the frame rate on processors with many threads** (`threads` in `main.rs`). Bevy spreads its systems' work over nearly all threads there are, and on an i7-13700HX (24 threads) that was 16. The pieces take microseconds, so the threads mostly woke each other up and fought over locks. Now it's 4 at most (`WORKERS`).
+  - Release build, 1920x1080, chase camera, GeForce RTX 4070 Laptop, a metropolis in the evening with 81 cars, frames per second before and after: Low 244 and 567, Normal 146 and 421, High 189 and 366, Ultra in the rain 60 and 139. The numbers before vary a lot, on High from 137 to 247.
+  - From 2 to 8 workers there's hardly a difference on High, but on Ultra 4 are better than 6 or 8. Processors with 8 threads had 4 before, so nothing changes there.
+  - The graphics chip needs only 1.4 ms of a picture on High. `HACARS_GPU=1` with `HACARS_FPS` shows it for each pass. For the processor, build with `--features bevy/trace_chrome`; its files grow by gigabytes in seconds.
+  - Tried and dropped: not writing the places of cars that stand still. It made no difference.
 
 ---
 

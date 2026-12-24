@@ -33,6 +33,7 @@ mod weather;
 
 use std::sync::Arc;
 
+use bevy::app::TaskPoolOptions;
 use bevy::prelude::*;
 use bevy_egui::EguiPlugin;
 use hacars_world::{mission, sim};
@@ -73,6 +74,17 @@ OPTIONS:
 Create vcan0 once with scripts/setup-vcan.sh. Then candump, cansend,
 SavvyCAN and friends can see and talk to the car while you play.
 ";
+
+/// Threads that Bevy shares its systems' work among, at most. It would take nearly all there
+/// are, but the pieces are so small that many threads spend more time waking up and fighting
+/// over them than working: on a processor with 24, 16 of them make half the frames 4 do.
+const WORKERS: usize = 4;
+
+fn threads() -> TaskPoolOptions {
+    let mut options = TaskPoolOptions::default();
+    options.compute.max_threads = WORKERS;
+    options
+}
 
 struct Args {
     vcan: Vec<String>,
@@ -226,6 +238,7 @@ fn main() -> AppExit {
                     }),
                     ..default()
                 })
+                .set(TaskPoolPlugin { task_pool_options: threads() })
                 .set(AssetPlugin { file_path: pack::assets_dir(), ..default() }),
         )
         .add_plugins(EguiPlugin::default())

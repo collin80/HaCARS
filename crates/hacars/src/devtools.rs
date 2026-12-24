@@ -17,6 +17,8 @@
 //! 1920x1080, without waiting for the screen, for 20 seconds after it has
 //! settled. Use a release build, and leave the window uncovered. `20,chase,480x270`
 //! has another size: what a tiny picture still takes isn't the graphics chip's doing.
+//! `HACARS_GPU=1` with it lists what the graphics chip spends on each pass, and how much
+//! there is to draw. Measuring that takes a little time itself.
 //!
 //! Also handy for checks:
 //! - `HACARS_MISSION=a1-speed` starts that mission (see `game.rs`), `heist` a heist for
@@ -52,10 +54,12 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use bevy::diagnostic::DiagnosticsStore;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::MouseButtonInput;
 use bevy::prelude::*;
+use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{CursorMoved, PresentMode, PrimaryWindow, WindowEvent};
 
@@ -247,6 +251,9 @@ impl Plugin for DevToolsPlugin {
                     app.insert_resource(FrameTimes { secs, camera, size, taken: Vec::new() })
                         .add_systems(Startup, unleash)
                         .add_systems(Update, measure);
+                    if std::env::var_os("HACARS_GPU").is_some() {
+                        app.add_plugins(RenderDiagnosticsPlugin).add_systems(Last, count);
+                    }
                 }
                 _ => eprintln!("HACARS_FPS ignored: expected seconds,camera,size, got {spec:?}"),
             }
@@ -346,6 +353,35 @@ fn measure(
         at(1.0)
     );
     exit.write(AppExit::Success);
+}
+
+/// Says at the end what each pass took, and how many things there were.
+fn count(
+    exit: MessageReader<AppExit>,
+    diagnostics: Res<DiagnosticsStore>,
+    entities: Query<()>,
+    meshes: Query<(&ViewVisibility, Ref<GlobalTransform>), With<Mesh3d>>,
+) {
+    if exit.is_empty() {
+        return;
+    }
+    let mut passes: Vec<(f64, String)> = diagnostics
+        .iter()
+        .filter(|d| d.path().as_str().ends_with("elapsed_gpu"))
+        .filter_map(|d| Some((d.average()?, d.path().to_string())))
+        .collect();
+    passes.sort_by(|a, b| b.0.total_cmp(&a.0));
+    println!("graphics chip: {:.2} ms", passes.iter().map(|p| p.0).sum::<f64>());
+    for (ms, pass) in passes.iter().filter(|p| p.0 >= 0.01) {
+        println!("  {ms:.2} ms {pass}");
+    }
+    let seen = meshes.iter().filter(|(v, _)| v.get()).count();
+    let moved = meshes.iter().filter(|(_, at)| at.is_changed()).count();
+    println!(
+        "{} entities; {} meshes, of which {seen} are in some camera's view and {moved} have just moved",
+        entities.iter().count(),
+        meshes.iter().count()
+    );
 }
 
 struct Shot {
