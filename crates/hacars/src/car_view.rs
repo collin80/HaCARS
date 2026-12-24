@@ -1,5 +1,6 @@
-//! Every car's 3-D model: a low-poly body in one of four shapes, wheels that
-//! roll and steer, and lamps. A tapped car's lamps come from its own body
+//! Every car's 3-D model: a body in one of four shapes, wheels that roll and
+//! steer, and lamps. It's low-poly, but near the camera on High and Ultra it has
+//! the detailed meshes of `car_view/fine.rs`. A tapped car's lamps come from its own body
 //! module, so when a spoofed frame turns the indicators on, this is where the
 //! player sees it. Untapped cars light theirs from what their driver is doing.
 //!
@@ -25,6 +26,8 @@ use crate::splash::Noises;
 use crate::sync::{FrameSet, Latest};
 use crate::weather::Weather;
 
+mod fine;
+
 /// How a car is turned: its heading, and nose up where the road climbs.
 fn attitude(car: &CarView) -> Quat {
     heading_rotation(car.heading) * Quat::from_rotation_x((car.slope as f32).atan())
@@ -36,7 +39,9 @@ impl Plugin for CarViewPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(CarModels::default()).add_systems(Startup, setup).add_systems(
             Update,
-            (sync_cars, (wipe, place_markers, aim_headlights, hide_from_mirror)).chain().in_set(FrameSet::Apply),
+            (sync_cars, (refine, wipe, place_markers, aim_headlights, hide_from_mirror))
+                .chain()
+                .in_set(FrameSet::Apply),
         );
     }
 }
@@ -66,9 +71,19 @@ struct Flare;
 #[derive(Component)]
 struct Headlight;
 
+/// A mesh for the distance, and one for up close.
+#[derive(Clone)]
+struct Meshes {
+    plain: Handle<Mesh>,
+    fine: Handle<Mesh>,
+}
+
 struct CarModel {
     look: CarLook,
     root: Entity,
+    /// What there are two meshes for, and whether it has the fine ones.
+    parts: Vec<(Entity, Meshes)>,
+    fine: bool,
     pivots: Vec<Entity>,
     wheels: Vec<Entity>,
     lamps: Vec<(Entity, Lamp, Glow)>,
@@ -103,11 +118,9 @@ struct CarModels(HashMap<CarId, CarModel>);
 #[derive(Resource)]
 struct CarAssets {
     shapes: HashMap<Body, Shape>,
-    tyre: Handle<Mesh>,
-    rim: Handle<Mesh>,
-    spokes: Handle<Mesh>,
-    big_lamp: Handle<Mesh>,
-    small_lamp: Handle<Mesh>,
+    tyre: Meshes,
+    rim: Meshes,
+    spokes: Meshes,
     wiper: Handle<Mesh>,
     pin: Handle<Mesh>,
     beacon: Handle<Mesh>,
@@ -144,10 +157,13 @@ struct Shape {
     road_glow: Handle<Mesh>,
     /// What a car hides from a wet road, which would mirror the sky there.
     shade: Handle<Mesh>,
-    paint: Handle<Mesh>,
-    glass: Handle<Mesh>,
-    trim: Handle<Mesh>,
-    plate: Handle<Mesh>,
+    paint: Meshes,
+    glass: Meshes,
+    trim: Meshes,
+    plate: Meshes,
+    bright: Meshes,
+    /// Headlamp, indicator, brake lamp and indicator, on the left and on the right.
+    lamps: [[Meshes; 4]; 2],
     axle_z: f32,
     /// Lamp positions: (height, z) on the nose and on the tail.
     front_lamp: (f32, f32),
@@ -309,7 +325,8 @@ impl Design {
             Wiper {
                 at: Vec3::new(x, self.belt, low) + up * 0.04 + out * 0.025,
                 window: Quat::from_mat3(&Mat3::from_cols(right, up, out)),
-                length: glass.length() * 0.8,
+                // No further than the glass is flat: the corners of detailed cars are round.
+                length: (glass.length() * 0.8).min(self.half_width - 0.2),
                 rest,
                 end,
             }
@@ -322,9 +339,9 @@ impl Design {
         wipers
     }
 
-    /// The body's meshes: paint, glass, dark trim and number plates.
-    fn parts(&self) -> [MeshParts; 4] {
-        let [mut paint, mut glass, mut trim, mut plate] = std::array::from_fn(|_| MeshParts::default());
+    /// The body's meshes: paint, glass, dark trim, number plates and bright metal.
+    fn parts(&self) -> [MeshParts; 5] {
+        let [mut paint, mut glass, mut trim, mut plate, mut bright] = std::array::from_fn(|_| MeshParts::default());
         let w = self.half_width;
         let flat = |pts: &[(f32, f32)], w: f32| pts.iter().map(|&(z, y)| (z, y, w)).collect::<Vec<_>>();
         paint.hull(Vec3::ZERO, &flat(&self.lower, w));
@@ -366,6 +383,7 @@ impl Design {
             trim.cuboid(Vec3::new(0.0, low - 0.04, z + dir * 0.02), Vec3::new(2.0 * w + 0.02, 0.22, 0.14), 0.0);
             plate.cuboid(Vec3::new(0.0, low + 0.03, z + dir * 0.1), Vec3::new(0.52, 0.12, 0.02), 0.0);
         }
+        bright.cuboid(Vec3::new(-0.48, low - 0.03, back), Vec3::new(0.06, 0.05, 0.2), 0.0);
         trim.cuboid(
             Vec3::new(0.0, self.front_lamp.0 - 0.1, self.front_lamp.1 + 0.005),
             Vec3::new(0.62, 0.16, 0.04),
@@ -402,7 +420,7 @@ impl Design {
                 trim.cuboid(Vec3::new(side * (w + 0.005), self.belt - 0.12, z), Vec3::new(0.03, 0.04, 0.16), 0.0);
             }
         }
-        [paint, glass, trim, plate]
+        [paint, glass, trim, plate, bright]
     }
 }
 
@@ -438,14 +456,29 @@ fn setup(
     mut finishes: ResMut<Finishes>,
     mut panels: ResMut<Panels>,
 ) {
+    let [big_lamp, small_lamp] = [(0.34, 0.13), (0.12, 0.09)].map(|(w, h)| meshes.add(Cuboid::new(w, h, 0.05)));
     let shapes = [Body::Hatchback, Body::Sedan, Body::Wagon, Body::Van]
         .into_iter()
         .map(|body| {
             let d = Design::of(body);
             let parts = d.parts().map(|p| p.build());
-            let [paint, glass, trim, plate] = parts.clone().map(|p| meshes.add(p));
-            panels.note(&paint, &parts[0]);
-            panels.note(&glass, &parts[1]);
+            let plain = parts.clone().map(|p| meshes.add(p));
+            panels.note(&plain[0], &parts[0]);
+            panels.note(&plain[1], &parts[1]);
+            let fine = fine::body(&d);
+            let up_close = [fine.paint, fine.glass, fine.trim, fine.plate, fine.bright];
+            let mut up_close = up_close.into_iter().map(|p| meshes.add(p.build()));
+            let [paint, glass, trim, plate, bright] =
+                plain.map(|plain| Meshes { plain, fine: up_close.next().expect("as many of both") });
+            let [[l0, r0], [l1, r1], [l2, r2], [l3, r3]] =
+                [fine.head, fine.front_indicator, fine.brake, fine.rear_indicator];
+            let lamps = [[l0, l1, l2, l3], [r0, r1, r2, r3]].map(|side| {
+                let mut plain = [&big_lamp, &small_lamp, &big_lamp, &small_lamp].into_iter().cloned();
+                side.map(|lamp| Meshes {
+                    plain: plain.next().expect("as many of both"),
+                    fine: meshes.add(lamp.build()),
+                })
+            });
             let mut beam = MeshParts::default();
             beam.headlight_beam(d.front_lamp.1, FILM_Y - TYRE_Y);
             let (ry, rz) = d.rear_lamp;
@@ -474,6 +507,8 @@ fn setup(
                 glass,
                 trim,
                 plate,
+                bright,
+                lamps,
                 axle_z: d.axle_z,
                 front_lamp: d.front_lamp,
                 rear_lamp: d.rear_lamp,
@@ -494,18 +529,17 @@ fn setup(
         }
         spokes.cuboid(Vec3::Y * (y - 0.005), Vec3::new(0.09, 0.025, 0.09), PI / 4.0);
     }
+    let [tyre, rim, dark] = fine::wheel().map(|p| meshes.add(p.build()));
     let assets = CarAssets {
         shapes,
-        tyre: meshes.add(Cylinder::new(WHEEL_RADIUS, 0.24).mesh().resolution(14)),
+        tyre: Meshes { plain: meshes.add(Cylinder::new(WHEEL_RADIUS, 0.24).mesh().resolution(14)), fine: tyre },
         rim: {
-            let rim = Cylinder::new(0.21, 0.27).mesh().resolution(10).build();
-            let handle = meshes.add(rim.clone());
-            panels.note(&handle, &rim);
-            handle
+            let mesh = Cylinder::new(0.21, 0.27).mesh().resolution(10).build();
+            let handle = meshes.add(mesh.clone());
+            panels.note(&handle, &mesh);
+            Meshes { plain: handle, fine: rim }
         },
-        spokes: meshes.add(spokes.build()),
-        big_lamp: meshes.add(Cuboid::new(0.34, 0.13, 0.05)),
-        small_lamp: meshes.add(Cuboid::new(0.12, 0.09, 0.05)),
+        spokes: Meshes { plain: meshes.add(spokes.build()), fine: dark },
         wiper: meshes.add(Cuboid::new(0.03, 1.0, 0.02).mesh().build().translated_by(Vec3::Y * 0.5)),
         pin: meshes.add(Cone::new(PIN.0, PIN.1)),
         beacon: meshes.add(Cone::new(BEACON.0, BEACON.1)),
@@ -628,13 +662,16 @@ fn spawn_model(
     let a = &*assets;
     let shape = &a.shapes[&view.look.body];
     let root = commands.spawn((Transform::default(), Visibility::default())).id();
+    let mut parts = Vec::new();
     for (mesh, material) in [
         (&shape.paint, paint),
         (&shape.glass, a.glass.clone()),
         (&shape.trim, a.trim.clone()),
         (&shape.plate, a.plate.clone()),
+        (&shape.bright, a.hub.clone()),
     ] {
-        commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::default(), ChildOf(root)));
+        let part = (Mesh3d(mesh.plain.clone()), MeshMaterial3d(material), Transform::default(), ChildOf(root));
+        parts.push((commands.spawn(part).id(), mesh.clone()));
     }
 
     let mut pivots = Vec::new();
@@ -648,19 +685,17 @@ fn spawn_model(
         }
         let wheel = commands
             .spawn((
-                Mesh3d(a.tyre.clone()),
+                Mesh3d(a.tyre.plain.clone()),
                 MeshMaterial3d(a.rubber.clone()),
                 Transform::from_rotation(Quat::from_rotation_z(FRAC_PI_2)),
                 ChildOf(pivot),
             ))
             .id();
+        parts.push((wheel, a.tyre.clone()));
         for (mesh, material) in [(&a.rim, &a.hub), (&a.spokes, &a.rubber)] {
-            commands.spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
-                Transform::default(),
-                ChildOf(wheel),
-            ));
+            let part =
+                (Mesh3d(mesh.plain.clone()), MeshMaterial3d(material.clone()), Transform::default(), ChildOf(wheel));
+            parts.push((commands.spawn(part).id(), mesh.clone()));
         }
         wheels.push(wheel);
     }
@@ -668,18 +703,24 @@ fn spawn_model(
     let mut lamps = Vec::new();
     let ((fy, fz), (ry, rz)) = (shape.front_lamp, shape.rear_lamp);
     let (lx, ix) = (shape.lamp_x, shape.indicator_x);
-    for side in [-1.0, 1.0] {
+    for (side, [head, front, brake, rear]) in [-1.0, 1.0].into_iter().zip(&shape.lamps) {
         let indicator = if side < 0.0 { Lamp::IndicatorLeft } else { Lamp::IndicatorRight };
         for (kind, mesh, x, y, z) in [
-            (Lamp::Head, &a.big_lamp, side * lx, fy, fz),
-            (indicator, &a.small_lamp, side * ix, fy, fz),
-            (Lamp::Brake, &a.big_lamp, side * lx, ry, rz),
-            (indicator, &a.small_lamp, side * ix, ry - 0.13, rz),
+            (Lamp::Head, head, side * lx, fy, fz),
+            (indicator, front, side * ix, fy, fz),
+            (Lamp::Brake, brake, side * lx, ry, rz),
+            (indicator, rear, side * ix, ry - 0.13, rz),
         ] {
             let material = lamp_material(a, kind, Glow::Off);
             let e = commands
-                .spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::from_xyz(x, y, z), ChildOf(root)))
+                .spawn((
+                    Mesh3d(mesh.plain.clone()),
+                    MeshMaterial3d(material),
+                    Transform::from_xyz(x, y, z),
+                    ChildOf(root),
+                ))
                 .id();
+            parts.push((e, mesh.clone()));
             lamps.push((e, kind, Glow::Off));
         }
     }
@@ -743,6 +784,8 @@ fn spawn_model(
     CarModel {
         look: view.look.clone(),
         root,
+        parts,
+        fine: false,
         pivots,
         wheels,
         lamps,
@@ -871,6 +914,35 @@ fn sync_cars(
             && let Ok(mut t) = transforms.get_mut(model.beacon)
         {
             t.translation = world(view.x, view.y, 40.0);
+        }
+    }
+}
+
+/// Within how many metres of the camera cars are detailed. A little further away they stay so,
+/// or those at the limit would change all the time.
+const FINE: (f32, f32) = (75.0, 85.0);
+
+/// Gives the cars near the camera their detailed meshes, on High and Ultra.
+fn refine(
+    latest: Res<Latest>,
+    settings: Res<Settings>,
+    camera: Single<&GlobalTransform, With<MainCamera>>,
+    mut models: ResMut<CarModels>,
+    mut meshes: Query<&mut Mesh3d>,
+) {
+    for car in &latest.cars {
+        let Some(model) = models.0.get_mut(&car.id) else { continue };
+        let limit = if model.fine { FINE.1 } else { FINE.0 };
+        let near = world(car.x, car.y, car.z as f32).distance(camera.translation()) < limit;
+        let fine = near && settings.quality.detailed();
+        if fine == model.fine {
+            continue;
+        }
+        model.fine = fine;
+        for (part, both) in &model.parts {
+            if let Ok(mut mesh) = meshes.get_mut(*part) {
+                mesh.0 = if fine { &both.fine } else { &both.plain }.clone();
+            }
         }
     }
 }

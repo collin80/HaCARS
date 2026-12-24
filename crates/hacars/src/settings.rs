@@ -26,7 +26,7 @@ pub enum Quality {
     Low,
     #[default]
     Normal,
-    /// Sharper shadows that reach further.
+    /// Sharper shadows that reach further, and detailed cars and trees.
     High,
     /// And materials that reflect what's around them (`shine.rs`).
     Ultra,
@@ -52,6 +52,11 @@ impl Quality {
             Self::Normal => 6,
             Self::High | Self::Ultra => 12,
         }
+    }
+
+    /// Whether cars and trees near the camera are finely modelled.
+    pub fn detailed(self) -> bool {
+        matches!(self, Self::High | Self::Ultra)
     }
 
     /// How far shadows reach in metres, and the size of their maps.

@@ -27,8 +27,8 @@ use crate::shine::{Finish, Finishes, ROADS};
 use crate::sim::cities::CityType;
 use crate::sim::geom::{Path, Pose2};
 use crate::sim::land::{
-    Building, FLOOR, Facade, HOUSE_COLOURS, House, Landscape, Ramps, RoadIndex, SHOULDER, Tree, WALL_COLOURS,
-    under_a_deck, wider,
+    Building, FLOOR, Facade, HOUSE_COLOURS, House, Landscape, Ramps, RoadIndex, SHOULDER, WALL_COLOURS, under_a_deck,
+    wider,
 };
 use crate::sim::roads::{
     Dir, JUNCTION_HALF, LANE_WIDTH, Lane, LaneId, LaneKind, Light, RoadKind, RoadNetwork, SIDEWALK_WIDTH,
@@ -39,6 +39,7 @@ use crate::sync::{FrameSet, Latest, NetRes};
 mod billboards;
 mod places;
 pub mod surfaces;
+mod trees;
 
 use billboards::{Billboards, Sites};
 use surfaces::Surfaces;
@@ -69,9 +70,9 @@ pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (spawn_sun, surfaces::draw_surfaces, billboards::paint_billboards))
+        app.add_systems(Startup, (spawn_sun, surfaces::draw_surfaces, billboards::paint_billboards, trees::grow_kinds))
             .add_systems(Update, build_city().in_set(FrameSet::Start).after(crate::game::follow))
-            .add_systems(Update, update_traffic_lights.in_set(FrameSet::Apply));
+            .add_systems(Update, (update_traffic_lights, trees::refine).in_set(FrameSet::Apply));
     }
 }
 
@@ -252,6 +253,43 @@ impl MeshParts {
             self.uvs.push([0.0, 0.0]);
         }
         self.indices.extend([i, i + 1, i + 2]);
+    }
+
+    /// Four corners of a curved surface in order around it, each with its normal, wound to face
+    /// where those point. Two of them may be at the same place.
+    pub fn smooth(&mut self, corners: [(Vec3, Vec3); 4]) {
+        let first = self.positions.len() as u32;
+        let facing = corners.iter().map(|c| c.1).sum::<Vec3>();
+        let mut used = false;
+        for [i, j, k] in [[0, 1, 2], [0, 2, 3]] {
+            let [a, b, c] = [i, j, k].map(|i: usize| corners[i].0);
+            let n = (b - a).cross(c - a);
+            if n.length_squared() < 1e-14 {
+                continue;
+            }
+            used = true;
+            let [j, k] = if n.dot(facing) < 0.0 { [k, j] } else { [j, k] };
+            self.indices.extend([i, j, k].map(|i| first + i as u32));
+        }
+        if used {
+            for (p, n) in corners {
+                self.positions.push(p.into());
+                self.normals.push(n.into());
+                self.uvs.push([0.0, 0.0]);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn triangles(&self) -> usize {
+        self.indices.len() / 3
+    }
+
+    /// Whether every place is a number and every normal has a direction.
+    #[cfg(test)]
+    pub fn is_sound(&self) -> bool {
+        self.positions.iter().all(|&p| Vec3::from(p).is_finite())
+            && self.normals.iter().all(|&n| (Vec3::from(n).length() - 1.0).abs() < 1e-3)
     }
 
     /// A solid made by extruding a convex side profile across its width:
@@ -919,7 +957,7 @@ fn update_traffic_lights(
     }
 }
 
-/// The city's building and tree meshes, one per material.
+/// The city's building meshes, one per material.
 #[derive(Default)]
 struct CityParts {
     walls: Vec<MeshParts>,
@@ -931,9 +969,6 @@ struct CityParts {
     frame: MeshParts,
     roof_tiles: MeshParts,
     plant: MeshParts,
-    trunks: MeshParts,
-    conifers: MeshParts,
-    broadleaves: MeshParts,
 }
 
 impl CityParts {
@@ -1084,21 +1119,6 @@ impl CityParts {
         // A front door on the -z side.
         self.frame.panel(base - Vec3::Z * (d / 2.0 + 0.04) + Vec3::new(-w * 0.2, 1.05, 0.0), Vec3::NEG_Z, 1.0, 2.1);
     }
-
-    fn tree(&mut self, tree: &Tree) {
-        let (base, scale) = (world(tree.at.0, tree.at.1, 0.0), tree.scale);
-        let Some(r) = tree.crown else {
-            self.trunks.prism(base, 0.22, 0.17, 2.0 * scale, 5);
-            self.conifers.prism(base + Vec3::Y * 1.5 * scale, 1.9 * scale, 0.0, 3.6 * scale, 7);
-            self.conifers.prism(base + Vec3::Y * 3.4 * scale, 1.4 * scale, 0.0, 3.0 * scale, 7);
-            return;
-        };
-        self.trunks.prism(base, 0.25, 0.18, 2.6 * scale, 5);
-        let c = base + Vec3::Y * 2.0 * scale;
-        self.broadleaves.prism(c, r * 0.55, r, r * 0.55, 7);
-        self.broadleaves.prism(c + Vec3::Y * r * 0.55, r, r * 0.85, r * 0.6, 7);
-        self.broadleaves.prism(c + Vec3::Y * r * 1.15, r * 0.85, 0.0, r * 0.75, 7);
-    }
 }
 
 /// The colours of walls, and of houses.
@@ -1122,7 +1142,6 @@ fn draw_land(land: &Landscape) -> (CityParts, places::Land) {
     };
     land.buildings.iter().for_each(|b| city.building(b));
     land.houses.iter().for_each(|h| city.house(h));
-    land.trees.iter().for_each(|t| city.tree(t));
     let parts = places::Land::new(land, &mut city);
     (city, parts)
 }
@@ -1142,6 +1161,7 @@ fn spawn_city(
     let sites = Sites::new(net, &index, net.land());
     sites.spawn(net, &mut commands, &mut meshes, &mut materials, &billboards);
     parts.spawn(&mut commands, &mut meshes, &mut materials, &mut finishes, &surfaces);
+    trees::plant(&net.land().trees, &mut commands, &mut meshes, &mut materials);
 
     // Street lights along the right-hand pavement, and along the expressway.
     let ramps = Ramps::new(net);
@@ -1240,9 +1260,6 @@ fn spawn_city(
         (city.frame, (0.32, 0.33, 0.35)),
         (city.plant, (0.50, 0.51, 0.52)),
         (city.roof_tiles, (0.45, 0.22, 0.17)),
-        (city.trunks, (0.36, 0.25, 0.16)),
-        (city.conifers, (0.16, 0.36, 0.20)),
-        (city.broadleaves, (0.32, 0.52, 0.22)),
         (poles, (0.35, 0.36, 0.38)),
     ] {
         let m = flat(&mut materials, Color::srgb(r, g, b));

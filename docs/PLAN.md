@@ -744,6 +744,13 @@ hacars/
   - From 2 to 8 workers there's hardly a difference on High, but on Ultra 4 are better than 6 or 8. Processors with 8 threads had 4 before, so nothing changes there.
   - The graphics chip needs only 1.4 ms of a picture on High. `HACARS_GPU=1` with `HACARS_FPS` shows it for each pass. For the processor, build with `--features bevy/trace_chrome`; its files grow by gigabytes in seconds.
   - Tried and dropped: not writing the places of cars that stand still. It made no difference.
+- **2026-12-24: detailed cars and trees on High and Ultra.** Normal and Low look as before.
+  - **Cars** (`car_view/fine.rs`). The body is one curved surface made from the same `Design` as the plain one: wings that swell over the wheels, real wheel arches, round corners, a line along the doors. Lamps, grille, plates, shut lines and handles are patches of that surface a little further out, so they fit wherever it bends. Tyres have grooves and rims have spokes. Each part has a plain and a fine mesh (`Meshes`), and `refine` swaps them within 75 m of the camera.
+  - **Trees** (`scene/trees.rs`) have trunks, branches, and twigs with leaves or needles drawn in code on flat cards, which are lit as if they were the surface of the whole crown. There are five kinds with leaves and five with needles, turned and stretched. They stand in squares of 60 m: from afar a square is one plain mesh, and within 190 m its trees are single ones. A metropolis has over 10,000 trees, so they can't all be.
+  - One number that isn't one (a cosine a little below zero to a fractional power) makes a whole mesh vanish. `is_sound` checks for that in the tests.
+  - The van's wipers are a little shorter, or they'd stick out beside the round corners of its windscreen.
+  - Frames per second before and after, measured as above (GeForce RTX 4070 Laptop, a metropolis): High about 370 and 328, Ultra 188 and about 160, Ultra in the rain 139 and 126, Low the same.
+  - **Open:** not measured on integrated graphics.
 
 ---
 
