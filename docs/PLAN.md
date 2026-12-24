@@ -752,6 +752,7 @@ hacars/
   - Frames per second before and after, measured as above (GeForce RTX 4070 Laptop, a metropolis): High about 370 and 328, Ultra 188 and about 160, Ultra in the rain 139 and 126, Low the same.
   - **Open:** not measured on integrated graphics.
 - **2026-12-24: a limit for the frame rate** in the settings (`limit_frames` in `settings.rs`): the display's own, as always, or 30, 60, 90 or 120, for less heat and noise and a longer battery life. It waits at the end of a picture, so that input isn't older than it has to be. `HACARS_FPS` ignores it, and now also measures at full speed in a window without the focus, which Bevy otherwise holds at 60.
+- **2026-12-24: puddles that sound wet.** The wet road was a loud hiss, mostly above 1 kHz and played faster with speed, and the one splash was a burst of the same, so driving through puddles was shrill. Now the road is a low wash. A splash is a few surges of water that swell and run into each other, with a soft gurgle under them. A first version with a thump and sharp bubbles sounded like a hammer on a tin sheet: nothing in water begins suddenly or has a clear tone. There are four, played in changing order and hardly faster than recorded.
 
 ---
 

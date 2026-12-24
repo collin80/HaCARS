@@ -435,19 +435,22 @@ enum Wet {
 
 const RAIN: &str = "sounds/rain.wav";
 const WET_ROAD: &str = "sounds/wet_road.wav";
-/// One splash through a puddle, and one stroke of a wiper.
-const SPLASH: &str = "sounds/splash.wav";
+/// Splashes through a puddle, each a little different, or one hears that they repeat.
+const SPLASHES: [&str; 4] =
+    ["sounds/splash_1.wav", "sounds/splash_2.wav", "sounds/splash_3.wav", "sounds/splash_4.wav"];
+/// One stroke of a wiper.
 const WIPER: &str = "sounds/wiper.wav";
 const RAIN_LOUDNESS: f32 = 0.30;
-const WET_ROAD_LOUDNESS: f32 = 0.45;
-const SPLASH_LOUDNESS: f32 = 0.55;
+const WET_ROAD_LOUDNESS: f32 = 0.34;
+const SPLASH_LOUDNESS: f32 = 0.48;
 const WIPER_LOUDNESS: f32 = 0.16;
-/// Puddles come one after the other, and nobody can hear each of them.
-const SPLASH_APART_SECS: f32 = 0.18;
+/// Puddles come one after the other, and their splashes run into each other. Closer together
+/// they'd sound like a beat.
+const SPLASH_APART_SECS: f32 = 0.45;
 
 #[derive(Resource)]
 struct Splashes {
-    splash: Handle<AudioSource>,
+    splashes: [Handle<AudioSource>; 4],
     wiper: Handle<AudioSource>,
 }
 
@@ -459,7 +462,8 @@ fn rain_at(height: f32) -> f32 {
 /// How loud the wet road is (0 to 1) at `speed_kph`, and how fast to play it.
 fn hiss(speed_kph: f32) -> (f32, f32) {
     let fast = (speed_kph / 110.0).clamp(0.0, 1.0);
-    (fast.powf(0.9), 0.8 + 0.4 * fast)
+    // Only a little faster, or it gets shrill.
+    (fast.powf(0.9), 0.92 + 0.16 * fast)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -475,7 +479,7 @@ fn hear_water(
     camera: Single<&Transform, With<MainCamera>>,
     mut sinks: Query<(&Wet, &mut AudioSink)>,
     mut now: Local<[f32; 2]>,
-    mut rest: Local<f32>,
+    (mut rest, mut last): (Local<f32>, Local<usize>),
 ) {
     let near = |at: Vec3| nearness(at.distance(camera.translation));
     let car = focus.target(&latest).and_then(|id| latest.view(id));
@@ -507,9 +511,11 @@ fn hear_water(
     };
     if let Some((at, heavy)) = noises.splash.filter(|_| *rest == 0.0) {
         *rest = SPLASH_APART_SECS;
-        // Heavier ones are deeper, and no two quite the same.
-        let speed = 1.2 - 0.3 * heavy + 0.08 * (at.x * 7.0 + at.z * 3.0).sin();
-        once(&splashes.splash, (0.25 + 0.75 * heavy) * near(at) * SPLASH_LOUDNESS, speed);
+        // Heavier ones are deeper, and none is like the one before.
+        let chance = (at.x * 7.0 + at.z * 3.0).sin();
+        let speed = 1.05 - 0.2 * heavy + 0.06 * chance;
+        *last = (*last + 1 + usize::from(chance > 0.0)) % SPLASHES.len();
+        once(&splashes.splashes[*last], (0.25 + 0.75 * heavy) * near(at) * SPLASH_LOUDNESS, speed);
     }
     if noises.wiper {
         once(&splashes.wiper, car.map_or(0.0, |(_, near)| near) * WIPER_LOUDNESS, 1.0);
@@ -633,7 +639,7 @@ fn load(mut commands: Commands, server: Res<AssetServer>, mut engines: ResMut<As
     });
     let road = PlaybackSettings::LOOP.with_volume(Volume::SILENT);
     commands.spawn((Hum::Road, AudioPlayer::new(server.load(ROAD)), road));
-    commands.insert_resource(Splashes { splash: server.load(SPLASH), wiper: server.load(WIPER) });
+    commands.insert_resource(Splashes { splashes: SPLASHES.map(|file| server.load(file)), wiper: server.load(WIPER) });
     for (wet, file) in [(Wet::Rain, RAIN), (Wet::Road, WET_ROAD)] {
         commands.spawn((wet, AudioPlayer::new(server.load(file)), road));
     }
@@ -726,12 +732,12 @@ fn play_cues(
 
 /// All that belongs to a car or the weather.
 #[cfg(test)]
-const OUTSIDE: [&str; 8] = [ROAD, SCREECH, CRASH, BUMP, RAIN, WET_ROAD, SPLASH, WIPER];
+const OUTSIDE: [&str; 7] = [ROAD, SCREECH, CRASH, BUMP, RAIN, WET_ROAD, WIPER];
 
 /// Every sound and song, for the tests.
 #[cfg(test)]
 pub fn files() -> impl Iterator<Item = &'static str> {
-    let effects = Cue::ALL.map(Cue::file).into_iter().chain(BODIES.map(horn_file)).chain(OUTSIDE);
+    let effects = Cue::ALL.map(Cue::file).into_iter().chain(BODIES.map(horn_file)).chain(OUTSIDE).chain(SPLASHES);
     effects.chain([SONG]).chain(TRACKS.map(|(file, _)| file))
 }
 
@@ -743,7 +749,7 @@ mod tests {
 
     #[test]
     fn every_sound_has_a_file() {
-        for file in Cue::ALL.map(Cue::file).into_iter().chain(BODIES.map(horn_file)).chain(OUTSIDE) {
+        for file in Cue::ALL.map(Cue::file).into_iter().chain(BODIES.map(horn_file)).chain(OUTSIDE).chain(SPLASHES) {
             let data = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(file)).expect(file);
             assert_eq!((&data[..4], &data[8..12]), (&b"RIFF"[..], &b"WAVE"[..]), "{file}");
         }

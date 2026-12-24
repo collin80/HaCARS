@@ -143,46 +143,93 @@ def rain():
     save("rain", [f + 0.55 * d / loud for f, d in zip(far, near)], 0.6)
 
 
+def bubbles(out, rng, count, pitch, times, loudest):
+    """Adds `count` bubbles, which are what makes water sound wet: air that was dragged under
+    rings, large bubbles low and small ones high, and higher as they come up. `times` gives
+    each its moment (seconds)."""
+    n = len(out)
+    for _ in range(count):
+        hz = pitch[0] * (pitch[1] / pitch[0]) ** (rng.random() ** 1.5)
+        start = round(times(rng) * RATE)
+        secs = rng.uniform(3, 6) / (math.pi * hz) + 0.004
+        # The last ones are faint: by itself, each is a clear tone.
+        loud = loudest * rng.random() ** 1.8 * (pitch[0] / hz) ** 0.35 * math.exp(-start / RATE / 0.35)
+        rise, turn = rng.uniform(0.05, 0.35), 0.0
+        for i in range(round(secs * 6 * RATE)):
+            if start + i >= n:
+                break
+            t = i / RATE
+            turn += 2 * math.pi * hz * (1 + rise * t / secs / 3) / RATE
+            out[start + i] += loud * min(1.0, t / 0.006) * math.exp(-t / secs) * math.sin(turn)
+
+
+def torn(rng, n, pieces, length, wraps=False):
+    """How strong a sheet of water is that tears: many short swells, one after the other."""
+    out = [0.0] * n
+    for _ in range(pieces):
+        start, size, strength = rng.randrange(n), round(rng.uniform(*length) * RATE), rng.random() ** 2
+        for i in range(size):
+            if start + i >= n and not wraps:
+                break
+            out[(start + i) % n] += strength * math.sin(math.pi * i / size) ** 2
+    mean = sum(out) / n
+    return [v / mean for v in out]
+
+
 def wet_road():
-    """Tyres on a wet road: they press the water out of the way, a hiss that never stands still."""
+    """Tyres on a wet road: they press the water out of the way, a low wash that never stands
+    still. Little of it is high, or it's a hiss that gets on one's nerves."""
     rng = random.Random(32)
     seconds = 4
-    noise = [rng.uniform(-1, 1) for _ in range(RATE * seconds)]
-    angles = [rng.uniform(0, 2 * math.pi) for _ in range(9)]
-    times = [i / RATE for i in range(len(noise))]
-    out = [0.0] * len(noise)
-    for k, (hz, q, strength) in enumerate([(900, 0.8, 0.6), (2100, 0.9, 1.0), (4200, 1.0, 0.55)]):
-        pitch = [hz * (1 + periodic(angles[k:k + 2], seconds, [(3, 0.06), (7, 0.04)], t)) for t in times]
-        band = resonate(noise, pitch, q)
-        flutter = [1 + periodic(angles[k + 3:k + 7], seconds, [(5, 0.10), (13, 0.10), (31, 0.08), (47, 0.07)], t) for t in times]
+    n = RATE * seconds
+    out = [0.0] * n
+    for hz, q, strength, length in [(260, 0.7, 0.8, (0.05, 0.2)), (620, 0.7, 1.0, (0.03, 0.12)), (1300, 0.8, 0.45, (0.015, 0.06))]:
+        noise = [rng.uniform(-1, 1) for _ in range(n)]
+        band = resonate(noise, [hz] * n, q)
         loud = rms(band)
-        out = [o + strength * b / loud * f for o, b, f in zip(out, band, flutter)]
-    save("wet_road", out, 0.6)
+        tears = torn(rng, n, round(seconds * 12 / length[1]), length, True)
+        out = [o + strength * b / loud * (0.6 + 0.4 * v) for o, b, v in zip(out, band, tears)]
+    save("wet_road", highpass_loop(lowpass_loop(lowpass_loop(out, 1800), 2600), 90), 0.6)
 
 
-def splash():
-    """A wheel into a puddle: a slap, a sheet of water that opens and tears, and drops that fall
-    back."""
-    rng = random.Random(33)
-    seconds, n = 0.8, round(0.8 * RATE)
-    out, low, lower, deep = [], 0.0, 0.0, 0.0
-    for i in range(n):
-        t = i / RATE
-        s = rng.uniform(-1, 1)
-        # The sheet gets finer as it opens, so it hisses higher at first and dies away duller.
-        hz = 900 + 3800 * min(1.0, t / 0.05) * math.exp(-t / 0.22)
-        k = 1 - math.exp(-2 * math.pi * hz / RATE)
-        low += k * (s - low)
-        lower += k * (low - lower)
-        deep += (1 - math.exp(-2 * math.pi * 260 / RATE)) * (s - deep)
-        sheet = lower * min(1.0, t / 0.025) * math.exp(-t / 0.13)
-        slap = deep * min(1.0, t / 0.002) * math.exp(-t / 0.035)
-        out.append(2.2 * sheet + 2.5 * slap)
-    top = max(abs(s) for s in out)
-    falling = [0.0] * n
-    drops(falling, rng, 170, (900, 4200), 0.004, False)
-    out = [s / top + 0.11 * d * min(1.0, i / RATE / 0.12) * math.exp(-i / RATE / 0.2) for i, (s, d) in enumerate(zip(out, falling))]
-    save("splash", [s * min(1.0, (seconds - i / RATE) / 0.05) for i, s in enumerate(out)], 0.8)
+def splash(name, seed):
+    """A wheel through a puddle. Nothing in it is hard: water swells, is pushed aside in a few
+    surges that run into each other, and pours back. No tones and no sudden beginnings, or it
+    sounds like a drum or a sheet of metal."""
+    rng = random.Random(seed)
+    seconds = 1.6
+    n = round(seconds * RATE)
+    # Each surge: when it begins, how long it swells and dies away, how strong and how bright.
+    surges = [(0.0, 0.09, 0.17, 1.0, 1.0)]
+    surges.append((rng.uniform(0.10, 0.16), 0.07, 0.20, rng.uniform(0.6, 0.85), 0.75))
+    surges.append((rng.uniform(0.27, 0.38), 0.10, 0.22, rng.uniform(0.32, 0.5), 0.55))
+    surges.append((rng.uniform(0.50, 0.65), 0.12, 0.20, rng.uniform(0.12, 0.22), 0.45))
+    out = [0.0] * n
+    for start, rise, fade, strength, bright in surges:
+        noise = [rng.uniform(-1, 1) for _ in range(n)]
+        swell = []
+        for i in range(n):
+            t = i / RATE - start
+            up = 0.0 if t <= 0 else math.sin(math.pi / 2 * min(1.0, t / rise)) ** 2
+            swell.append(up * math.exp(-max(0.0, t - rise) / fade))
+        for hz, q, loud, length in [(170, 0.6, 0.75, (0.08, 0.2)), (420, 0.6, 1.0, (0.05, 0.14)),
+                                    (950, 0.6, 0.6, (0.03, 0.09)), (2100, 0.7, 0.22, (0.02, 0.06))]:
+            # Opens as the water flies up, and closes as it falls: that's the slosh.
+            pitch = [hz * (0.55 + 0.75 * bright * v) for v in swell]
+            band, tears = resonate(noise, pitch, q), torn(rng, n, round(18 / length[1]), length)
+            level = rms(band)
+            if hz > 900:
+                loud *= bright
+            for i in range(n):
+                out[i] += strength * loud * band[i] / level * swell[i] * (0.55 + 0.45 * tears[i])
+    # It gurgles while it runs back together: soft, and under the rest.
+    gurgle = [0.0] * n
+    bubbles(gurgle, rng, 110, (220, 900), lambda r: 0.10 + r.expovariate(1 / 0.24), 1.0)
+    gurgle = lowpass_loop(gurgle, 900)
+    a, b = rms(out), rms(gurgle)
+    out = [x / a + 0.30 * y / b for x, y in zip(out, gurgle)]
+    out = lowpass_loop(out, 2300)
+    save(name, [math.tanh(0.22 * s) * min(1.0, (seconds - i / RATE) / 0.3) for i, s in enumerate(out)], 0.85)
 
 
 def wiper():
@@ -313,7 +360,8 @@ OUT.mkdir(parents=True, exist_ok=True)
 road()
 rain()
 wet_road()
-splash()
+for k in range(4):
+    splash(f"splash_{k + 1}", 40 + k)
 wiper()
 screech()
 knock("indicator_on", 0.06, [(1900, 1.0, 0.005), (3100, 0.5, 0.003), (420, 0.5, 0.012)], 0.5, 0.6)

@@ -28,7 +28,10 @@ sounds/rain.wav
 sounds/road.wav
 sounds/screech.wav
 sounds/solved.wav
-sounds/splash.wav
+sounds/splash_1.wav
+sounds/splash_2.wav
+sounds/splash_3.wav
+sounds/splash_4.wav
 sounds/Two_Magic_Wires.mp3
 sounds/wet_road.wav
 sounds/wiper.wav
