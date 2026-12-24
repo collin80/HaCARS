@@ -19,6 +19,13 @@ rustpython-ruff_python_trivia = "=0.16.5"
 rustpython-ruff_source_file = "=0.16.5"
 rustpython-ruff_text_size = "=0.16.5"
 
+# RustPython always builds rustpython-host_env, and as published 0.6.0 doesn't compile on Windows
+# without these two features. They only complete that library: which modules a program can
+# import depends on host_env of rustpython-vm, which stays off. Remove these when it compiles alone.
+[target.'cfg(windows)'.dependencies]
+rustpython-host_env = { version = "0.6.0", features = ["ctypes"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Security_Cryptography"] }
+
 [dev-dependencies]
 hacars_world.workspace = true
 vehicle_sim.workspace = true

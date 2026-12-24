@@ -453,6 +453,12 @@ const ACT_FILES: [(&str, &str); 7] = [
 const CHALLENGE_FILE: &str = include_str!("../../missions/challenges.ron");
 const CODEX_FILE: &str = include_str!("../../missions/codex.ron");
 
+/// The text without the line ends of Windows, which git may have put into the files there.
+/// Otherwise they'd be in the programs that the player edits.
+fn unix(text: &str) -> String {
+    text.replace('\r', "")
+}
+
 /// The hints of challenges, by ID and objective. They cost points, so no program has them:
 /// an event's server reads them from a file.
 pub type ChallengeHints = BTreeMap<String, Vec<Vec<String>>>;
@@ -482,21 +488,25 @@ impl Campaign {
     }
 
     /// A number that's different when anything in the mission files is. Two games that
-    /// play together need the same files.
+    /// play together need the same files. Git may give them other line ends on Windows, which
+    /// don't count.
     pub fn fingerprint() -> u64 {
         let texts = ACT_FILES.iter().map(|(_, text)| *text).chain([CHALLENGE_FILE, CODEX_FILE]);
         // FNV-1a
-        texts.flat_map(str::bytes).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+        texts
+            .flat_map(str::bytes)
+            .filter(|b| *b != b'\r')
+            .fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
     }
 
     /// Loads the built-in campaign. Fails with the file name and RON error.
     pub fn load() -> Result<Self, String> {
         let acts = ACT_FILES
             .iter()
-            .map(|(name, text)| ron::from_str::<Act>(text).map_err(|e| format!("{name}: {e}")))
+            .map(|(name, text)| ron::from_str::<Act>(&unix(text)).map_err(|e| format!("{name}: {e}")))
             .collect::<Result<Vec<_>, _>>()?;
-        let codex = ron::from_str(CODEX_FILE).map_err(|e| format!("codex.ron: {e}"))?;
-        let challenges = ron::from_str(CHALLENGE_FILE).map_err(|e| format!("challenges.ron: {e}"))?;
+        let codex = ron::from_str(&unix(CODEX_FILE)).map_err(|e| format!("codex.ron: {e}"))?;
+        let challenges = ron::from_str(&unix(CHALLENGE_FILE)).map_err(|e| format!("challenges.ron: {e}"))?;
         let campaign = Self { acts, challenges, codex };
         campaign.validate()?;
         Ok(campaign)
@@ -611,6 +621,14 @@ pub(crate) fn test_hints() -> ChallengeHints {
 mod tests {
     use super::*;
     use crate::mission::progress::Progress;
+
+    #[test]
+    fn line_ends_of_windows_stay_out() {
+        let campaign = Campaign::load().unwrap();
+        let missions = campaign.missions().map(|(_, m)| m).chain(&campaign.challenges);
+        let scripts: Vec<&String> = missions.filter_map(|m| m.script.as_ref()).collect();
+        assert!(!scripts.is_empty() && scripts.iter().all(|s| !s.contains('\r')));
+    }
 
     #[test]
     fn campaign_loads_and_validates() {

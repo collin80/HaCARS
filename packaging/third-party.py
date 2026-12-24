@@ -37,6 +37,8 @@ for p in libraries:
              if f.is_file() and f.name.lower().startswith(LICENCE) and f.suffix.lower() not in (".rs", ".html")}
     if p["name"] == "epaint_default_fonts":
         found |= set((folder / "fonts").glob("*.txt"))
+    if p["name"] == "libffi-sys":
+        found.add(folder / "libffi" / "LICENSE")
     if p["license_file"]:
         found.add(folder / p["license_file"])
     label = f'{p["name"]} {p["version"]}'

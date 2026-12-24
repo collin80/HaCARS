@@ -658,9 +658,12 @@ mod tests {
                     // What only builds need (the icon in the .exe) isn't in the game.
                     dependencies = line.contains("dependencies") && !line.contains("build-dependencies");
                 } else if dependencies && let Some((name, _)) = line.split_once([' ', '.', '=']) {
-                    // RustPython's parser is only named there to hold it to one version.
-                    let ours =
-                        line.contains("workspace") || line.contains("path") || name.starts_with("rustpython-ruff_");
+                    // These parts of RustPython (and what one needs on Windows) are only named there to
+                    // hold them to one version or to complete them.
+                    let ours = line.contains("workspace")
+                        || line.contains("path")
+                        || name.starts_with("rustpython-ruff_")
+                        || ["rustpython-host_env", "windows-sys"].contains(&name);
                     assert!(ours || LIBRARIES.iter().any(|l| l.0 == name), "{name} isn't in the credits");
                 }
             }
