@@ -46,7 +46,7 @@ HACARS_DATA_DIR=/tmp/hacars HACARS_MISSION=a4-getaway HACARS_SHOTS="10,chase,ids
 
 Dependencies go one way: `can_core` (frames, signals, buses, DBC, ISO-TP/UDS) → `vehicle_sim` (a car and its ECUs) → `hacars_world` (traffic, taps, missions, grading) → `hacars` (the game). `hacars_script` (Python for the player) needs only `can_core`, and only the game uses it. `hacars_cli` needs only `vehicle_sim`, and `hacars_server` only `hacars_world`. `can_bridge` connects `can_core` buses to SocketCAN for both programs.
 
-- Only `hacars` may depend on Bevy. The rest is tested headlessly, and is to run on a server without a screen (M10). `main.rs` imports `hacars_world`'s `sim` and `mission`, so in the game they're still `crate::sim` and `crate::mission`.
+- Only `hacars` may depend on Bevy. The rest is tested headlessly, and `hacars_server` runs it without a screen. `main.rs` imports `hacars_world`'s `sim` and `mission`, so in the game they're still `crate::sim` and `crate::mission`.
 - Only the `hacars` and `hacars_script` crates need a recent Rust. The others declare Rust 1.85, so no let-chains there (the compiler doesn't complain about them).
 
 ### The bus is the truth
@@ -101,5 +101,5 @@ Mission and Codex text is RON in `crates/hacars_world/missions/`, compiled into 
 
 - All makes, IDs and algorithms are fictional.
 - `docs/PLAN.md` section 5 is the original design and differs from the code in places (crates used, file layout, `FixedUpdate`). Trust the code.
-- When a step of a milestone is finished, add a dated entry to the log in `docs/PLAN.md` section 6, and update `README.md` if players would notice.
+- When a step of a milestone is finished, add a dated entry at the end of the log in `docs/PLAN.md` (it begins in section 6 and goes on after the table in section 7, up to section 8), and update `README.md` if players would notice.
 - egui's proportional font has no "→" glyph (the monospace one does), so avoid it in UI and mission text.
